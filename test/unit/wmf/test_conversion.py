@@ -11,6 +11,7 @@ import json
 import struct
 from dataclasses import replace
 from hashlib import sha256
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 
@@ -34,9 +35,11 @@ from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.emfplus.drawing import FillEllipse
 from pillow_wmf.emfplus.dual import Fallback
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.playback import Omission
 from pillow_wmf.wmf import bitmaps as wmf_bitmaps
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
+from pillow_wmf.wmf.conversion_playback import Converter
 from pillow_wmf.wmf.embedded import enhanced_metafile
 
 ROOT = Path(__file__).parents[3]
@@ -635,7 +638,7 @@ def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
     def refuses(metafile, **options):
         raise UnsupportedOperation("No GDI records for this")
 
-    monkeypatch.setattr(emfplus, "dual", refuses)
+    monkeypatch.setattr(import_module("pillow_wmf.emfplus.dual"), "with_origins", refuses)
     recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
     recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
     metafile, omissions = recorder.metafile(), []
@@ -666,11 +669,57 @@ def test_an_emf_plus_record_without_gdi_ones_costs_only_itself(monkeypatch):
         wmf.from_emf(metafile)
     made = wmf.from_emf(metafile, embed=False, omissions=omissions)
     assert drawn(made) == drawn(wmf.from_emf(drawing(), embed=False))
-    (omission,) = omissions
     comments = [index for index, record in enumerate(metafile.records) if isinstance(record, variable.Comment)]
-    first, second = (index for index in comments if metafile.records[index].data.count(b"\x0e\x40"))
-    assert (omission.record_index, omission.function) == (first, RecordType.COMMENT)
-    assert omission.reason.endswith(f": FILLELLIPSE, nothing for ellipses (record {first}, {second})")
+    places = (index for index in comments if metafile.records[index].data.count(b"\x0e\x40"))
+    reason = "EMF+ FILLELLIPSE: nothing for ellipses"
+    assert omissions == [Omission(index, RecordType.COMMENT, reason) for index in places]
+
+
+def test_what_a_wmf_cannot_hold_of_a_dual_file_names_the_record_given():
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    recorder.fill_rectangle(0xFF00FF00, (10, 10, 20, 25))
+    with recorder.get_dc() as dc:
+        dc.ellipse(1, 1, 9, 9)
+        dc.set_brush_origin(3, 2)
+    metafile = recorder.metafile()
+    dual = emfplus.dual(metafile)
+    lost = [index for index, record in enumerate(metafile.records) if isinstance(record, fixed.Ellipse)]
+    made = [index for index, record in enumerate(dual.records) if isinstance(record, fixed.Ellipse)]
+    assert lost[0] < made[0]
+
+    class Refusing(Converter):
+        def play_record(self, index, record):
+            if isinstance(record, fixed.Ellipse | fixed.SetBrushOrgEx):
+                self.playing = index, record.kind
+                self.backend.lose("no place for this")
+                self.backend.lose("no place for this")
+            return super().play_record(index, record)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("pillow_wmf.wmf.conversion.Converter", Refusing)
+        with pytest.raises(UnsupportedOperation, match=f"^Record {lost[0]}: no place for this"):
+            wmf.from_emf(metafile)
+        omissions = []
+        wmf.from_emf(metafile, omissions=omissions)
+    assert omissions == [
+        Omission(lost[0], RecordType.ELLIPSE, "no place for this"),
+        Omission(lost[0] + 1, RecordType.SETBRUSHORGEX, "no place for this"),
+    ]
+
+
+def test_an_emf_plus_file_that_is_cut_off_says_so():
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    data = recorder.metafile().to_bytes()
+    cut = Metafile.from_bytes(data[:-4], stop_at_invalid_size=True)
+    for convert in (wmf.from_emf, emfplus.dual):
+        with pytest.raises(UnsupportedOperation, match=f"^Record {len(cut.records)}: .*the file is truncated"):
+            convert(cut)
+        omissions = []
+        convert(cut, omissions=omissions)
+        (omission,) = omissions
+        assert (omission.record_index, omission.function) == (len(cut.records), 0)
 
 
 def test_a_pattern_starts_at_the_origin_of_its_brush(make, script):

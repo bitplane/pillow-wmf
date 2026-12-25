@@ -1061,8 +1061,12 @@ def test_an_omission_says_once_that_it_is_in_an_embedded_metafile():
 
     (omission,) = play(nested(3, unknown), Backend(), rect=(0, 0, 128, 128))
     assert (omission.record_index, omission.reason) == (0, "Embedded metafile: No arcs")
-    with pytest.raises(UnsupportedOperation, match="^Record 0: No arcs"):
+    with pytest.raises(UnsupportedOperation, match="^Record 0: Embedded metafile: No arcs"):
         play(nested(3, unknown), Backend(), strict=True, rect=(0, 0, 128, 128))
+    file = nested(3, unknown)  # The comment that has them all is a record of the file, and those within it are not.
+    file = replace(file, records=(fixed.SetPixelV(1, 1, 0), *file.records))
+    with pytest.raises(UnsupportedOperation, match="^Record 1: Embedded metafile: No arcs"):
+        play(file, Backend(), strict=True, rect=(0, 0, 128, 128))
     (omission,) = play(nested(3, multiformats(bytes(200))), TraceContext(), rect=(0, 0, 128, 128))
     assert omission.reason.count("Embedded metafile: ") == 1
 
