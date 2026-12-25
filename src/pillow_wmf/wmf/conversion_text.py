@@ -116,6 +116,7 @@ class Texts:
             rectangle = a["rectangle"]
         if layout == TextLayout() and rectangle is None:
             return  # GDI can't make the font or fails otherwise.
+        self._laid_out = layout is not None
         steps = _steps(a["advances"], options)
         if steps and state.character_extra:
             extra = self._extra(steps)
@@ -136,6 +137,9 @@ class Texts:
                     self.dc.position = None
                     self.dc.state.text_ended(layout.position, layout.fixed_position)
                 return
+            if lost and layout is not None:
+                self._pictured(layout, moved)
+                return
         for reason in lost:
             self.dc.lose(reason)
         page = self._page()
@@ -147,6 +151,9 @@ class Texts:
                 form = replace(form, charset=0)
         self.dc.show_font(form)
         lacked = self._lacked(text, page)
+        if lacked and layout is not None and (face := self.letters.face()) is not None and not face.outline:
+            self._pictured(layout, moved)
+            return
         if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
             page, lacked = codepage(charset), ()
             form = replace(form, charset=charset)
@@ -174,6 +181,12 @@ class Texts:
                 self.dc.lose("Where the text ends is not known")
             else:
                 self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    def _pictured(self, layout, moved):
+        """Hold a text as pixels that a WMF can't write, in a font that has no outlines."""
+        self.dc.picture()
+        if moved:
+            self.dc.state.text_ended(layout.position, layout.fixed_position)
 
     def _box(self, rectangle):
         left, top, right, bottom = rectangle
@@ -387,7 +400,9 @@ class Texts:
             if index < len(steps):
                 # A character of two bytes has all of its advance on the first.
                 spread += [steps[index], *[(0, 0)] * (len(code) - 1)]
-        if lost and not self.dc.as_windows:
+        if lost and not self.dc.as_windows and self._laid_out:
+            self.dc.picture()  # With the box that the font has for them.
+        elif lost and not self.dc.as_windows:
             self.dc.lose(f"The code page of the font has no {ascii(''.join(lost))}")
         return bytes(data), spread
 

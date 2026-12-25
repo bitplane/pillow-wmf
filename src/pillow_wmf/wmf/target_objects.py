@@ -40,7 +40,7 @@ from .conversion_objects import (
     stock_record,
 )
 from .conversion_reach import LEAST, MOST, low_word
-from .conversion_units import LARGEST_CLIP, Places
+from .conversion_units import FARTHEST, LARGEST_CLIP, Places
 from .objects import Palette
 from .recorder import _device_pattern
 
@@ -62,6 +62,14 @@ FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.
 # Those with a pen or a brush that change nothing else, so that one in the mode R2_NOP does nothing.
 ROP2_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo}) + (fixed.PaintRegion, fixed.FillRegion)
 TRANSFER_RECORDS = fixed.PatBlt, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitmaps.StretchDib
+DRAWING_RECORDS = (
+    *PEN_RECORDS,
+    *FILL_RECORDS,
+    *TRANSFER_RECORDS,
+    fixed.FillRegion,
+    fixed.SetPixel,
+    variable.ExtTextOut,
+)
 
 
 class Objects(RasterContext):
@@ -147,6 +155,11 @@ class Objects(RasterContext):
             self._show(self._brush, record)
         self._shown = self._shown | {"brush": record}
 
+    def overflows(self, points):
+        """Whether GDI has no numbers for one of these points, so that it draws something else, or a part of it."""
+        m11, m12, m21, m22, dx, dy = self.mapping.device_world
+        return any(max(abs(x * m11 + y * m21 + dx), abs(x * m12 + y * m22 + dy)) >= FARTHEST for x, y in points)
+
     def _moved(self, brush, *, opaque):
         """A record for a brush with its pattern moved to its origin, or None if it is the same without that."""
         if not any(self._state.brush_origin) or brush.style in (BS_SOLID, BS_NULL) or not brush.realizable:
@@ -162,7 +175,7 @@ class Objects(RasterContext):
         if here == [color_at(across + x, down + y, brush, opaque=opaque) for across, down in places]:
             return None
         if None in here:
-            self.lose("A WMF has no origin for the pattern of a brush, and none without a background can be moved")
+            self._pictured = True  # No brush of a WMF has a pattern of some pixels only.
             return None
         pixels = RGBBitmap(width, height, b"".join(map(bytes, here)))
         return self._dib_brush(BS_DIBPATTERN, compact(pixels), 0)
@@ -453,10 +466,10 @@ class Objects(RasterContext):
     @contextmanager
     def _no_pen(self):
         """Draw without the pen that is selected."""
-        selected, self._pen = self._pen, None
+        selected, self._pen, self._penless = self._pen, None, True
         self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
         yield
         slot = self._slot_of(selected) if selected is not None else None
         self.write(fixed.SelectObject(self._stock_slot(BLACK_PEN) if slot is None else slot))
-        self._pen = selected
+        self._pen, self._penless = selected, False
         self._shown = self._shown | {"pen": self._first.get(selected)}

@@ -9,7 +9,6 @@ from ..gdi import Call, InvalidOperation
 from ..raster import RasterContext
 from ..raster_state import BOX_SHAPES, TEXT_CALLS, DrawingState
 from ..stroke import is_hairline
-from ..text_preparation import text_path_figures
 from .recorder_bounds import shape_box
 from .recorder_state import RecordingState, raster_pen
 
@@ -95,6 +94,8 @@ def follow_text(call: Call, state: RecordingState, text_context: Callable[[Recor
     """
     if not call.kwargs["text"]:
         return
+    from ..text_preparation import text_path_figures
+
     try:
         layout, rectangle = text_context(state).prepare_text(call.kwargs)
     except InvalidOperation:

@@ -8,17 +8,13 @@ its book on Type 1 fonts.
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from io import BytesIO
 from itertools import combinations
 from math import ceil, floor, inf
-from threading import Lock
 from typing import NamedTuple
-
-from fontTools.ttLib import TTFont
 
 from .binary import FormatError
 from .font_scaler import fix
-from .font_tables import OutlineExtractor, font_number, reading_font, style_location
+from .font_tables import OpenedOutlines, OutlineExtractor, reading_font
 from .postscript_outline import PlainOutline
 from .smoothing import GRAY_SAMPLES
 
@@ -461,30 +457,13 @@ def _shifted(stems, by):
 class StemHints:
     """The stems of the glyphs of a font with PostScript outlines, which are read when a glyph is drawn."""
 
-    def __init__(self, data: bytes, index: int):
-        self._data, self._index = data, index
-        self._opened = None
-        self._lock = Lock()
-
-    def __getstate__(self):
-        return vars(self) | {"_opened": None, "_lock": None}
-
-    def __setstate__(self, state):
-        vars(self).update(state)
-        self._lock = Lock()
+    def __init__(self, outlines: OpenedOutlines):
+        self._outlines = outlines
 
     def _drawn(self, index):
         """The points of a glyph with their stems, and the font's zones for it."""
-        with self._lock:  # Drawing an outline parses it in place.
-            if self._opened is None:
-                font = TTFont(BytesIO(self._data), fontNumber=font_number(self._index), lazy=True)
-                number = self._index >> 16
-                location = style_location(font, number) if number else None
-                for tag in ("vmtx", "VORG"):
-                    if tag in font:
-                        del font[tag]
-                self._opened = font.getGlyphOrder(), font.getGlyphSet(location=location)
-            names, glyphs = self._opened
+        with self._outlines.lock:
+            names, glyphs, _ = self._outlines.read()
 
             def draw(name, pen):
                 outline = glyphs.charStrings[name]

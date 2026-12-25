@@ -18,7 +18,6 @@ import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
-from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.mapping import ReferenceDevice
@@ -486,14 +485,6 @@ def test_letters_too_large_for_a_font_of_a_wmf_are_drawn_as_outlines(make, scrip
     assert found.placeable.inch >= 96 * 8 and near(found, metafile, fonts)
 
 
-def test_mirrored_letters_of_a_vector_font_are_reported(make, script):
-    (face,) = BitmapFontFace.from_path(ROOT / "test/fonts/vector.fon")
-    font = script["font"](height=16, face=face.family, charset=1)
-    mirrored = make(*font, fixed.SetWorldTransform(*OTHER_TURNS["mirrored"]), script["words"]("Abc"))
-    with pytest.raises(UnsupportedOperation, match="mirrored"):
-        wmf.from_emf(mirrored, fonts=FontCollection([face]))
-
-
 def test_dashes_run_clockwise_around_a_figure_as_lines(make, script):
     metafile = make(fixed.SetArcDirection(2), *script["pen"](style=1), fixed.Rectangle(10, 20, 110, 70))
     assert drawn(wmf.from_emf(metafile)).tobytes() == drawn(metafile).tobytes()
@@ -619,13 +610,6 @@ def test_a_pattern_starts_at_the_origin_of_its_brush(make, script):
     figures = fixed.Rectangle(10, 20, 60, 70), moved, fixed.Rectangle(70, 20, 110, 70), fixed.SetBrushOrgEx(8, 16)
     metafile = make(*hatched, *figures, fixed.Ellipse(20, 80, 100, 120))
     assert drawn(wmf.from_emf(metafile)).tobytes() == drawn(metafile).tobytes()
-
-
-def test_a_pattern_without_a_background_cannot_be_moved(make, script):
-    see_through = fixed.SetBkMode(1), *script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
-    with pytest.raises(UnsupportedOperation, match="origin"):
-        wmf.from_emf(make(*see_through, fixed.Rectangle(10, 20, 110, 70)))
-    wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
 
 
 @pytest.mark.parametrize("figure", [variable.Polyline, variable.Polygon])

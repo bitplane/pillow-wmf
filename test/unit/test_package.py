@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 
 
 def fresh(code: str) -> None:
@@ -46,10 +47,12 @@ def test_font_build_matches_packaged_bytes(load_script):
     from pillow_wmf import FontFace
 
     root = Path(__file__).resolve().parents[2]
-    build = load_script("build-font.py")["build_font"]
+    script = load_script("build-font.py")
     source = (root / "src/fonts/NotoSansSymbols2-Regular.ttf").read_bytes()
     metrics = (root / "src/fonts/wingdings-metrics.txt").read_text()
-    assert build(source, metrics) == FontFace.bundled_wingdings().data
+    assert script["build_font"](source, metrics) == FontFace.bundled_wingdings().data
+    source, metrics = script["SYMBOL_SOURCE"].read_bytes(), script["SYMBOL_METRICS"].read_text()
+    assert script["build_symbol"](source, metrics) == FontFace.bundled_symbol().data
 
 
 def test_resource_limit_error_is_exported():
@@ -65,6 +68,7 @@ def test_emf_plus_is_loaded_when_it_is_first_needed():
     fresh("""
 import sys
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 
 source = pillow_wmf.Recorder()
 source.rectangle(1, 1, 7, 7)
@@ -87,6 +91,7 @@ def test_emf_plus_can_be_first_needed_by_several_threads(format):
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 
 barrier = Barrier(8)
 source = pillow_wmf.Recorder(format)
@@ -111,6 +116,7 @@ import sys
 from io import BytesIO
 from PIL import Image
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 
 file = BytesIO()
 Image.new("RGB", (3, 3)).save(file, "PNG")
@@ -131,6 +137,7 @@ from io import BytesIO
 from threading import Barrier
 from PIL import Image
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 
 barrier = Barrier(8)
 
@@ -156,6 +163,7 @@ def test_every_public_name_has_its_place():
         assert all(hasattr(package, name) for name in package.__all__)
     fresh("""
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 import pillow_wmf.rendering
 from pillow_wmf import *
 
@@ -232,9 +240,28 @@ def test_drawing_without_text_loads_no_font_libraries(module, tmp_path):
 import sys
 from PIL import Image
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 
 with Image.open({str(path)!r}) as image:
     image.load()
+assert not {{"fontTools", "freetype", "pillow_wmf.text"}} & sys.modules.keys()
+""")
+
+
+@pytest.mark.parametrize("module", ["wmf", "emf"])
+def test_recording_without_text_loads_no_font_libraries(module):
+    fresh(f"""
+import io, sys
+from PIL import Image
+import pillow_wmf.{module}
+
+recorder = pillow_wmf.{module}.Recorder()
+recorder.rectangle(10, 10, 60, 60)
+if {module == "emf"}:
+    recorder.select_object(recorder.get_stock_object({DEVICE_DEFAULT_FONT}))
+recorder.set_text_alignment({TA_RTLREADING})
+recorder.to_bytes()
+Image.new("RGB", (4, 4)).save(io.BytesIO(), "{module.upper()}")
 assert not {{"fontTools", "freetype", "pillow_wmf.text"}} & sys.modules.keys()
 """)
 
@@ -271,6 +298,7 @@ def test_gdi_plays_a_dual_emf_without_loading_emf_plus():
     fresh(f"""
 import sys
 import pillow_wmf
+from pillow_wmf.constants import DEVICE_DEFAULT_FONT, TA_RTLREADING
 from pillow_wmf.emf import loader
 from pillow_wmf.emf.plus_header import plus_header
 
