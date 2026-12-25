@@ -306,7 +306,10 @@ class _Conversion:
                 self._write_effect()
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
                 if self.as_windows or not without_runs(record):
-                    self.writer.gdi(*self.program.copy(index, record))
+                    try:
+                        self.writer.gdi(*self.program.copy(index, record))
+                    except UnsupportedOperation as error:
+                        raise self.writer.origin.error(self.source, str(error)) from error
             elif not self.as_windows and isinstance(record, Comment) and public_comment(record.data) not in PICTURES:
                 self.writer.gdi(record)
         if box is not None:
@@ -329,14 +332,17 @@ class _Conversion:
 
     def _try(self, record: Record | UnknownRecord) -> None:
         """Play an EMF+ record of one of the comments. One that is refused has no GDI records, if that is allowed."""
-        if self.strict:
-            self._play(record)
-            return
         try:
+            if self.strict:
+                self._play(record)
+                return
             with self.fallback.attempt():
                 self._play(record)
         except UnsupportedOperation as error:
-            self.lost.append((self.writer.origin, str(error)))
+            origin, reason = self.writer.origin, str(error)
+            if self.strict:
+                raise origin.error(self.source, reason) from error
+            self.lost.append((origin, reason))
 
     def _play(self, record: Record | UnknownRecord) -> None:
         player, kind = self.player, record_type(record)
