@@ -1106,10 +1106,14 @@ class Target(RasterContext):
             ]
         return records
 
-    def note_clip_edges(self, points):
-        """Remember where the corners of a clip are in 28.4, as it only keeps their pixels."""
+    def note_clip_edges(self, points, *, path=False):
+        """Remember where the corners of a clip are in 28.4, as it only keeps their pixels.
+
+        A box has the nearest pixels, but a path those whose middles are in it, and these are at whole numbers.
+        """
+        rounding = 15 if path else 8
         for edges, places in zip(self._clip_edges, zip(*points, strict=True), strict=True):
-            edges.update((place + 8 >> 4, place) for place in places)
+            edges.update((place + rounding >> 4, place) for place in places)
 
     def clip_units(self, box):
         """The box of a clip in units, near to where its corners were, that still rounds to its pixels."""
@@ -1156,7 +1160,7 @@ class Target(RasterContext):
         if self.units.fineness > 1 and self._completed_path():
             figures = self._state.path_figures(close=True)
             for figure in figures:
-                self.note_clip_edges(figure.flattened().vertices)
+                self.note_clip_edges(figure.flattened().vertices, path=True)
         super()._apply_select_clip_path(call, prepared, result)
         if self._state.clip is not clip:
             if self.fine_clips is not None:

@@ -404,8 +404,26 @@ def test_a_file_that_is_cut_is_an_error_unless_pillow_takes_those(monkeypatch, k
         assert image.tobytes() == ahead[max(end for end in ahead if end <= size)].tobytes()
 
 
+@pytest.mark.parametrize("size", (0, 3, 4, 10))
+def test_a_record_of_an_impossible_size_ends_a_whole_emf(size):
+    metafile = two_boxes("emf")
+    first, second, end = metafile.records
+    data = bytearray(metafile.to_bytes())
+    at = data.index(second.to_bytes())
+    data[at + 4 : at + 8] = size.to_bytes(4, "little")
+    data = bytes(data)
+    expected = render(replace(metafile, records=(first, end)).to_bytes(), (100, 100)).tobytes()
+    assert render(data, (100, 100)).tobytes() == expected
+    with Image.open(BytesIO(data)) as image:
+        image.load(size=(100, 100))
+        assert image.tobytes() == expected
+    for cut in (data[:-1], data[: at + 8]):
+        with pytest.raises(UnsupportedOperation, match=f"Invalid record size at byte {at}: the file is truncated"):
+            render(cut, (100, 100))
+
+
 @pytest.mark.parametrize(
-    ("kind", "size", "cut"), (("wmf", 1, False), ("wmf", 999, True), ("emf", 3, False), ("emf", 9996, True))
+    ("kind", "size", "cut"), (("wmf", 1, False), ("wmf", 999, True), ("emf", 3, True), ("emf", 9996, True))
 )
 def test_a_record_of_a_wrong_size_ends_a_file_that_may_be_truncated(monkeypatch, kind, size, cut):
     metafile = two_boxes(kind)
