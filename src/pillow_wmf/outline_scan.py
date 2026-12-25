@@ -613,14 +613,15 @@ def _by_orientation(contours, closed):
     return [([contours[number] for number in sorted(numbers)], way) for way, numbers in parts.items() if numbers]
 
 
-def _centres(segments, unit, *, closed, alternate=False):
-    """The pixels whose centres are inside ``segments``, or on them if they are ``closed``: the columns by row."""
+def _centres(segments, crossed, unit, *, closed, alternate=False):
+    """The pixels whose centres are inside ``segments``, or on them if they are ``closed``: the columns by row.
+    ``crossed`` is where the segments cross the rows' centres, from ``_crossings_by_line``."""
     half, whole = 32 * unit, 64 * unit
     covered = defaultdict(set)
     # Exact edge centres are owned according to orientation, even on an edge
     # inside another contour. Record them independently of the winding spans.
     mark = set.update if closed else set.difference_update
-    for row, crossings in _crossings_by_line(segments, 1, unit).items():
+    for row, crossings in crossed.items():
         for start, end in _spans(crossings, alternate):
             first = (start - half) // whole + 1
             stop = -((half - end) // whole)
@@ -749,8 +750,13 @@ def scan_rows(
     rows = range(min(ys) // whole - 1, max(ys) // whole + 2)
     charge_painting(len(rows) * len(segments) // 4)
     covered = defaultdict(set)
+    crossed_rows = _crossings_by_line(segments, 1, unit)
     for part, way in _by_orientation(contours, closed) if oriented else [(contours, closed)]:
-        inside = _centres(segments if part is contours else _segments(part), unit, closed=way, alternate=alternate)
+        if part is contours:
+            inside = _centres(segments, crossed_rows, unit, closed=way, alternate=alternate)
+        else:
+            turned = _segments(part)
+            inside = _centres(turned, _crossings_by_line(turned, 1, unit), unit, closed=way, alternate=alternate)
         for row, found in inside.items():
             covered[row] |= found
     if thin:
@@ -773,7 +779,7 @@ def scan_rows(
     corners = [[point for point in contour if len(point) == 2] for contour in contours]
     lines = {
         axis: (
-            _crossings_by_line(segments, axis, unit),
+            crossed_rows if axis else _crossings_by_line(segments, axis, unit),
             _crossings_by_line(segments, axis, unit, below=True) if not closed else None,
             _vertices_by_line(corners, axis, unit),
         )

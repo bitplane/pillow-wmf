@@ -12,7 +12,17 @@ from functools import lru_cache
 from fontTools.ttLib.tables.ttProgram import Program
 
 NPUSHB, NPUSHW, PUSHB, PUSHW = 0x40, 0x41, 0xB0, 0xB8
-_PUSHES = re.compile(rb"[\x40\x41\xb0-\xbf]")
+# An instruction that pushes numbers with those that it has room for. The two that say how many are found by that byte.
+_PUSHES = re.compile(
+    b"|".join(
+        (
+            *(b"%c.{0,%d}" % (PUSHB + more, 1 + more) for more in range(8)),
+            *(b"%c.{0,%d}" % (PUSHW + more, 2 + 2 * more) for more in range(8)),
+            rb"[\x40\x41].?",
+        )
+    ),
+    re.DOTALL,
+)
 IUP, SHPIX, DELTAP, INSTCTRL = 0x30, 0x38, (0x5D, 0x71, 0x72), 0x8E
 GC = 0x46  # The one for where a point is now.
 # Opcodes without a meaning, but for the one that ``font_queries.answering`` gives one, and one that has a meaning in
@@ -33,19 +43,6 @@ STACK = 24  # What the replacements need at most.
 SIXTEENTH = "PUSHW[] 1024 MUL[] ROUND[00] PUSHW[] 1024 DIV[]"  # Round to one, where ROUND goes to whole pixels.
 
 
-def _after(program, at):
-    """Where the next opcode is after one and the numbers that it pushes."""
-    opcode = program[at]
-    if opcode in (NPUSHB, NPUSHW):
-        count = program[at + 1] if at + 1 < len(program) else 0
-        return at + 2 + count * (1 + (opcode == NPUSHW))
-    if PUSHB <= opcode < PUSHW:
-        return at + 2 + opcode - PUSHB
-    if PUSHW <= opcode < PUSHW + 8:
-        return at + 3 + 2 * (opcode - PUSHW)
-    return at + 1
-
-
 @lru_cache(maxsize=4)
 def _table(others) -> bytes:
     """What ``bytes.translate`` needs, which is the same for all glyphs of a font."""
@@ -57,11 +54,13 @@ def _table(others) -> bytes:
 
 def pieces(program: bytes) -> list[bytes]:
     """A program in turns: opcodes without numbers, of which there may be none, and an instruction that pushes some."""
-    parts, at = [], 0
-    while push := _PUSHES.search(program, at):
-        parts.append(program[at : push.start()])
-        at = _after(program, push.start())
-        parts.append(program[push.start() : at])
+    parts, at, search = [], 0, _PUSHES.search
+    while push := search(program, at):
+        start, end = push.span()
+        if (opcode := program[start]) <= NPUSHW and end - start == 2:
+            end += program[start + 1] << opcode - NPUSHB
+        parts += program[at:start], program[start:end]
+        at = end
     parts.append(program[at:])
     return parts
 
@@ -285,7 +284,7 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
         PUSH[] GLYPH PUSH[] CLEARTYPE RS[] WS[] PUSH[] 4 3 INSTCTRL[]"""
     changed["prep"] = assembled(before) + bytes((starts,)) + changed.get("prep", b"") + assembled(after)
     changed["fpgm"] = b"".join(definitions) + changed.get("fpgm", b"")
-    counts = {points: assembled(f"PUSH[] {min(points, 0x7FFF)}") for _, points in glyphs}
+    counts = {points: assembled(f"PUSH[] {min(points, 0x7FFF)}") for points in {points for _, points in glyphs}}
     codes = [
         counts[points] + bytes((starts_reading if reads else starts,)) + _joined(parts, table)
         for (parts, points), reads in zip(glyphs, reading, strict=True)

@@ -205,9 +205,18 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
     first = min(start for _, start, _ in runs) // CLEARTYPE_SAMPLES - 1 - max(0, -bold[0])
     width = (max(stop for _, _, stop in runs) - 1) // CLEARTYPE_SAMPLES + 2 + max(0, bold[0]) - first
     base = first * CLEARTYPE_SAMPLES
-    counts = defaultdict(lambda: [0] * (3 * width))
+    counts = defaultdict(lambda: bytearray(3 * width))
     for row, start, stop in runs:
-        _add_run(counts[row], start - base, stop - base, CLEARTYPE_SAMPLES // 3)
+        # A subpixel has two samples, and no two runs of a row share one.
+        (at, odd), (end, more) = divmod(start - base, 2), divmod(stop - base, 2)
+        line = counts[row]
+        if odd:
+            line[at] += 1
+            at += 1
+        if more:
+            line[end] += 1
+        if at < end:
+            line[at:end] = b"\2" * (end - at)
     if any(bold):
         counts = _bolder(counts, width, *bold)
     if window is not None and not (counts := _windowed(counts, 3, first, *window)):
@@ -217,7 +226,7 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
     whole = (1 << 24 * width) - 1
     filtered = {}
     for row, line in counts.items():
-        line = int.from_bytes(bytes(line))
+        line = int.from_bytes(line)
         filtered[row] = line + (line << 8 & whole) + (line >> 8)
     if rows > 1:
         sums = defaultdict(int)
@@ -233,8 +242,9 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
 def _windowed(counts, parts, first, start, end, reach):
     """Rows of counts, ``parts`` a column, from the column ``first`` with only those from ``start`` to before
     ``end``; none if any lie more than ``reach`` columns beyond either."""
+    counts = {row: bytes(line) for row, line in counts.items()}
     size = len(next(iter(counts.values())))
-    lines = [line for line in map(bytes, counts.values()) if any(line)]
+    lines = [line for line in counts.values() if any(line)]
     if not lines:
         return counts
     before = size - max(len(line.lstrip(b"\0")) for line in lines)
@@ -242,7 +252,7 @@ def _windowed(counts, parts, first, start, end, reach):
     if start - (first + before // parts) > reach or first + last // parts + 1 - end > reach:
         return {}
     low, high = (min(max(parts * (column - first), 0), size) for column in (start, end))
-    return {row: [0] * low + line[low:high] + [0] * (size - max(low, high)) for row, line in counts.items()}
+    return {row: bytes(low) + line[low:high] + bytes(size - max(low, high)) for row, line in counts.items()}
 
 
 def _smeared_across(line, reach):
