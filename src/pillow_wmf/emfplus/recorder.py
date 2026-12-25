@@ -217,6 +217,7 @@ _any_pen, _any_brush, _region = map(_object, (Pen, Brush, Region))
 _combine = _one_of(CombineMode)
 _physical = _one_of([unit for unit in UnitType if unit not in (UnitType.WORLD, UnitType.DISPLAY)])
 _frame = optional(group(*[_int32] * 4))
+_dpi = group(*[integer(31)] * 2)
 
 
 def _call(**checks: Check) -> Callable:
@@ -279,6 +280,13 @@ class _Saved:
     state: State
 
 
+def _option(name, check, value):
+    try:
+        return check(value)
+    except (TypeError, ValueError) as error:
+        raise located(error, name) from None
+
+
 class Recorder:
     """A ``Graphics`` whose drawing goes into a metafile of EMF+ records.
 
@@ -322,13 +330,10 @@ class Recorder:
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
         if as_windows and version != VERSION_1_1:
             raise UnsupportedOperation("Windows writes version 1.1 alone, also for a program that asks for 1.0")
-        try:
-            self._frame = _frame(frame)
-            across, down = group(*[integer(31)] * 2)(dpi)
-        except (TypeError, ValueError) as error:
-            raise located(error, "Recorder: frame or dpi") from None
+        self._frame = _option("frame", _frame, frame)
+        across, down = _option("dpi", _dpi, dpi)
         if not (across and down):
-            raise InvalidOperation("Recorder: dpi must be above zero")
+            raise InvalidOperation("dpi must be above zero")
         self.version, self.device, self._as_windows = version, device, as_windows
         self._dual = dual
         self._writer = Writer(dual=False, dpi=(across, down), display=display, version=version)

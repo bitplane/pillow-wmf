@@ -106,6 +106,21 @@ def test_a_device_has_two_sizes():
         ReferenceDevice((640, 480), (320,))
 
 
+@pytest.mark.parametrize(
+    "recorder, options, error, said",
+    (
+        (emfplus.Recorder, {"dpi": 96}, TypeError, "dpi must be a sequence, not int"),
+        (emfplus.Recorder, {"dpi": (0, 96)}, ValueError, "dpi must be above zero"),
+        (emfplus.Recorder, {"frame": (0, 0, 9)}, ValueError, "frame must have 4 items, not 3"),
+        (emfplus.Recorder, {"version": 3}, ValueError, "version must be VERSION_1 or VERSION_1_1"),
+        (emf.Recorder, {"page_width": 5.5}, TypeError, "page_width must be an integer, not float"),
+    ),
+)
+def test_the_options_of_one_recorder_are_told_by_their_names(recorder, options, error, said):
+    with pytest.raises(error, match=f"^{re.escape(said)}$"):
+        recorder(**options)
+
+
 def test_the_limits_of_a_conversion_can_be_raised():
     header = (40).to_bytes(4, "little") + (9).to_bytes(4, "little") * 2 + b"\1\0\x18\0" + bytes(24)
     bitmap = StretchDIBits(0, 0, 9, 9, 0, 0, 0, 0, 9, 9, 80, 40, 120, 252, 0, 0xCC0020, 9, 9, header + bytes(252))

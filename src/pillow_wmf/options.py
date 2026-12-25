@@ -1,6 +1,6 @@
 """Checks of the options that recorders and conversions have in common."""
 
-from .arguments import instance, located, optional
+from .arguments import instance, integer, located, optional
 from .limits import Limits
 from .mapping import ReferenceDevice
 from .text import FontCollection
@@ -10,6 +10,7 @@ CHECKS = {
     "fonts": optional(instance({FontCollection: {}})),
     "limits": optional(instance({Limits: {}})),
     "omissions": optional(instance({list: {}})),
+    "page_width": optional(integer(32, signed=True)),
 }
 
 
@@ -17,7 +18,7 @@ def check_options(**options: object) -> None:
     for name, value in options.items():
         try:
             CHECKS[name](value)
-        except TypeError as error:
+        except (TypeError, ValueError) as error:
             raise located(error, name) from None
 
 

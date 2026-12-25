@@ -101,7 +101,7 @@ class RecorderBase(TraceContext):
         as_windows: bool = False,
         page_width: int | None = None,
     ):
-        check_options(device=device, fonts=fonts)
+        check_options(device=device, fonts=fonts, page_width=page_width)
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
         self.replaying = False  # While GDI+ plays a metafile on it, record by record.
