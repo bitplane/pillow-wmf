@@ -17,6 +17,7 @@ from operator import attrgetter
 
 from ..arguments import Check, group, instance, integer, located, number, octets, optional, several
 from ..binary import FormatError
+from ..constants import GM_ADVANCED, MM_TEXT
 from ..emf import bitmaps as gdi_bitmaps
 from ..emf import fixed as gdi_fixed
 from ..emf.file import Metafile
@@ -29,6 +30,7 @@ from ..mapping import ReferenceDevice
 from ..numeric import float32
 from ..playback import PlaybackError
 from ..text import FontCollection
+from ..world import MWT_IDENTITY
 from . import drawing, fixed
 from .brushes import Brush, SolidBrush
 from .clipping import UnknownNode
@@ -51,6 +53,7 @@ from .constants import (
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
 from .dual import dual as with_fallback
+from .dual import follow
 from .dual_leftovers import Leftovers
 from .effects import Effect
 from .encodings import Points
@@ -395,7 +398,27 @@ class Recorder:
         }
         transfer = gdi_bitmaps.BitBlt(**values, data=b"")
         undone = self._left.undone(as_windows=True)
+        if self._gdi is not None:
+            transfer = self._placed(transfer, undone)
         return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)
+
+    def _placed(self, transfer: gdi_bitmaps.BitBlt, undone: tuple) -> gdi_bitmaps.BitBlt:
+        """The transfer with its bounds under the clip and the layout that the program left, but in pixels."""
+        gdi = self._gdi
+        before = len(gdi.records)
+        gdi.save_dc()
+        for record in undone:
+            follow(gdi, record)
+        gdi.set_graphics_mode(GM_ADVANCED)
+        gdi.modify_world_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, MWT_IDENTITY)
+        gdi.set_map_mode(MM_TEXT)
+        gdi.set_viewport_origin(0, 0)
+        gdi.set_window_origin(0, 0)
+        gdi.pat_blt(transfer.x, transfer.y, transfer.width, transfer.height, transfer.rop)
+        bounds = {name: value for name, value in vars(gdi.records[-1]).items() if name.startswith("bounds_")}
+        gdi.restore_dc(-1)
+        del gdi.records[before:]
+        return replace(transfer, **bounds)
 
     def _ready(self, call: str = "play") -> None:
         if self._lent:
