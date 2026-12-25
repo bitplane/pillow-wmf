@@ -69,6 +69,9 @@ class MetricFont:
     def glyph(self, character, max_pixels):
         return Glyph((1, 1), (-1, -7), b"\xff", 5, first_column=-1)
 
+    def breaks(self, character):
+        return ord(character) == self.break_character
+
 
 def test_opaque_cell_covers_ink_left_of_the_origin():
     """With and without explicit advances; a recording DC only sees the former.
