@@ -17,7 +17,14 @@ from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Points, Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush
+from pillow_wmf.emfplus.brushes import (
+    BlendColors,
+    HatchBrush,
+    LinearGradientBrush,
+    PathGradientBrush,
+    SolidBrush,
+    TextureBrush,
+)
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
     LineCap,
@@ -26,6 +33,7 @@ from pillow_wmf.emfplus.constants import (
     ObjectType,
     PenAlignment,
     PixelFormat,
+    TextRenderingHint,
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
@@ -197,9 +205,9 @@ def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
         recorder.metafile()
 
 
-def pictures(recorder):
-    for playback in ("gdi", "gdi+"):
-        image = render(recorder.to_bytes(), (100, 100), playback=playback)
+def pictures(recorder, *playbacks, size=(100, 100)):
+    for playback in playbacks or ("gdi", "gdi+"):
+        image = render(recorder.to_bytes(), size, playback=playback)
         page = Image.new("RGB", image.size, "white")
         yield Image.composite(image, page, image.info.get("wmf_alpha", Image.new("L", image.size, 255))).tobytes()
 
@@ -289,7 +297,7 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
 def test_text_with_a_path_gradient_has_a_colour_halfway(surrounding, expected):
     """The first is what Windows records for the sheets ``text-brushes`` and ``string-brushes``."""
     brush = PathGradientBrush(0, 0xFFFFFFFF, (20, 20), surrounding, Points.floats([(0, 0), (40, 0), (0, 40)]))
-    recorder = Recorder(dual=True)
+    recorder = Recorder(dual=True, as_windows=True)
     recorder.draw_string("A", Font(12.0, 2, 0, "Liberation Sans"), (0, 0, 60, 30), brush)
     colours = [record.color for record in recorder.metafile().records if isinstance(record, emf.fixed.SetTextColor)]
     assert expected in colours
@@ -468,10 +476,15 @@ def test_the_recorder_makes_the_records_of_windows_if_asked():
 INSET = {"alignment": PenAlignment.INSET}
 TURNED = (20, 10), (80, 30), (0, 70)
 LINEAR = LinearGradientBrush(0, (30, 35, 20, 30), (0x80FF0000, 0x8000FF00, 0x80FF0000, 0x8000FF00))
+RECT = (10, 10, 60, 40)
+TRANSLUCENT = Bitmap.create(60, 40, PixelFormat.ARGB_32BPP, bytes((0, 128, 255, 90)) * 2400)
 
 
 def drawn(name, *args, **how):
     return lambda recorder: getattr(recorder, name)(*args, **how)
+
+
+COPIES = drawn("set_compositing_mode", CompositingMode.SOURCE_COPY)
 
 
 def pen(width, color=RED, unit=UnitType.WORLD, **how):
@@ -489,11 +502,9 @@ def pen(width, color=RED, unit=UnitType.WORLD, **how):
         ),
         (drawn("clear", 0), drawn("fill_rectangle", RED, (5, 5, 20, 20))),
         (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0), drawn("fill_rectangle", RED, (9, 9, 5, 5))),
-        (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0x80FF0000)),
         (
             drawn("fill_rectangle", RED, (5, 5, 50, 50)),
             drawn("set_compositing_mode", CompositingMode.SOURCE_COPY),
-            drawn("fill_rectangle", 0x800000FF, (10, 10, 60, 20)),
             drawn("fill_region", 0, Region.rect(10, 40, 10, 10)),
         ),
         (drawn("set_clip_rect", (50, 50, -30, -20)), drawn("fill_rectangle", RED, (0, 0, 90, 90))),
@@ -507,6 +518,48 @@ def test_the_gdi_records_keep_what_those_of_windows_lose(draw):
         step(recorder)
     by_gdi, by_gdi_plus = pictures(recorder)
     assert by_gdi == by_gdi_plus
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        (drawn("clear", 0x80FF0000),),
+        (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0x80FF0000)),
+        (COPIES, drawn("fill_rectangle", 0x03FF8000, (10, 10, 60, 20))),
+        (drawn("fill_rectangle", RED, (5, 5, 50, 50)), COPIES, drawn("fill_ellipse", 0x800000FF, (10, 10, 60, 20))),
+        (COPIES, drawn("draw_lines", pen(6.0, 0x4000FF00), ((10, 10), (80, 60)))),
+        (COPIES, drawn("fill_rectangle", LINEAR, RECT)),
+        (COPIES, drawn("fill_rectangle", TextureBrush(0, TRANSLUCENT), RECT)),
+        (COPIES, drawn("draw_image", TRANSLUCENT, RECT)),
+    ),
+)
+def test_copied_colours_are_those_of_a_window(draw):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    for step in draw:
+        step(recorder)
+    halves = [Image.frombytes("RGB", (100, 100), data) for data in pictures(recorder, "gdi", "gdi+window")]
+    # The edges of a shape can be apart by a pixel.
+    for x, y in (0, 0), (40, 30), (42, 34):
+        one, other = (image.getpixel((x, y)) for image in halves)
+        assert all(abs(a - b) <= 3 for a, b in zip(one, other, strict=True))
+
+
+@pytest.mark.parametrize("blend", (((0.6, 1.0), (0xFFFF0000, 0xFF00FF00)), ((0.3,), (0xFFFF0000,))))
+def test_the_ends_of_opaque_gradients_are_not_lost(blend):
+    brush = LinearGradientBrush(0, (0, 0, 80, 80), (RED, RED, RED, RED), preset_colors=BlendColors(*blend))
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.fill_rectangle(brush, (0, 0, 80, 80))
+    halves = [Image.frombytes("RGB", (100, 100), data) for data in pictures(recorder, "gdi", "gdi+window")]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 6
+
+
+def test_the_pixels_of_enlarged_images_blend():
+    image = Bitmap.create(2, 2, PixelFormat.RGB_32BPP, struct.pack("<4I", 0xFF0000, 0xFF00, 0xFF, 0xFFFFFF))
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.draw_image(image, (10, 10, 60, 60))
+    # Further on they lose their opacity towards the edges.
+    halves = [Image.frombytes("RGB", (100, 100), data).crop((12, 12, 40, 40)) for data in pictures(recorder)]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 16
 
 
 @pytest.mark.parametrize(
@@ -532,6 +585,65 @@ def test_both_halves_look_the_same_from_afar(draw):
     draw(recorder)
     blurred = [Image.frombytes("RGB", (100, 100), data).filter(ImageFilter.BoxBlur(3)) for data in pictures(recorder)]
     assert max(most for _, most in ImageChops.difference(*blurred).getextrema()) < 90
+
+
+def figures(recorder):
+    """The two pictures at a size where neither is stretched. They may be a pixel apart there."""
+    for data in pictures(recorder, size=(101, 101)):
+        image = Image.frombytes("RGB", (101, 101), data)
+        box = ImageChops.invert(image).getbbox()
+        yield box and image.crop(box).tobytes()
+
+
+THIN_DASHES = pen(0.04, line_style=LineStyle.DASH, transform=(1, 0, 0, 1, 0, 0))
+ROUND = {"start_cap": LineCap.ROUND, "end_cap": LineCap.ROUND}
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        # Dashes back over themselves have no area, and neither have those of a closed line of two points.
+        drawn("draw_lines", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 10), (30, 10))),
+        drawn("draw_polygon", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 40))),
+        # GDI would draw the caps.
+        drawn("draw_lines", pen(8.0, **ROUND), ((30, 30), (30, 30))),
+        drawn("draw_lines", pen(1.0, line_style=LineStyle.DOT), ((10, 10), (12, 10))),
+        drawn("draw_lines", pen(1.6, line_style=LineStyle.DOT), ((10, 10), (70, 10))),
+        drawn(
+            "draw_lines", pen(6.0, line_style=LineStyle.DASH, end_cap=LineCap.TRIANGLE, **INSET), ((9, 20), (80, 20))
+        ),
+        # Nothing of this is to be seen.
+        drawn("draw_lines", pen(0.96, 0, **ROUND), ((10, 10), (60, 10), (30, 40))),
+        drawn("draw_string", "AB", Font(20.0, UnitType.PIXEL, 0, "Liberation Sans"), (10, 10, 80, 40), 0x00FF0000),
+    ),
+)
+def test_thin_short_and_invisible_drawings_are_alike_in_both_halves(draw):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    draw(recorder)
+    by_gdi, by_gdi_plus = figures(recorder)
+    assert by_gdi == by_gdi_plus
+
+
+def test_a_thin_dashed_pen_keeps_its_width_under_a_scale():
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.scale_world_transform(30.0, 30.0)
+    recorder.draw_lines(THIN_DASHES, ((0.3, 0.3), (2.8, 0.3)))
+    by_gdi, by_gdi_plus = figures(recorder)
+    assert by_gdi == by_gdi_plus
+
+
+@pytest.mark.parametrize("name", ("records-multi-format", "records-multi-format-single"))
+@pytest.mark.parametrize("as_windows", (False, True))
+def test_only_what_precedes_a_choice_of_formats_has_gdi_records(name, as_windows):
+    kinds = [type(record) for record in dual(sheet(name), as_windows=as_windows).records]
+    assert kinds.count(Polygon16) == 2
+    assert kinds.count(emf.fixed.Rectangle) == 1
+
+
+def test_an_image_wider_than_gdi_plus_reaches_and_unseen_text_have_no_records():
+    recorded = [record for record in dual(sheet("shapes-degenerate"), fonts=FONTS).records]
+    assert not any(isinstance(record, emf.text.ExtTextOutW) for record in recorded)
+    assert all(getattr(record, "src_width", 0) <= 0x7FFF for record in recorded)
 
 
 def test_a_brush_that_paints_nothing_needs_no_records():
@@ -629,13 +741,109 @@ def test_text_without_ink_has_no_records():
     assert not drawn(draw)[1]
 
 
-def test_a_font_name_that_gdi_cannot_hold_is_refused():
-    """With the @ of upright text it has 32 characters, and Windows leaves the text out."""
+def test_text_whose_font_name_gdi_cannot_hold_is_drawn_as_shapes():
+    """With the @ of upright text the name has 32 characters, and Windows leaves the text out."""
 
     def draw(recorder, font, format):
         recorder.draw_string("\u3042", font, (0, 0, 0, 0), 0xFF000000, format)
 
     family = "Pillow WMF Upright Mark Heights"
     assert drawn(draw, family, FONTS)[1]
-    with pytest.raises(UnsupportedOperation, match="over 31 characters"):
-        drawn(draw, family, FONTS, flags=2)
+    metafile, texts, _ = drawn(draw, family, FONTS, flags=2)
+    assert not texts and ink(halves(metafile)[1])
+    recorder = Recorder(dual=True, fonts=FONTS, as_windows=True)
+    draw(recorder, Font(20.0, UnitType.PIXEL, 0, family), StringFormat(flags=2))
+    assert not any(isinstance(record, (emf.text.ExtTextOutW, Polygon16)) for record in recorder.metafile().records)
+
+
+def ink(image):
+    """The box of what is darker than the paper."""
+    return image.point(lambda level: 255 * (level < 250)).getbbox()
+
+
+def string(text, brush=0xFF000000, matrix=(1.0, 0.0, 0.0, 1.0, 20.0, 40.0), size=40.0, box=(0, 0, 0, 0), below=None):
+    def draw(recorder, font, format):
+        if below is not None:
+            recorder.fill_rectangle(below, (0, 0, 120, 120))
+        recorder.multiply_world_transform(matrix)
+        recorder.set_text_rendering_hint(TextRenderingHint.ANTIALIAS)
+        recorder.draw_string(text, replace(font, em_size=size), box, brush, format)
+
+    return draw
+
+
+SHEARED, UNEVEN = (1.0, 0.0, -0.6, 1.0, 45.0, 30.0), (0.4, 0.0, 0.0, 1.5, 20.0, 20.0)
+ACROSS = LinearGradientBrush(0, (0, 0, 60, 60), (0xFFFF0000, 0xFF0000FF, 0xFFFF0000, 0xFF0000FF))
+
+
+@pytest.mark.parametrize(
+    ("draw", "as_text"),
+    (
+        (string("FL"), True),
+        (string("FL", matrix=SHEARED), True),
+        (string("FL", matrix=UNEVEN), True),
+        (string("FL", 0x80000000), True),
+        (string("FL", 0x80000000, below=0xFFC0C0C0), False),
+        (string("FL", 0x80000000, below=0xFFC0C0C0, size=12.0), True),
+        (string("FL", 0x80000000, SHEARED, below=0xFFC0C0C0), False),
+        (string("FL", HatchBrush(4, 0xFF000000, 0xFF808080)), False),
+        (string("FL", ACROSS), False),
+        (string("FL", box=(0, 0, 45, 25)), True),
+    ),
+)
+def test_text_looks_the_same_in_both_halves(draw, as_text):
+    metafile, texts, _ = drawn(draw)
+    assert bool(texts) == as_text
+    images = [image.filter(ImageFilter.BoxBlur(6)) for image in halves(metafile)]
+    assert min(images[0].get_flattened_data()) < 230
+    assert ImageChops.difference(*images).getextrema()[1] < 45
+
+
+def test_a_clip_for_the_box_of_a_string_is_there_only_if_it_cuts_ink():
+    def clips(box):
+        metafile, *_ = drawn(string("FL", box=box))
+        return sum(isinstance(record, emf.fixed.IntersectClipRect) for record in metafile.records)
+
+    assert not clips((0, 0, 90, 60))
+    assert clips((0, 0, 45, 25))
+
+
+def test_only_the_upright_characters_that_gdi_draws_otherwise_become_shapes():
+    """GDI doesn't turn the long vowel mark, whose glyph for vertical text it doesn't find."""
+
+    def draw(text):
+        return lambda recorder, font, format: recorder.draw_string(text, font, (20, 0, 0, 0), 0xFF000000, format)
+
+    assert len(drawn(draw("\u3042\u4e00"), "Pillow WMF Upright", FONTS, flags=2)[1]) == 2
+    metafile, texts, _ = drawn(draw("\u3042\u30fc"), "Pillow WMF Upright", FONTS, flags=2)
+    assert [text.chars for text in texts] == [1]
+    boxes = [ink(image) for image in halves(metafile)]
+    assert all(abs(one - other) <= 1 for one, other in zip(*boxes, strict=True))
+
+
+def copied(hint):
+    def draw(recorder, font, format):
+        recorder.set_text_rendering_hint(hint)
+        recorder.fill_rectangle(0xFF0000FF, (0, 0, 120, 120))
+        recorder.set_compositing_mode(CompositingMode.SOURCE_COPY)
+        recorder.draw_string("FL", replace(font, em_size=40.0), (20, 20, 0, 0), 0x80000000, format)
+
+    return draw
+
+
+def test_text_is_not_copied_with_clear_type():
+    """GDI+ draws none in this mode, and text with other hints in place of what is below."""
+    assert not drawn(copied(TextRenderingHint.CLEAR_TYPE_GRID_FIT))[1]
+    metafile, texts, _ = drawn(copied(TextRenderingHint.SINGLE_BIT_PER_PIXEL))
+    assert texts
+    (color,) = {record.color for record in metafile.records if isinstance(record, emf.fixed.SetTextColor)}
+    assert color == 0
+
+
+def test_half_transparent_text_in_a_metafile_has_records():
+    inner = Recorder()
+    string("FL", 0x80000000, below=0xFFC0C0C0)(inner, Font(20.0, UnitType.PIXEL, 0, "Liberation Sans"), StringFormat())
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+    recorder = Recorder(dual=True)
+    recorder.draw_image(image, (0, 0, 100, 100))
+    assert recorder.metafile().records
