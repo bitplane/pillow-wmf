@@ -85,14 +85,13 @@ class ObjectPlaces:
         """Have an object stored again for its next use, as GDI+ takes it for one that has changed."""
         self._changed.add(index)
 
-    def add(self, value: GraphicsObject, *, once: bool) -> tuple[int, tuple[Object, ...]]:
-        """The slot of an object that the file did not have, and its record unless an equal one is there."""
-        owner = value.to_bytes()
-        if once:
-            for slot, other in self._slots.items():
-                if other == owner:
-                    self._slots.move_to_end(slot)
-                    return slot, ()
+    def add(self, value: GraphicsObject, *, once: bool = False, owner: str = "") -> tuple[int, tuple[Object, ...]]:
+        """The slot of an object that the file did not have, and its record unless it is stored ``once`` and there.
+
+        One with an ``owner`` takes the slot of the last one with it, as GDI+ has both at the same address.
+        """
+        key = owner or value.to_bytes()
+        held = next((slot for slot, other in self._slots.items() if other == key), None) if once or owner else None
         self._moved = True
-        slot = self._take(owner)
-        return slot, (Object.create(slot, value),)
+        slot = self._take(key, held)
+        return slot, () if once and held is not None else (Object.create(slot, value),)
