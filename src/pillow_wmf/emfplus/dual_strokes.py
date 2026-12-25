@@ -6,7 +6,6 @@ from math import hypot
 
 from ..constants import HALFTONE as HALFTONE_MODE
 from ..emf.recorder import NULL_BRUSH
-from ..gdi import UnsupportedOperation
 from . import aliased
 from .areas import UNLIMITED, Area, Box
 from .brushes import HatchBrush
@@ -16,6 +15,7 @@ from .dual_bitmaps import color_bitmap, multiplied, on_paper, opaque, over_paper
 from .dual_canvas import OPAQUE, SRCINVERT, Paint, gdi_color, pattern_level
 from .dual_fills import COPY_PEN, MASK_PEN, MERGE_PEN, XOR_BRUSH, Fills
 from .dual_lines import SCALE, Lines, area_figures, finest_scale, shut_figure
+from .dual_refusals import refused
 from .inks import PatternInk, SolidInk
 from .outline import DASH, KIND, Outline, bounds, polyline
 from .penstyle import PenStyle
@@ -102,7 +102,7 @@ class Strokes(Fills):
                 return  # GDI+ draws nothing for the EMF+ record either.
             # Without an area, GDI+ turns to a pen of GDI, which has no dashes and is opaque.
             if style.world or not isinstance(ink, int):
-                raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
+                raise refused("a thin line that covers no area")
         size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
         thin = size <= 1
         mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
@@ -252,7 +252,7 @@ class Strokes(Fills):
         stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
         if style.inset and not (self.as_windows and all(not part.closed for part in outline.figures())):
             if self.as_windows and style.compound:
-                raise UnsupportedOperation("No GDI records for a dual file yet: an inset pen with several lines")
+                raise refused("an inset pen with several lines")
             parts = aliased.inset_area(outline, style, stage)
             area = parts and (
                 part if isinstance(part, Outline) else polyline(((x / SCALE, y / SCALE) for x, y in part), closed=True)

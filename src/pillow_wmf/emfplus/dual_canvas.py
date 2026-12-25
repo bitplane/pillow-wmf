@@ -15,7 +15,7 @@ from ..emf.objects import region_rectangles
 from ..emf.recorder import BLACK_PEN, NULL_PEN, Recorder
 from ..emf.records import Record as EmfRecord
 from ..emf.records import record_type as emf_record_type
-from ..gdi import Handle, UnsupportedOperation
+from ..gdi import Handle
 from ..objects import BitmapData, RegionGeometry
 from ..saving import AC_SRC_OVER_ALPHA
 from ..world import MWT_LEFTMULTIPLY
@@ -39,6 +39,7 @@ from .dual_compact import blended, half_transparent, pixel_parts, smooth_bitmap
 from .dual_leftovers import Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
+from .dual_refusals import refused
 from .gradients import LinearGradient
 from .image_files import load_image
 from .images import Bitmap
@@ -472,9 +473,7 @@ class Canvas:
             self._stretch_evenly(size, place, pattern_level(max(alphas) << 24), color_bitmap(rows, image=True))
             return
         if start is None and self.as_windows:
-            raise UnsupportedOperation(
-                "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns"
-            )
+            raise refused("the dither of a cut image that GDI+ mirrors or turns")
         self._stretch_masked(*masked_bitmaps(rows, image=image, start=start or (0, 0)), place, size)
 
     def _stretch_masked(self, mask: BitmapData, colors: BitmapData, place: Box, size: tuple[int, int]) -> None:

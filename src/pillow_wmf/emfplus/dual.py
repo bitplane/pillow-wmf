@@ -41,6 +41,7 @@ from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows
 from .dual_objects import ObjectPlaces
 from .dual_pictures import Pictures
 from .dual_program import Program
+from .dual_refusals import refused
 from .dual_text import Texts
 from .effects import ColorCurve, ColorLookupTable, Effect, read_effect
 from .gdi_records import without_runs
@@ -80,7 +81,7 @@ class Fallback(Texts, Pictures):
         before = len(self.gdi.records)
         draw = self._DRAW.get(type(record))
         if draw is None:
-            raise UnsupportedOperation(f"No GDI records for a dual file yet: EMF+ {record.kind.name}")
+            raise refused(f"EMF+ {record.kind.name}")
         draw(self, record, state, objects)
         return tuple(self.gdi.records[before:])
 
@@ -362,9 +363,7 @@ class _Conversion:
         if not accepted(read):
             player.effect.refused(record)
             if draws:
-                raise UnsupportedOperation(
-                    f"No GDI records for a dual file yet: an EMF+ record {kind:#x} that GDI+ refuses"
-                )
+                raise refused(f"an EMF+ record {kind:#x} that GDI+ refuses")
         elif isinstance(image := self._image(read), MetafileImage):
             player.effect.take(used=False)  # GDI+ draws a metafile without it.
             self._draw_metafile(read, image)

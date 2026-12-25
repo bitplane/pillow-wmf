@@ -8,7 +8,7 @@ from itertools import groupby
 from operator import or_
 
 from ..emf.recorder import NULL_PEN
-from ..gdi import Handle, UnsupportedOperation
+from ..gdi import Handle
 from ..objects import BitmapData, RegionGeometry
 from . import aliased, fixed
 from .antialias import grid_of
@@ -31,6 +31,7 @@ from .dual_canvas import (
 )
 from .dual_leftovers import WHITE
 from .dual_lines import Lines, area_figures, cut_boxes, finest_scale
+from .dual_refusals import refused
 from .gradients import LinearGradient
 from .hatches import PATTERNS
 from .inks import PatternInk
@@ -211,7 +212,7 @@ class Fills(Canvas):
         if not self._prepared(ink, box):
             if not self.as_windows:
                 return
-            raise UnsupportedOperation("No GDI records for a dual file yet: a brush that paints nothing")
+            raise refused("a brush that paints nothing")
         source, copied = ink.source, self._copied(state, box)
         if not self.as_windows and ink.copies(grid_of(state.smoothing)):
             copied = partial(or_, 0xFF000000)  # Even pixels that turn out to have no opacity.
