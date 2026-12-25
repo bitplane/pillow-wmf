@@ -264,8 +264,7 @@ def run_length(font, letters, spacing):
             # A quarter turn keeps whole pixels.
             dx, dy = (drawn.glyph_advance(index, bold=False)[0] * Fraction(value) for value in (ux, uy))
         x, y = x + dx + extra * Fraction(ux), y + dy + extra * Fraction(uy)
-    x, y = (float32(floor(value) * 0.0625) for value in (x, y))
-    return half_away(16 * float32(sqrt(float32(float32(x * x) + float32(y * y)))))
+    return _measured(floor(x), floor(y))
 
 
 def escapement_extents(font, letters, baseline, spacing):
@@ -295,130 +294,144 @@ def _round_product(value, factor) -> int:
     return half_away(float32(float32(value) * factor))
 
 
-def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
-    """Where along its baseline the cell of a run that keeps to it starts and ends, in 28.4; see ``opaque_area``."""
-    frame = font.frame()
-    position = left = right = 0
-    for own, index in letters:
-        slanted = own.slanted_ink(index) if drawn else None
+def _measured(x, y):
+    """The length of a 28.4 vector, which GDI measures in pixels and single precision."""
+    x, y = float32(x * 0.0625), float32(y * 0.0625)
+    return half_away(16 * float32(sqrt(float32(float32(x * x) + float32(y * y)))))
+
+
+def _ahead(font, vector):
+    """The 28.4 length from a run's start to a glyph, negative where the glyph lies behind it."""
+    (x, y), (bx, by) = vector, font.frame().base
+    return _measured(x, y) if x * bx + y * by >= 0 else -_measured(x, y)
+
+
+def _run_reach(run):
+    """The 28.4 length of a run. Explicit advances reach one along the baseline, which GDI keeps."""
+    return _measured(*run.advance) if run.length is None else run.length
+
+
+def _earliest_ink(letters, lengths):
+    """Where the ink of a run first starts, in 28.4 from its origin; its letters lie at ``lengths``."""
+    position = earliest = 0
+    for (own, index), length in zip(letters, lengths, strict=True):
+        slanted = own.slanted_ink(index)
         start, end = slanted or own.ink(index)
         base_length = own.frame().base_length
-        if drawn and not slanted and own.bounds is not None and not (own.turned is not None and own.postscript):
+        if not slanted and own.bounds is not None and not (own.turned is not None and own.postscript):
             # Ink that the font-wide bitmap leaves out does not widen the cell. PostScript outlines on their side
             # lie across these bounds.
             low, high = (half_away(float32(units * base_length)) for units in own.bounds[::2])
-            start, end = max(start, low), min(end, high)
-            if start >= end:
-                start = end = 0
-        left, right = min(left, position + start), max(right, position + end)
+            start = max(start, low) if max(start, low) < min(end, high) else 0
+        earliest = min(earliest, position + start)
         position += half_away(float32(own.design_advances.get(index, 0) * base_length))
+        if length < 0:
+            # Letters that step back behind the start widen the cell there.
+            ink = own.ink(index)[0] if own.smoothing != "cleartype" else 16 * own.sampled_start(index)
+            earliest = min(earliest, length + ink)
+    return earliest
 
-    def along(vector):
-        x, y = vector
-        length = float32(
-            sqrt(
-                float32(
-                    float32(float32(x * 0.0625) * float32(x * 0.0625))
-                    + float32(float32(y * 0.0625) * float32(y * 0.0625))
-                )
-            )
-        )
-        return half_away(float32(length * 16))
 
-    def ahead(vector):
-        """The length from the run's start to a glyph, negative where the glyph lies behind it."""
-        return along(vector) if vector[0] * frame.base[0] + vector[1] * frame.base[1] >= 0 else -along(vector)
+def _drawn_reach(font, run, letters, explicit):
+    """Where the cell of a drawn run that keeps to its baseline starts and ends along it, in 28.4."""
+    bx, by = font.frame().base
+    offsets, lengths, starts = run.offsets, run.starts, None
+    if not by and bx > 0 and font.smoothing != "cleartype":
+        # Rightward, glyphs without ClearType lie at whole pixels: their
+        # ink ends from there, not from their exact origins.
+        ox = run.origin[0]
+        offsets, lengths = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets], ()
+    lengths = lengths or [_ahead(font, offset) for offset in offsets]
+    sampled = font.turned_samples()
+    if sampled:
+        # The cell covers the pixels of the glyphs' ClearType samples, which hold all their ink.
+        ends = [16 * max(1, own.sampled_end(i)) for own, i in letters]
+        starts = [16 * own.sampled_start(i) for own, i in letters]
+    elif not by and bx < 0 or not bx and font.smoothing != "cleartype":
+        # Leftward and along the y axis, the cell covers each glyph's bitmap where it lies.
+        reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
+        ends = [end for _, end in reaches]
+        starts = [
+            -16 if own.blank_begins_before(i) else start for (own, i), (start, _) in zip(letters, reaches, strict=True)
+        ]
+    else:
+        inks = [own.slanted_ink(i) for own, i in letters]
+        ends = [
+            max(16, own.drawn_end(i)) if ink is None else (ink[1] + 15) & ~15
+            for (own, i), ink in zip(letters, inks, strict=True)
+        ]
+    right = max(_run_reach(run), *map(add, lengths, ends))
+    if not explicit and not sampled:
+        return 0, right
+    left = _earliest_ink(letters, lengths) if starts is None else min(0, *map(add, lengths, starts))
+    if bx and by and not sampled:
+        left &= ~15  # Along neither axis, protruding ink starts at a whole pixel.
+    return left, right
 
-    # Explicit advances reach a length along the baseline, which GDI keeps.
-    length = along(run.advance) if run.length is None else run.length
-    if recorded_scale:
-        # A recorded run without explicit advances spans its whole logical
-        # length: the run's notional width through the matrix's x column,
-        # each component rounded to 28.4, measured, and rounded to logical
-        # units of ``recorded_scale`` (28.4 per logical unit), plus the
-        # run's ``spacing`` and the pixel that simulated bold adds to a letter.
-        vector = tuple(
+
+def _recorded_reach(font, run, letters, explicit, scale, spacing):
+    """Where the cell of a recorded run that keeps to its baseline starts and ends along it; see ``recorded_area``."""
+    position = left = right = 0
+    for own, index in letters:
+        start, end = own.ink(index)
+        left, right = min(left, position + start), max(right, position + end)
+        position += half_away(float32(own.design_advances.get(index, 0) * own.frame().base_length))
+    length = _run_reach(run)
+    if scale:
+        # The run's notional width through the matrix's x column, each
+        # component rounded to 28.4, is measured and rounded to logical
+        # units, plus the pixel that simulated bold adds to a letter.
+        x, y = (
             half_away(
                 sum(own.design_advances.get(i, 0) * Fraction(float32(16 * own.matrix[column])) for own, i in letters)
             )
             for column in (0, 2)
         )
-        spacing += 16 * sum(own.widened and own.design_advances.get(i, 0) != 0 for own, i in letters)
-        logical = half_away(Fraction(along(vector) + spacing) / Fraction(recorded_scale))
-        length = half_away(float32(logical * recorded_scale))
-    sampled = drawn and bool(run.offsets) and font.turned_samples()
-    if drawn and run.offsets:
-        offsets, lengths = run.offsets, run.starts
-        bx, by = frame.base
-        if not by and bx > 0 and font.smoothing != "cleartype":
-            # Rightward, glyphs without ClearType lie at whole pixels: their
-            # ink ends from there, not from their exact origins.
-            ox = run.origin[0]
-            offsets, lengths = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets], ()
-        lengths = lengths or [ahead(offset) for offset in offsets]
-        if sampled:
-            ends = [16 * max(1, own.sampled_end(i)) for own, i in letters]
-            starts = [16 * own.sampled_start(i) for own, i in letters]
-            left = min(0, *map(add, lengths, starts))
-        elif not by and bx < 0 or not bx and font.smoothing != "cleartype":
-            # Leftward and along the y axis, the cell covers each glyph's bitmap where it lies.
-            reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
-            ends = [end for _, end in reaches]
-            starts = [
-                -16 if own.blank_begins_before(i) else start
-                for (own, i), (start, _) in zip(letters, reaches, strict=True)
-            ]
-            left = min(0, *map(add, lengths, starts))
-        else:
-            ends = [max(16, own.drawn_end(i)) for own, i in letters]
-            inks = [own.slanted_ink(i) for own, i in letters]
-            ends = [end if ink is None else (ink[1] + 15) & ~15 for end, ink in zip(ends, inks, strict=True)]
-            # Letters that step back behind the start widen the cell there.
-            for (own, index), reach in zip(letters, lengths, strict=True):
-                if reach < 0:
-                    ink = own.ink(index)[0] if own.smoothing != "cleartype" else 16 * own.sampled_start(index)
-                    left = min(left, reach + ink)
-        length = max(length, *map(add, lengths, ends))
-    if sampled:
-        # The cell covers the pixels of the glyphs' ClearType samples, which hold all their ink.
-        right = length
-    else:
-        # A recorded cell also reaches as far past the run's end as the ink does past its advances. The bitmaps of a
-        # drawn one hold that ink already.
-        left, right = min(left, position) if explicit else 0, length + (0 if drawn else max(0, right - position))
-        if explicit and not drawn and run.offsets:
-            ends = (
-                ahead(offset) + own.advance_length(i) for offset, (own, i) in zip(run.offsets, letters, strict=True)
-            )
-            right = max(right, *ends)
-        if drawn and all(frame.base):
-            left &= ~15  # Along neither axis, protruding ink starts at a whole pixel.
-    return left, right
+        bold = 16 * sum(own.widened and own.design_advances.get(i, 0) != 0 for own, i in letters)
+        length = half_away(float32(half_away(Fraction(_measured(x, y) + spacing + bold) / Fraction(scale)) * scale))
+    # The cell reaches as far past the run's end as the ink does past its advances, and is at least a pixel long.
+    right = max(16, length, length + right - position)
+    if not explicit:
+        return 0, right
+    ends = (_ahead(font, offset) + own.advance_length(i) for offset, (own, i) in zip(run.offsets, letters, strict=True))
+    return left, max(right, *ends)
 
 
-def opaque_area(
-    font: TransformedFont, run: TransformedRun, letters, *, explicit=False, drawn=False, recorded_scale=None, spacing=0
-):
-    """The 28.4 corners of the cell parallelogram an opaque run fills.
+def drawn_area(font: TransformedFont, run: TransformedRun, letters, *, explicit):
+    """The 28.4 corners of the cell parallelogram that an opaque run fills as it is drawn.
 
-    Along the baseline the cell spans from the origin (or, with explicit
-    advances, the earliest ink) to the run's length plus any ink protruding
-    past its advance; across it, the cell ascent and descent. A recorded
-    run without explicit advances passes ``recorded_scale``. A ``drawn``
-    cell also reaches each glyph's ink end rounded up to a whole pixel, as
-    the glyph bitmaps cover, a blank one's too; a metafile's recorded bounds
-    do not.
+    Along the baseline the cell spans from the origin or, if ``explicit``,
+    the earliest ink, to the run's length or, if further, the end of a
+    glyph's bitmap, a blank one's too; across it, the cell ascent and descent.
     """
+    reach = _drawn_reach(font, run, letters, explicit) if run.bounds is None else None
+    return _area(font, run, reach, widened=font.smoothing == "cleartype")
+
+
+def recorded_area(font: TransformedFont, run: TransformedRun, letters, *, explicit, scale=None, spacing=0):
+    """The corners of a run's cell as a metafile's bounds have it, which knows the glyphs' ink but no bitmaps.
+
+    A run that turns without explicit advances gives ``scale``, the 28.4
+    length of a logical unit, and the ``spacing`` in it: its cell spans whole
+    logical units.
+    """
+    reach = _recorded_reach(font, run, letters, explicit, scale, spacing) if run.bounds is None else None
+    return _area(font, run, reach)
+
+
+def _pixel_span(centre, start, end, forward):
+    """The pixels between two distances from a centre, along an axis or against it."""
+    return (centre + start, centre + end) if forward else (centre - end, centre - start)
+
+
+def _area(font, run, reach, *, widened=False):
+    """The corners of a run's cell that has this ``reach`` along the baseline, or the run's own bounds."""
     frame = font.frame()
-    if run.bounds is not None:
+    if reach is None:
         left, right, top, bottom = run.bounds
         _, (bx, by) = unit_vector(*matrix_column(font, 0))
     else:
-        left, right = _reach(
-            font, run, letters, explicit=explicit, drawn=drawn, recorded_scale=recorded_scale, spacing=spacing
-        )
-        if not drawn:
-            right = max(right, 16)  # A recorded box is at least a pixel long.
+        left, right = reach
         top, bottom = frame.ascent, -frame.descent
         bx, by = frame.base
     sx, sy = frame.side
@@ -426,39 +439,26 @@ def opaque_area(
     if not by and not sx or not bx and not sy:
         # An axis-aligned cell is a pixel rectangle, one pixel wider along x.
         cx, cy = (ox + 8) >> 4, (oy + 8) >> 4
-        start = left >> 4
-        if left < 0 and run.bounds is None and (by or bx < 0):
+        along, across = (left >> 4, (right + 15) >> 4), (bottom >> 4, (top + 15) >> 4)
+        if left < 0 and reach is not None and (by or bx < 0):
             # Protruding ink starts at the first pixel centre that it covers.
-            start = -((8 - left) >> 4)
+            along = -((8 - left) >> 4), along[1]
         if not by:
-            x0, x1 = (cx + start, cx + ((right + 15) >> 4)) if bx >= 0 else (cx - ((right + 15) >> 4), cx - start)
-            y0, y1 = (
-                (cy + (bottom >> 4), cy + ((top + 15) >> 4))
-                if sy >= 0
-                else (cy - ((top + 15) >> 4), cy - (bottom >> 4))
-            )
+            (x0, x1), (y0, y1) = _pixel_span(cx, *along, bx >= 0), _pixel_span(cy, *across, sy >= 0)
             x1 += 1
         else:
-            x0, x1 = (
-                (cx + (bottom >> 4), cx + ((top + 15) >> 4))
-                if sx >= 0
-                else (cx - ((top + 15) >> 4), cx - (bottom >> 4))
-            )
-            y0, y1 = (cy + start, cy + ((right + 15) >> 4)) if by >= 0 else (cy - ((right + 15) >> 4), cy - start)
+            (x0, x1), (y0, y1) = _pixel_span(cx, *across, sx >= 0), _pixel_span(cy, *along, by >= 0)
             y1 += 1
-        if drawn and font.smoothing == "cleartype":
+        if widened:
             # ClearType cells are a pixel wider on both sides.
             x0, x1 = x0 - 1, x1 + 1
         return ((x0 * 16, y0 * 16), (x1 * 16, y0 * 16), (x1 * 16, y1 * 16), (x0 * 16, y1 * 16))
-    ax, ay = _round_product(left, bx), _round_product(left, by)
-    cx, cy = _round_product(right, bx), _round_product(right, by)
-    ex, ey = _round_product(top, sx), _round_product(top, sy)
-    gx, gy = _round_product(bottom, sx), _round_product(bottom, sy)
-    return (
-        (ox + ex + ax, oy + ey + ay),
-        (ox + ex + cx, oy + ey + cy),
-        (ox + gx + cx, oy + gy + cy),
-        (ox + gx + ax, oy + gy + ay),
+    return tuple(
+        (
+            ox + _round_product(across, sx) + _round_product(along, bx),
+            oy + _round_product(across, sy) + _round_product(along, by),
+        )
+        for along, across in ((left, top), (right, top), (right, bottom), (left, bottom))
     )
 
 

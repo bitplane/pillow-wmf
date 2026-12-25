@@ -33,12 +33,13 @@ from .text_realization import TextRealization
 from .text_transform import (
     baseline_vector,
     decoration_areas,
+    drawn_area,
     escapement_extents,
     escapement_unit,
     logical_extents,
     mirrored_advances,
-    opaque_area,
     place_run,
+    recorded_area,
     run_length,
     turned_advances,
 )
@@ -532,44 +533,29 @@ class TextRuns(TextRealization):
         def pixels(points):
             return tuple((Fraction(x, 16), Fraction(y, 16)) for x, y in points)
 
-        protruding = characters is not None and (
-            set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
-            or self._language_pack(run.options, characters, face)[0]
-            or face.turned is not None
-            and (not face.truetype or any(drawn.slanted_ink(index) for drawn, index in letters))
-        )
         glyphs = placed.glyphs
         # The glyphs show only within the run's box.
-        spacing = sum(spaces)
-        stretched = bool(extra) and not explicit_advances
-        cell = pixels(opaque_area(font, placed, letters, explicit=True, drawn=True, spacing=spacing))
+        cell = drawn_area(font, placed, letters, explicit=True)
         a, b, c, d = matrix
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
         # Another face's glyphs may be taller than the run's cell, and show whole, as upright.
         linked = [glyph for glyph, (drawn, _) in zip(glyphs, letters, strict=True) if drawn is not font]
-        glyphs = shown_within(glyphs, glyphs, cell, baseline_axis, linked)
-        background = (
-            pixels(
-                opaque_area(
+        glyphs = shown_within(glyphs, glyphs, pixels(cell), baseline_axis, linked)
+        background = None
+        if self.state.opaque_background:
+            if self.measuring and (explicit_advances or not extra):
+                whole_logical = rotating and not explicit_advances
+                cell = recorded_area(
                     font,
                     placed,
                     letters,
-                    # As upright, the cell widens over protruding ink with explicit advances, for characters that the
-                    # ANSI code page holds or the language pack draws, and in vertical faces of PostScript outlines.
-                    explicit=stretched
-                    or (
-                        explicit_advances and face.whole_advances if self.measuring else explicit_advances or protruding
-                    ),
-                    drawn=not self.measuring or stretched,
-                    recorded_scale=scale
-                    if self.measuring and not explicit_advances and rotating and not stretched
-                    else None,
-                    spacing=spacing,
+                    explicit=explicit_advances and face.whole_advances,
+                    scale=scale if whole_logical else None,
+                    spacing=sum(spaces),
                 )
-            )
-            if self.state.opaque_background
-            else None
-        )
+            elif not (explicit_advances or extra or self._covers_ink(run, letters)):
+                cell = drawn_area(font, placed, letters, explicit=False)
+            background = pixels(cell)
         metrics = [
             m
             for m, on in ((face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout))
@@ -621,6 +607,20 @@ class TextRuns(TextRealization):
             widths=widths,
             size=size,
             cell=(frame.ascent / upright, frame.descent / upright),
+        )
+
+    def _covers_ink(self, run, letters):
+        """Whether the cell of a run without explicit advances widens over protruding ink, as upright.
+
+        It does for characters that the ANSI code page holds or the language
+        pack draws, and in vertical faces of PostScript outlines.
+        """
+        characters, face = run.characters, run.face
+        return characters is not None and (
+            set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
+            or self._language_pack(run.options, characters, face)[0]
+            or face.turned is not None
+            and (not face.truetype or any(drawn.slanted_ink(index) for drawn, index in letters))
         )
 
     def _stand_in_letters(self, request, face, characters):
