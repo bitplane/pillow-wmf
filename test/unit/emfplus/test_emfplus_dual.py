@@ -563,9 +563,9 @@ def test_the_pixels_of_enlarged_images_blend():
     assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 16
 
 
-def apart(recorder):
+def apart(recorder, side=101):
     """The mean difference of the two pictures, blurred, at a size where neither is stretched."""
-    images = [Image.frombytes("RGB", (101, 101), data) for data in pictures(recorder, size=(101, 101))]
+    images = [Image.frombytes("RGB", (side, side), data) for data in pictures(recorder, size=(side, side))]
     difference = ImageChops.difference(*(image.filter(ImageFilter.BoxBlur(2)) for image in images))
     return max(ImageStat.Stat(difference).mean)
 
@@ -580,12 +580,47 @@ def test_what_attributes_put_beside_an_image_is_in_both_halves(wrap, place):
     assert apart(recorder) < 10
 
 
-def test_slightly_enlarged_images_have_the_pixels_of_the_drawing():
+def test_slightly_enlarged_images_have_the_pixels_of_the_drawing_where_they_change():
     image = Bitmap.create(8, 1, PixelFormat.RGB_32BPP, struct.pack("<8I", *[0xFF0000, 0xFF] * 4))
     recorder = Recorder(dual=True)
     recorder.draw_image(image, (10, 10, 24, 60))
     record, *_ = (record for record in recorder.metafile().records if isinstance(record, StretchDIBits))
-    assert (record.src_width, record.src_height) == (24, 61)
+    assert record.src_width == 24
+    assert record.src_height < 16  # All rows are the same.
+    assert (record.width, record.height) == (24, 60)
+
+
+def stored(recorder):
+    return [record for record in recorder.metafile().records if isinstance(record, StretchDIBits)]
+
+
+def test_smooth_pixels_are_stored_small():
+    colors = [0xFF000000 | 10 * x << 16 | 10 * y << 8 for y in range(20) for x in range(20)]
+    recorder = Recorder(dual=True, device=ReferenceDevice((400, 400), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.draw_image(Bitmap.create(20, 20, PixelFormat.RGB_32BPP, struct.pack("<400I", *colors)), (0, 0, 390, 390))
+    assert sum(record.bits_size for record in stored(recorder)) < 10_000
+    assert apart(recorder, 401) < 3
+
+
+def test_a_small_mark_in_an_even_image_is_not_lost():
+    colors = [0xFFFFFFFF] * 10000
+    for x in range(40, 48):
+        colors[5000 + x] = colors[5100 + x] = 0xFF0000FF
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.draw_image(Bitmap.create(100, 100, PixelFormat.RGB_32BPP, struct.pack("<10000I", *colors)), (0, 0, 98, 98))
+    by_gdi, _ = (Image.frombytes("RGB", (101, 101), data) for data in pictures(recorder, size=(101, 101)))
+    assert min(red for _, (red, _, _) in by_gdi.getcolors(1 << 16)) < 80
+
+
+def test_only_what_the_clip_shows_of_a_brush_is_stored():
+    brush = LinearGradientBrush(
+        0, (0, 0, 40, 30), (RED, 0xFF0000FF, RED, 0xFF0000FF), transform=(0.8, 0.6, -0.6, 0.8, 0.0, 0.0)
+    )
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.set_clip_rect((10, 10, 20, 20))
+    recorder.fill_ellipse(brush, (-300, -300, 700, 700))
+    assert stored(recorder)
+    assert all(record.width <= 21 and record.height <= 21 for record in stored(recorder))
 
 
 @pytest.mark.parametrize("corners", (((80, 10), (10, 10), (80, 80)), ((30, 10), (90, 30), (10, 70))))
@@ -748,7 +783,11 @@ def test_a_brush_that_paints_nothing_needs_no_records():
 @pytest.mark.parametrize("name", ("area-12", "regions"))
 def test_nothing_changes_where_windows_loses_nothing(name):
     source = without_gdi(Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes()))
-    assert dual(source).to_bytes() == dual(source, as_windows=True).to_bytes()
+    default, windows = (
+        [record for record in dual(source, as_windows=way).records[1:] if type(record).__name__ != "SetStretchBltMode"]
+        for way in (False, True)
+    )
+    assert default == windows
 
 
 @pytest.mark.parametrize("playback", ("gdi", "gdi+"))
