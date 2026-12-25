@@ -1,5 +1,6 @@
 """The letters of a text lie in a converted file where they were, whichever way it is converted."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -179,3 +180,14 @@ def test_the_letters_of_a_wmf_stay_in_their_places(fonts, case):
     found = emf.from_wmf(metafile, extents=(8467, 6350), fonts=fonts, omissions=lost)
     assert not lost
     assert misplaced(metafile, found, fonts, SIZE) <= 5
+
+
+@pytest.mark.parametrize(
+    "case", ["font-without-outlines-cut-and-filled-on-a-mirrored-page", "background-of-slanted-text-that-rises"]
+)
+@pytest.mark.parametrize("inch", [72, 96, 300])
+def test_polygons_of_a_text_stay_in_their_places_at_another_resolution(fonts, case, inch):
+    text, fields = TO_EMF[case]
+    metafile = written(wmf.Recorder(), text, **fields)
+    metafile = replace(metafile, placeable=wmf.PlaceableHeader(0, 0, *SIZE, inch=inch))
+    assert misplaced(metafile, emf.from_wmf(metafile, fonts=fonts), fonts) <= 5

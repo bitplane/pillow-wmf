@@ -155,7 +155,7 @@ class Texts(RecorderBase):
             viewport_origin=place,
             layout=0,
             fineness=1,
-            pixel=mapping.pixel if self._stretched(state) else (1, 1),
+            pixel=(1, 1),
             unsquared=False,
             metric=False,
         )
@@ -238,7 +238,6 @@ class Texts(RecorderBase):
     def _pixel_page(self, state):
         """The records of a page in sixteenths of the pixels of the device."""
         page = Mapping.pixels(device=self.device, surface_width=state.mapping.surface_width)
-        page.pixel = self.picture_pixel
         window, viewport = self._written_extents(replace(state.snapshot(), mapping=page))
         return [
             fixed.SetWindowExtEx(*(size * SIXTEENTHS for size in window)),
