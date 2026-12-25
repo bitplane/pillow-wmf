@@ -22,8 +22,9 @@ from .regions import Region
 from .single import IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, rounded, sub
 
 
-class Uncertain(ValueError):
-    """An image that ends between two pixels, of which it is not known which one GDI+ takes."""
+def _endless(value: int, by: int) -> bool:
+    parts = by // gcd(value, by)
+    return parts & (parts - 1) != 0
 
 
 def cut_axis(length: int, first: int, last: int, size: int) -> tuple[int, int]:
@@ -37,13 +38,11 @@ def cut_axis(length: int, first: int, last: int, size: int) -> tuple[int, int]:
         return 0, length
     sign = -1 if length < 0 else 1
     (start, part), (stay, more) = (divmod(pixels * abs(length), whole) for pixels in (before, kept))
-    parts = whole // gcd(kept, whole)
-    if not more and parts & (parts - 1):
-        # The quotient has no end in binary, and GDI+ calculates with a little less.
-        if before and last <= size and sign > 0:
-            raise Uncertain
-        if sign > 0 or not before or part:
-            stay -= 1
+    # A quotient without an end in binary is a little less for GDI+.
+    if sign > 0 and before and not part and last <= size and _endless(length, whole):
+        start -= 1
+    if not more and _endless(kept, whole) and (sign > 0 or not before or part):
+        stay -= 1
     return sign * start, sign * stay
 
 

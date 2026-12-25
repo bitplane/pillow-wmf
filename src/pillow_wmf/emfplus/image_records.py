@@ -1,6 +1,7 @@
 """The image records of a file, drawn on a ``Graphics``."""
 
 from collections import OrderedDict
+from collections.abc import Callable
 from functools import partial
 
 from ..gdi import UnsupportedOperation
@@ -15,7 +16,7 @@ from .image_drawing import draw_image
 from .image_files import load_image
 from .images import Bitmap
 from .objects import ImageAttributes
-from .pixels import PixelSource, UnreadableImage
+from .pixels import PixelSource, StoredPixels, UnreadableImage
 from .red_eye import RED_EYE_MEMORY
 from .single import Matrix
 
@@ -40,8 +41,8 @@ def _pixels(entry: tuple[Bitmap, PixelSource | UnsupportedOperation | None]) -> 
 class ImagePainter:
     """Draws bitmap objects, and keeps those decoded last, up to the pixels that one may have."""
 
-    def __init__(self, graphics: Graphics):
-        self._graphics = graphics
+    def __init__(self, graphics: Graphics, load: Callable[[Bitmap, int], StoredPixels] | None = None):
+        self._graphics, self._load_image = graphics, load
         self._decoded: OrderedDict[int, tuple[Bitmap, PixelSource | UnsupportedOperation | None]] = OrderedDict()
 
     def pixels(self, bitmap: Bitmap) -> PixelSource | None:
@@ -60,7 +61,7 @@ class ImagePainter:
         """Decode an image, or find out why it cannot be, and make room for it."""
         limit = self._graphics.limits.max_bitmap_pixels
         try:
-            image = load_image(bitmap, largest_bitmap(limit, len(bitmap.data)))
+            image = (self._load_image or load_image)(bitmap, largest_bitmap(limit, len(bitmap.data)))
         except UnreadableImage:
             return None
         except UnsupportedOperation as error:

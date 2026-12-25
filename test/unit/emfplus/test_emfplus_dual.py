@@ -24,6 +24,7 @@ from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
 from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
+from pillow_wmf.emfplus.effects import RedEyeCorrection
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, StringFormat
@@ -44,6 +45,7 @@ NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1} | {
     "program-1": 1,
     "program-5": 1,
+    "sheet-emfplus-effects-limits": 1,
 }
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
@@ -77,9 +79,20 @@ def without_gdi(windows):
     return replace(windows, records=(first, *comments[1:-1], *extra, comments[-1], windows.records[-1]))
 
 
+def unpacked(item):
+    """An image that GDI+ made, with its pixels as they are, since its compression is its own."""
+    start = item.data.find(b"\x89PNG") if isinstance(item, Object) else -1
+    if start < 0:
+        return item.to_bytes()
+    with Image.open(BytesIO(item.data[start:])) as image:
+        return item.kind, item.object_id, item.data[:start], image.mode, image.size, image.tobytes()
+
+
 def cleaned(record):
     """The bytes of a record without what Windows leaves where nothing reads it."""
     data = bytearray(record.to_bytes())
+    if (comment_data(record) or b"")[:4] == b"EMF+" and b"\x89PNG" in data:
+        return list(map(unpacked, Payload.from_bytes(comment_data(record)).records))
     if isinstance(record, emf.text.ExtTextOutW) and record.chars % 2:
         end = len(data) - len(record.data) + 2 * record.chars
         data[end : end + 2] = bytes(2)
@@ -108,7 +121,8 @@ def test_the_records_are_those_of_windows(name, monkeypatch):
     source = Metafile.from_bytes(alone.read_bytes()) if alone.exists() else without_gdi(windows)
     ours = dual(source)
     assert list(map(cleaned, ours.records)) == list(map(cleaned, windows.records))
-    assert ours.header == windows.header
+    written = {"size": 0} if any(isinstance(cleaned(record), list) for record in ours.records) else {}
+    assert replace(ours.header, **written) == replace(windows.header, **written)
 
 
 @pytest.mark.parametrize("name", ["metafile-12", "metafile-13"])
@@ -237,6 +251,9 @@ def test_bitmaps_have_a_palette_for_few_colours(colors, bits):
         (-30, 0, 15, 10, (0, -19)),
         (-30, -5, 10, 10, (-10, -20)),
         (31, -4, 12, 10, (7, 19)),
+        (10, -1, 9, 10, (1, 8)),
+        (9, -2, 7, 8, (2, 6)),
+        (40, -3, 12, 12, (7, 31)),
     ),
 )
 def test_a_destination_is_cut_with_its_source(length, first, last, size, expected):
@@ -270,6 +287,13 @@ def test_an_object_is_stored_again_after_others_took_its_place():
     again, changed = places.use(DrawImage(0xFFFFFFFF, UnitType.PIXEL, (0, 0, 2, 1), (0, 0, 9, 9), image=0))
     assert again.object_id == changed.image
     assert again.data == first.data
+
+
+@pytest.mark.parametrize("alpha", (0, 3))
+def test_an_image_that_is_hardly_there_is_not_drawn(alpha):
+    recorder = Recorder(dual=True)
+    recorder.draw_image(Bitmap.create(1, 1, PixelFormat.ARGB_32BPP, struct.pack("<I", alpha << 24)), (3, 3, 9, 9))
+    assert not [record for record in recorder.metafile().records if isinstance(record, StretchDIBits)]
 
 
 def test_a_mask_paints_what_is_opaque_enough():
@@ -333,7 +357,10 @@ def rectangle(content):
     ("draw", "message"),
     (
         (lambda recorder: turned_image(recorder, (1.0, 2.0, -2.0, 1.0, 50.0, 0.0)), "turned by 45 to 90 degrees"),
-        (lambda recorder: recorder.draw_image(BITMAP, (0, 0, 21, 20), (-1, 0, 3, 1)), "starts before its first pixel"),
+        (
+            lambda recorder: recorder.draw_image(BITMAP, (3, 3, 9, 9), effect=RedEyeCorrection(((0, 0, 1, 1),))),
+            "a correction of red eyes",
+        ),
         (
             lambda recorder: recorder.draw_string(
                 "A", Font(20.0, 2, 0, "Arial"), (0, 0, 50, 50), RED, StringFormat(flags=2)
