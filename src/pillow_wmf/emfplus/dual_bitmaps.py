@@ -4,6 +4,7 @@ from functools import lru_cache
 from struct import pack
 
 from ..objects import BitmapData
+from .compositing import over, premultiplied
 from .pixels import unpremultiplied
 
 # How many levels of alpha leave a pixel white, in a square of 8 by 8 that repeats, from below.
@@ -36,6 +37,18 @@ def opaque(rows: Rows) -> bool:
 def straight(pixel: int) -> int:
     blue, green, red, _ = unpremultiplied(pixel.to_bytes(4, "little"))
     return red << 16 | green << 8 | blue
+
+
+@lru_cache(maxsize=65536)
+def over_paper(pixel: int) -> int:
+    """A premultiplied pixel on white, which it makes opaque."""
+    return int.from_bytes(over(pixel.to_bytes(4, "little"), b"\xff" * 4), "little")
+
+
+@lru_cache(maxsize=65536)
+def on_paper(color: int) -> int:
+    """The same for a colour that is not premultiplied."""
+    return over_paper(int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little"))
 
 
 def _color(pixel: int) -> int:

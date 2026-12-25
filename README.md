@@ -163,7 +163,9 @@ with open("drawing.emf", "wb") as file:
 ```
 
 `Recorder(dual=True)` also writes GDI records of the drawing, for programs that
-don't know EMF+, and `emfplus.dual` adds them to a file that has none.
+don't know EMF+, and `emfplus.dual` adds them to a file that has none. Those show
+what the EMF+ records do; `as_windows=True` makes the ones of Windows, which
+leave some of it out.
 
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).

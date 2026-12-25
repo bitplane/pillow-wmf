@@ -11,14 +11,23 @@ from io import BytesIO
 from pathlib import Path as FilePath
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 
-from pillow_wmf import Metafile, emf
+from pillow_wmf import Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
-from pillow_wmf.emfplus.constants import LineCap, LineStyle, MetafileType, ObjectType, PixelFormat, UnitType
+from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, SolidBrush
+from pillow_wmf.emfplus.constants import (
+    CompositingMode,
+    LineCap,
+    LineStyle,
+    MetafileType,
+    ObjectType,
+    PenAlignment,
+    PixelFormat,
+    UnitType,
+)
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
@@ -47,6 +56,10 @@ STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "p
 }
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
+WIDE = Bitmap.create(
+    16, 12, PixelFormat.ARGB_32BPP, b"".join(bytes((x * 16, 0, y * 20, 255)) for y in range(12) for x in range(16))
+)
+BITMAP = Bitmap.create(2, 1, PixelFormat.ARGB_32BPP, struct.pack("<2I", RED, RED))
 # The corners at which a program drew a part of a metafile, and those in the file.
 CORNERS = struct.pack("<6f", 10, 12, 35, 12, 10, 42)
 STORED_CORNERS = struct.pack("<6f", 9.999999, 11.999999, 34.999996, 11.999999, 9.999999, 41.999992)
@@ -106,7 +119,7 @@ def test_the_records_are_those_of_windows(name, monkeypatch):
     windows = Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes())
     alone = RECORDINGS / f"{name}.emf"
     source = Metafile.from_bytes(alone.read_bytes()) if alone.exists() else without_gdi(windows)
-    ours = dual(source)
+    ours = dual(source, as_windows=True)
     assert list(map(cleaned, ours.records)) == list(map(cleaned, windows.records))
     assert ours.header == windows.header
 
@@ -117,7 +130,7 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
     windows = Metafile.from_bytes((RECORDINGS / "dual-parts" / f"{name}.emf").read_bytes())
     data = without_gdi(windows).to_bytes()
     assert data.count(STORED_CORNERS) == 1
-    ours = dual(Metafile.from_bytes(data.replace(STORED_CORNERS, CORNERS)))
+    ours = dual(Metafile.from_bytes(data.replace(STORED_CORNERS, CORNERS)), as_windows=True)
     written = Metafile.from_bytes(ours.to_bytes().replace(CORNERS, STORED_CORNERS))
     assert list(map(cleaned, written.records)) == list(map(cleaned, windows.records))
 
@@ -142,9 +155,9 @@ def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
 
 def pictures(recorder):
     for playback in ("gdi", "gdi+"):
-        image = Image.open(BytesIO(recorder.to_bytes()))
-        image.load(playback=playback, size=(100, 100))
-        yield image.convert("RGB").tobytes()
+        image = render(recorder.to_bytes(), (100, 100), playback=playback)
+        page = Image.new("RGB", image.size, "white")
+        yield Image.composite(image, page, image.info.get("wmf_alpha", Image.new("L", image.size, 255))).tobytes()
 
 
 def test_a_recorder_makes_both_drawings():
@@ -188,7 +201,7 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
 
 
 def created_pens(pen):
-    recorder = Recorder(dual=True)
+    recorder = Recorder(dual=True, as_windows=True)
     recorder.draw_lines(pen, ((3, 75), (18, 78)))
     return [
         (record.style, record.width, record.color)
@@ -244,13 +257,14 @@ def test_a_destination_is_cut_with_its_source(length, first, last, size, expecte
 
 
 def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_longest():
-    recorder = Recorder(dual=True)
+    recorder = Recorder()
     matrix = 0.0, 1.0, -1.0, 0.0, 50.0, 0.0
     for left in range(40):
         recorder.set_world_transform((*matrix[:4], 50.0 + left, 0.0))
         recorder.draw_image(BITMAP, (left, 0, 20, 20), (0, 0, 2, 1))
     objects, drawn = {}, []
-    payloads = (comment_data(record) or b"" for record in recorder.metafile().records)
+    records = dual(recorder.metafile(), as_windows=True).records
+    payloads = (comment_data(record) or b"" for record in records)
     for record in (r for data in payloads if data[:4] == b"EMF+" for r in Payload.from_bytes(data).records):
         if isinstance(record, Object):
             objects[record.object_id] = record.object_type
@@ -276,9 +290,6 @@ def test_a_mask_paints_what_is_opaque_enough():
     mask, colors = masked_bitmaps(row(0xFF0000FF, 0, 0xFF000000, 0))
     assert mask.data[-4:] == bytes((0b10100000, 0, 0, 0))
     assert colors.data[-4:] == bytes((0x21, 0x01, 0, 0))
-
-
-BITMAP = Bitmap.create(2, 1, PixelFormat.ARGB_32BPP, struct.pack("<2I", RED, RED))
 
 
 def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
@@ -310,7 +321,7 @@ def test_a_compressed_metafile_is_refused():
 
 def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
     """The place and the number of colours are those of Windows, for the points (84, 100), (120, 103) and (88, 124)."""
-    records = dual(sheet("images-sources")).records
+    records = dual(sheet("images-sources"), as_windows=True).records
     polygon = [record for record in records if isinstance(record, Polygon16)][-1]
     picture = [record for record in records if isinstance(record, StretchDIBits)][-1]
     assert polygon.points == ((96, 101), (132, 104), (136, 128), (100, 125))
@@ -345,10 +356,104 @@ def rectangle(content):
     ),
 )
 def test_what_has_no_records_yet_is_refused(draw, message):
-    recorder = Recorder(dual=True)
+    recorder = Recorder()
     draw(recorder)
     with pytest.raises(UnsupportedOperation, match=message):
-        recorder.metafile()
+        dual(recorder.metafile(), as_windows=True)
+
+
+def test_the_recorder_makes_the_records_of_windows_if_asked():
+    boxes = []
+    for as_windows in (False, True):
+        recorder = Recorder(dual=True, as_windows=as_windows)
+        recorder.clear(RED)
+        recorder.fill_rectangle(RED, (20, 20, 20, 20))
+        boxes.append([record.bounds for record in recorder.metafile().records if isinstance(record, Polygon16)])
+    assert boxes[0][0] != (0, 0, 1, 1) == boxes[1][0]
+    assert boxes[0][1:] == boxes[1][1:]
+
+
+INSET = {"alignment": PenAlignment.INSET}
+TURNED = (20, 10), (80, 30), (0, 70)
+LINEAR = LinearGradientBrush(0, (30, 35, 20, 30), (0x80FF0000, 0x8000FF00, 0x80FF0000, 0x8000FF00))
+
+
+def drawn(name, *args, **how):
+    return lambda recorder: getattr(recorder, name)(*args, **how)
+
+
+def pen(width, color=RED, unit=UnitType.WORLD, **how):
+    return Pen(width, SolidBrush(color), unit, **how)
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        (drawn("clear", RED),),
+        (drawn("set_clip_rect", (10, 10, 40, 40)), drawn("clear", RED)),
+        (
+            drawn("set_clip_region", Region.combined(4, Region.rect(10, 10, 50, 50), Region.rect(20, 20, 10, 10))),
+            drawn("clear", RED),
+        ),
+        (drawn("clear", 0), drawn("fill_rectangle", RED, (5, 5, 20, 20))),
+        (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0), drawn("fill_rectangle", RED, (9, 9, 5, 5))),
+        (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0x80FF0000)),
+        (
+            drawn("fill_rectangle", RED, (5, 5, 50, 50)),
+            drawn("set_compositing_mode", CompositingMode.SOURCE_COPY),
+            drawn("fill_rectangle", 0x800000FF, (10, 10, 60, 20)),
+            drawn("fill_region", 0, Region.rect(10, 40, 10, 10)),
+        ),
+        (drawn("set_clip_rect", (50, 50, -30, -20)), drawn("fill_rectangle", RED, (0, 0, 90, 90))),
+        (drawn("set_clip_region", Region.rect(50, 50, -30, -20)), drawn("fill_rectangle", RED, (0, 0, 90, 90))),
+        (drawn("draw_lines", pen(6.0, unit=UnitType.POINT), ((10, 10), (80, 60))),),
+    ),
+)
+def test_the_gdi_records_keep_what_those_of_windows_lose(draw):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    for step in draw:
+        step(recorder)
+    by_gdi, by_gdi_plus = pictures(recorder)
+    assert by_gdi == by_gdi_plus
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        drawn("draw_rectangle", pen(12.0, **INSET), (10, 10, 60, 60)),
+        drawn("draw_rectangle", pen(10.0, line_style=LineStyle.DASH, **INSET), (10, 10, 60, 60)),
+        drawn("draw_ellipse", pen(12.0, compound=(0.0, 0.3, 0.7, 1.0), **INSET), (10, 10, 60, 60)),
+        drawn("draw_rectangle", pen(1.0, line_style=LineStyle.DASH, **INSET), (10, 10, 60, 60)),
+        drawn("draw_lines", pen(4.0, transform=(3, 0, 0, 1, 0, 0)), ((10, 10), (80, 10), (80, 80))),
+        drawn("draw_lines", pen(14.0, end_cap=LineCap.TRIANGLE), ((20, 20), (70, 60))),
+        drawn("draw_lines", pen(0.7, unit=UnitType.POINT, line_style=LineStyle.DASH), ((9, 9), (80, 60))),
+        drawn("draw_lines", Pen(0.75, HatchBrush(0, RED, 0xFFFF0000), UnitType.POINT), ((9, 9), (80, 60))),
+        drawn("fill_rectangle", LINEAR, (30, 35, 20, 30)),
+        drawn("draw_image", BITMAP, TURNED, (0, 0, 2, 1)),
+        drawn("draw_image", BITMAP, TURNED, (2, 0, -2, 1)),
+        drawn("draw_image", WIDE, ((30, 20), (66, 26), (34, 44)), (14, 1, -12, 10)),
+        drawn("draw_image", BITMAP, (0, 0, 21, 20), (-1, 0, 3, 1)),
+        drawn("draw_image", BITMAP, (10, 10, 60, 40), (0, 0, 0.004, 0.004), unit=UnitType.INCH),
+    ),
+)
+def test_both_halves_look_the_same_from_afar(draw):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    draw(recorder)
+    blurred = [Image.frombytes("RGB", (100, 100), data).filter(ImageFilter.BoxBlur(3)) for data in pictures(recorder)]
+    assert max(most for _, most in ImageChops.difference(*blurred).getextrema()) < 90
+
+
+def test_a_brush_that_paints_nothing_needs_no_records():
+    source = sheet("brushes-linear-corners")
+    assert dual(source).records
+    with pytest.raises(UnsupportedOperation, match="a brush that paints nothing"):
+        dual(source, as_windows=True)
+
+
+@pytest.mark.parametrize("name", ("area-12", "regions"))
+def test_nothing_changes_where_windows_loses_nothing(name):
+    source = without_gdi(Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes()))
+    assert dual(source).to_bytes() == dual(source, as_windows=True).to_bytes()
 
 
 @pytest.mark.parametrize("playback", ("gdi", "gdi+"))

@@ -293,6 +293,7 @@ class Recorder:
 
     A ``dual`` file also has GDI records of the drawing, for programs that don't
     know EMF+. ``metafile`` makes them, and refuses a drawing for which it can't.
+    They show what the EMF+ records do, also where those of Windows don't.
 
     What GDI+ takes but does not draw, like an empty path or the restoring of
     what is restored already, has no record and is no error.
@@ -366,7 +367,7 @@ class Recorder:
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=self.bounds, frame=frame, device=self.device, description=description)
-        return with_fallback(result, fonts=self.fonts) if self._dual else result
+        return with_fallback(result, fonts=self.fonts, as_windows=self._as_windows) if self._dual else result
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
         return self.metafile(description=description).to_bytes()
