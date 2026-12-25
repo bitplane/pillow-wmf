@@ -5,14 +5,19 @@ from dataclasses import replace
 from math import atan2, cos, degrees, hypot, isfinite, radians, sin
 
 from ..constants import (
+    BLACK_PEN,
     BS_NULL,
     BS_SOLID,
+    DEVICE_DEFAULT_FONT,
     GM_ADVANCED,
+    NULL_BRUSH,
+    NULL_PEN,
     PS_ALTERNATE,
     PS_DOT,
     PS_NULL,
     PS_SOLID,
     PS_USERSTYLE,
+    WHITE_BRUSH,
 )
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
@@ -20,10 +25,9 @@ from . import fixed, variable
 from .conversion_reach import low_word
 from .objects import Font
 
-DEVICE_DEFAULT_FONT = 14
 SLANTED = "No font of a WMF is mirrored or slanted by a transform"
-STOCK_PEN_COLORS = {6: 0xFFFFFF, 7: 0, 8: 0xFFFFFF}
-STOCK_BRUSH_COLORS = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 5: 0}
+STOCK_PEN_COLORS = {6: 0xFFFFFF, BLACK_PEN: 0, NULL_PEN: 0xFFFFFF}
+STOCK_BRUSH_COLORS = {WHITE_BRUSH: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, NULL_BRUSH: 0}
 STOCK_FONTS = {
     10: (12, 8, 400, 255, 1, 49, b"Terminal"),
     11: (12, 9, 400, 0, 0, 1, b"Courier"),
@@ -32,7 +36,6 @@ STOCK_FONTS = {
     14: (16, 7, 700, 0, 1, 34, b"System"),
     16: (15, 8, 400, 0, 1, 49, b"Fixedsys"),
 }
-BLACK_PEN, NULL_PEN = 7, 8
 PEN_STYLES = {PS_USERSTYLE: PS_SOLID, PS_ALTERNATE: PS_DOT}  # For those that a WMF doesn't have.
 
 
@@ -81,7 +84,7 @@ def stock_record(index, units, stretch, *, as_windows):
     if index in STOCK_PEN_COLORS:
         return fixed.CreatePenIndirect(PS_NULL if index == NULL_PEN else 0, 0, 0, STOCK_PEN_COLORS[index])
     if index in STOCK_BRUSH_COLORS:
-        return fixed.CreateBrushIndirect(BS_NULL if index == 5 else 0, STOCK_BRUSH_COLORS[index], 0)
+        return fixed.CreateBrushIndirect(BS_NULL if index == NULL_BRUSH else 0, STOCK_BRUSH_COLORS[index], 0)
     if index in STOCK_FONTS:
         return variable.CreateFontIndirect(stock_font(index, units, stretch))
     if index == 18 and not as_windows:

@@ -25,6 +25,7 @@ from ..trace import TraceContext
 from . import fixed, text, variable
 from .dib import recorded_dib
 from .recorder_bounds import clipped_box, region_pixels, united
+from .recorder_fineness import refined
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
 from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, shifted_viewport, written_reading
@@ -122,6 +123,7 @@ class RecorderBase(TraceContext):
         fonts: "FontCollection | None" = None,
         as_windows: bool = False,
         page_width: int | None = None,
+        fineness: int = 1,
     ) -> None:
         check_options(device=device, fonts=fonts, page_width=page_width)
         super().__init__(trace_calls=trace_calls)
@@ -133,6 +135,7 @@ class RecorderBase(TraceContext):
         self.played = IDENTITY_TRANSFORM  # From the recording device to the pixels that the picture is made for.
         # How much larger than those pixels the frame is. The page is written that much larger, unless a mode sets it.
         self.stretch = (1, 1)
+        self.needed = 1  # The fineness of a page on which each box is drawn as it was, if this one's isn't enough.
         # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
         self.picture_pixel = (1, 1)
         self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
@@ -142,6 +145,7 @@ class RecorderBase(TraceContext):
         self.micrometres = device.micrometres
         self.records: list[Record | UnknownRecord] = []
         mapping = Mapping.pixels(device=device)
+        mapping.fineness = fineness  # A page of a WMF with units finer than its own.
         mapping.surface_width = device.pixels[0] if page_width is None else page_width
         self._state = RecordingState(mapping)
         if device.printer:
@@ -298,7 +302,7 @@ class RecorderBase(TraceContext):
         state.file = replace(state.file, bounds=united(self._bounds(state), bounds), pending=None)
 
     def _record(self, call: Call, state: RecordingState) -> list:
-        name, a = call.name, call.kwargs
+        name, a = call.name, refined(call, state.mapping.fineness)
         records: list = []
         if name == "save_dc":
             state.saved_clips += state.clip.beyond(self._saved[-1].clip if self._saved else ClipRegion())
@@ -307,7 +311,8 @@ class RecorderBase(TraceContext):
         if name in STATE_CALLS:
             records = self._change_state(name, a, state)
             extents = name in _EXTENT_CALLS and MM_TEXT <= a.get("mode", MM_TEXT) <= MM_ANISOTROPIC
-            if extents and (self._stretched(state) or self._as_drawn and state.mapping.mode == MM_ISOTROPIC):
+            other = self._stretched(state) or state.mapping.fineness > 1
+            if extents and (other or self._as_drawn and state.mapping.mode == MM_ISOTROPIC):
                 state.extents_due = True
                 records = [fixed.SetMapMode(MM_ANISOTROPIC)] if name == "set_map_mode" else []
             return records if self._page_width is None else [placed_record(record, state) for record in records]

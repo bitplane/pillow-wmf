@@ -26,7 +26,7 @@ def _record_world(a, state) -> list:
 
 def shifted_origin(state) -> fixed.SetWindowOrgEx:
     """The window's origin, as it is written."""
-    x, y = state.mapping.window_origin
+    x, y = state.mapping.origin
     return fixed.SetWindowOrgEx(x + state.mirror_shift, y)
 
 

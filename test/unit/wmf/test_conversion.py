@@ -838,3 +838,17 @@ def test_a_pen_with_a_pattern_takes_the_colour_of_the_text(make, hatched):
     found = wmf.from_emf(metafile, embed=False, as_windows=True)
     (color,) = [record.color for record in found.records if type(record) is wmf_fixed.CreatePenIndirect]
     assert color == (RED if hatched else 0x123456)
+
+
+@pytest.mark.parametrize(
+    ("pixels", "millimetres"),
+    (((2400, 2400), (25, 25)), ((4800, 4800), (25, 25)), ((12000, 6000), (254, 254)), ((6000, 12000), (254, 254))),
+)
+def test_a_picture_has_its_size_whatever_the_pixels_of_the_device(pixels, millimetres):
+    device = ReferenceDevice(pixels, millimetres)
+    dc = emf.Recorder(device=device)
+    dc.rectangle(0, 0, 900, 900)
+    header = wmf.from_emf(dc.metafile(frame=dc.frame((0, 0, 900, 900))), embed=False, device=device).placeable
+    sides = header.right - header.left, header.bottom - header.top
+    expected = [900 * length / across for length, across in zip(millimetres, pixels, strict=True)]
+    assert [side * 25.4 / header.inch for side in sides] == pytest.approx(expected, rel=1e-3)
