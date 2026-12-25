@@ -65,7 +65,7 @@ def frame_fit(
         low, high = frame[axis], frame[axis + 2]
         target = rect[axis + 2] - rect[axis]
         if high < low:
-            raise PlaybackError("EMF picture frame is reversed")
+            raise PlaybackError("EMF picture has no size: its frame is reversed")
         ratio = f(target + 1) if high == low else divide(target, high - low)
         scale = f(divide(f(f(header.millimetres[axis]) * 100), header.device[axis]) * ratio)
         distance = Fraction(f(rect[axis])) - Fraction(f(f(low) * ratio))

@@ -30,6 +30,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from ..constants import BLACK_PEN, NULL_BRUSH, NULL_PEN
+from ..gdi import InvalidOperation
 from ..mapping import Mapping, round_half_away
 from ..numeric import float32, int32
 from . import fixed, system, variable
@@ -38,7 +39,7 @@ from .file import Metafile
 from .objects import FONT_EXTENSION
 from .recorder_base import RECORDING_DEVICE
 from .recorder_bitmaps import Bitmaps
-from .recorder_bounds import box_around, device_pixel
+from .recorder_bounds import box_around, device_pixel, reversed_box
 from .recorder_objects import Objects
 from .recorder_shapes import Shapes
 from .recorder_state import EMPTY_BOX, Rect
@@ -184,6 +185,8 @@ class Recorder(Objects, Texts, Shapes, Bitmaps):
             device=self.device,
             description=description,
         )
+        if frame is not None and reversed_box(frame) and not result.header.empty:
+            raise InvalidOperation("frame must not be reversed")
         extra = bytearray(result.header.extra)
         extra[:12] = struct.pack("<3I", *self._opengl_fields(result))
         if self.micrometres is not None:

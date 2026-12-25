@@ -245,7 +245,7 @@ class Texts(Strokes):
             else:
                 run = _Written(item.glyphs, self._named(item), range(len(item.glyphs)))
             inked = run.inked(item.face)
-            if not _area(_along(item)) or string and not inked:
+            if not _area(_along(item)) or not inked:
                 continue
             cells = self._cells(item, run.glyphs, points, string)
             family = self._family(item, first)
@@ -264,7 +264,7 @@ class Texts(Strokes):
                 continue
             plain = isinstance(shown, int) and pattern_level(shown) == OPAQUE and _fits(family, item.upright)
             shapes = self._other_glyphs(item, run) & inked if plain else inked
-            if inked - shapes or not inked:
+            if inked - shapes:
                 color = gdi_color(shown)
                 edges = tuple(zip(self._texts or cells, cells, strict=True))
                 self._texts = *map(min, edges[:2]), *map(max, edges[2:])
