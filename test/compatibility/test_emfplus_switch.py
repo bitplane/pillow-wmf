@@ -20,7 +20,7 @@ def test_all_that_gdi_draws_reaches_the_picture(source, controlled_faces):
     with Image.open(PAIRS[source]) as reference:
         width, height = reference.size
     is_emf = source.suffix == ".emf"
-    metafile = (emf.Metafile if is_emf else Metafile).from_bytes(source.read_bytes())
+    metafile = (emf.Metafile if is_emf else Metafile).from_bytes(source.read_bytes(), stop_at_invalid_size=True)
     options = {"rect": (0, 0, width, height)} if is_emf else {}
     fonts = FontCollection(controlled_faces)
 

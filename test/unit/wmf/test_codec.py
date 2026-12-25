@@ -211,6 +211,26 @@ def test_missing_eof():
         Metafile.from_bytes(bytes(data))
 
 
+@pytest.mark.parametrize("bad", ["0000 0000 0201", "0200 0000 0201", "0200 0000 0000", "0000 0000 1b04 0102"])
+def test_records_may_end_at_one_too_small_for_its_header(bad):
+    end = len(MINIMAL_LINE) - 6
+    data = MINIMAL_LINE[:end] + bytes.fromhex(bad) + bytes.fromhex("0000 0000 0000")
+    with pytest.raises(FormatError, match=f"Invalid record size at byte {end}"):
+        Metafile.from_bytes(data)
+    metafile = Metafile.from_bytes(data, stop_at_invalid_size=True)
+    assert metafile.stopped_at == end
+    assert tuple(metafile.records) == tuple(Metafile.from_bytes(MINIMAL_LINE).records)[:-1]
+    assert metafile.to_bytes() == data
+    assert Metafile.from_bytes(metafile.to_bytes(canonical=True)).records[-1] == fixed.Eof()
+
+
+@pytest.mark.parametrize("bad", ["0100 0000 0201", "0200 0000 0201", "00100000 0201", "ffffffff 0201"])
+def test_a_file_without_an_end_is_refused(bad):
+    data = MINIMAL_LINE[:-6] + bytes.fromhex(bad)
+    with pytest.raises(FormatError, match="Invalid record size"):
+        Metafile.from_bytes(data, stop_at_invalid_size=True)
+
+
 @pytest.mark.parametrize(
     "record", [fixed.MoveTo(32768, 0), UnknownRecord(0xFFFF, b"x"), variable.TextOut(0, 0, b"x", b"")]
 )
