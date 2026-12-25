@@ -17,7 +17,7 @@ from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Points, Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush
+from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
     LineCap,
@@ -560,13 +560,9 @@ ROUND = {"start_cap": LineCap.ROUND, "end_cap": LineCap.ROUND}
 @pytest.mark.parametrize(
     "draw",
     (
-        # Dashes back over themselves have no area, and neither have those of a closed line of two points.
-        drawn("draw_lines", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 10), (30, 10))),
-        drawn("draw_polygon", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 40))),
         # GDI would draw the caps.
         drawn("draw_lines", pen(8.0, **ROUND), ((30, 30), (30, 30))),
         drawn("draw_lines", pen(1.0, line_style=LineStyle.DOT), ((10, 10), (12, 10))),
-        drawn("draw_lines", pen(1.6, line_style=LineStyle.DOT), ((10, 10), (70, 10))),
         drawn(
             "draw_lines", pen(6.0, line_style=LineStyle.DASH, end_cap=LineCap.TRIANGLE, **INSET), ((9, 20), (80, 20))
         ),
@@ -580,6 +576,25 @@ def test_thin_short_and_invisible_drawings_are_alike_in_both_halves(draw):
     draw(recorder)
     by_gdi, by_gdi_plus = figures(recorder)
     assert by_gdi == by_gdi_plus
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        # Dashes back over themselves have no area, and neither have those of a closed line of two points.
+        drawn("draw_lines", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 10), (30, 10))),
+        drawn("draw_polygon", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 40))),
+        drawn("draw_lines", pen(1.6, line_style=LineStyle.DOT), ((10, 10), (70, 10))),
+    ),
+)
+def test_thin_dashes_are_at_most_a_pixel_apart_in_both_halves(draw):
+    """GDI ends the lines of its pens at other pixels than GDI+."""
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    draw(recorder)
+    images = [Image.frombytes("RGB", (101, 101), data) for data in pictures(recorder, (101, 101))]
+    for image, other in (images, images[::-1]):
+        assert ImageChops.invert(image).getbbox()
+        assert ImageChops.lighter(image, other.filter(ImageFilter.MinFilter(3))).tobytes() == image.tobytes()
 
 
 def test_a_thin_dashed_pen_keeps_its_width_under_a_scale():
@@ -602,6 +617,46 @@ def test_an_image_wider_than_gdi_plus_reaches_and_unseen_text_have_no_records():
     recorded = [record for record in dual(sheet("shapes-degenerate"), fonts=FONTS).records]
     assert not any(isinstance(record, emf.text.ExtTextOutW) for record in recorded)
     assert all(getattr(record, "src_width", 0) <= 0x7FFF for record in recorded)
+
+
+@pytest.mark.parametrize("style", (LineStyle.SOLID, LineStyle.DASH))
+@pytest.mark.parametrize("over", (False, True), ids=("paper", "drawing"))
+@pytest.mark.parametrize(
+    "brush",
+    (
+        SolidBrush(RED),
+        SolidBrush(0x80FF0000),
+        HatchBrush(4, RED, 0xFF0000FF),
+        LinearGradientBrush(0, (0, 0, 100, 100), (RED, 0x80800000, RED, 0x80800000)),
+    ),
+    ids=("opaque", "transparent", "hatch", "gradient"),
+)
+def test_thin_boxes_keep_their_sides_in_a_smaller_picture(brush, over, style):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    if over:
+        recorder.fill_rectangle(0xFFFFFF00, (0, 0, 100, 100))
+    for x in range(3, 90, 13):
+        recorder.draw_rectangle(Pen(1.0, brush, line_style=style), (x, 20, 9, 60))
+    counts = []
+    for data in pictures(recorder, (61, 61)):
+        page = Image.frombytes("RGB", (61, 61), data).crop((0, 20, 61, 40))
+        background = page.getpixel((60, 0))
+        counts.append([x for x in range(61) if any(page.getpixel((x, y)) != background for y in range(20))])
+    by_gdi, by_gdi_plus = counts
+    assert len(by_gdi) == 14  # Each side is a pixel wide.
+    assert all({x - 1, x, x + 1} & set(by_gdi_plus) for x in by_gdi)
+
+
+def test_a_thin_line_keeps_what_shows_through_the_holes_of_its_brush():
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.fill_rectangle(0xFFFFFF00, (0, 0, 120, 120))
+    texture = TextureBrush(0, Bitmap.create(4, 1, PixelFormat.ARGB_32BPP, struct.pack("<4I", RED, RED, 0, 0)))
+    recorder.draw_lines(Pen(1.0, texture), ((5, 50), (95, 50)))
+    by_gdi, by_gdi_plus = (
+        Image.frombytes("RGB", (101, 101), data).crop((10, 50, 42, 51)) for data in pictures(recorder, (101, 101))
+    )
+    assert by_gdi.tobytes() == by_gdi_plus.tobytes()
+    assert sorted(by_gdi.getcolors()) == [(16, (255, 0, 0)), (16, (255, 255, 0))]
 
 
 def test_a_brush_that_paints_nothing_needs_no_records():

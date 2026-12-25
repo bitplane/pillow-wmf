@@ -51,6 +51,11 @@ def on_paper(color: int) -> int:
     return over_paper(int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little"))
 
 
+def on_black(color: int) -> int:
+    """What a colour that is not premultiplied gives on black."""
+    return int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little") & WHITE
+
+
 def _color(pixel: int) -> int:
     return pixel & WHITE
 
