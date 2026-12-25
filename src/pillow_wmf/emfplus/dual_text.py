@@ -51,6 +51,7 @@ TEXT_QUALITY = {
 }
 TINY = 5  # The em of text whose letters end up elsewhere if they stand on whole pixels.
 SMALL = 20  # The em of text whose strokes are about a pixel wide.
+LARGE = 60  # The em of text whose bold letters are some pixels higher than ClearType makes them.
 THIN = 1.5  # The pixels of strokes that need the hints of the font to look alike, and from less than one, to show.
 MIRRORED = Matrix(-1.0, 0.0, 0.0, 1.0)
 HALF_BACK = Matrix(1.0, 0.0, 0.0, 1.0, -0.5, -0.5)  # Shapes have the middle of a pixel where letters have its corner.
@@ -498,6 +499,9 @@ class Texts(Strokes):
             sloped = style & FontStyle.ITALIC and (text.italic and not leaning or text.face.italic)
         across = (matrix.m21, matrix.m22) if text.upright else (matrix.m11, matrix.m12)
         height = abs(area) / hypot(*across) * units
+        quality = TEXT_QUALITY.get(mode.hint, 3)
+        if quality in (0, 5) and text.bold and _size(text) >= LARGE and not self.as_windows:
+            quality = 4  # Large letters that GDI makes bold come out lower with ClearType.
         request = FontRequest(
             height=floor(f32(height + 0.5)) if turned else -rounded(height),
             escapement=angle,
@@ -506,7 +510,7 @@ class Texts(Strokes):
             italic=int(bool(sloped)),
             charset=2 if self.engine.fonts.symbolic(text.face) else int(not text.face.truetype),
             out_precision=OUT_TT_ONLY_PRECIS,
-            quality=TEXT_QUALITY.get(mode.hint, 3),
+            quality=quality,
             face_name="@" * text.upright + family,
         )
         alone = text.vertical or string and (turned or matrix.m11 < 0)
