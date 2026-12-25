@@ -36,6 +36,7 @@ from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.regions import Region
@@ -45,6 +46,7 @@ from pillow_wmf.emfplus.validation import file_header
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.wmf.objects import Font as WmfFont
 
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings"
 COMPATIBILITY = FilePath(__file__).resolve().parents[2] / "compatibility"
@@ -64,10 +66,14 @@ FONTS = FontCollection(
 )
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
-STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1} | {
-    "program-1": 1,
-    "program-5": 1,
-}
+STARTS = (
+    {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1}
+    | {
+        "program-1": 1,
+        "program-5": 1,
+    }
+    | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
+)
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
 WIDE = Bitmap.create(
@@ -192,6 +198,47 @@ def test_the_objects_of_a_program_have_other_handles():
     records = recorder.metafile().records
     created = [record.object_index for record in records if isinstance(record, emf.fixed.CreateBrushIndirect)]
     assert created == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "leave",
+    (
+        lambda dc: dc.set_map_mode(7),
+        lambda dc: (dc.set_window_origin(20, 10), dc.set_viewport_origin(3, 4)),
+        lambda dc: dc.set_rop2(7),
+        lambda dc: dc.intersect_clip_rect(10, 10, 50, 50),
+        lambda dc: (dc.set_background_color(0xFF), dc.set_text_color(0xFF00)),
+        lambda dc: dc.set_brush_origin(3, 5),
+        lambda dc: dc.set_layout(1),
+        lambda dc: dc.set_world_transform(0.5, 0.0, 0.0, 0.5, 10.0, 20.0),
+        lambda dc: dc.begin_path(),
+        lambda dc: (dc.save_dc(), dc.set_rop2(7)),
+        lambda dc: dc.select_object(dc.create_font(WmfFont(height=-12, face_name=b"Upright"))),
+    ),
+)
+def test_what_a_program_leaves_does_not_change_the_drawings_after_it(leave):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    with recorder.get_dc() as dc:
+        leave(dc)
+    recorder.fill_rectangle(RED, (0, 0, 30, 30))
+    recorder.fill_rectangle(HatchBrush(1, RED, 0xFFFFFFFF), (35, 35, 40, 40))
+    with recorder.get_dc() as dc:
+        dc.set_rop2(13)
+    recorder.fill_rectangle(0xFF0000FF, (20, 40, 10, 30))
+    by_gdi, by_gdi_plus = pictures(recorder)
+    assert by_gdi == by_gdi_plus
+    assert len(set(by_gdi)) == 2
+
+
+def test_open_figures_beside_closed_ones_stay_open():
+    recorder = Recorder(dual=True)
+    path = Path.create(
+        ((5.0, 5.0), (50.0, 5.0), (50.0, 20.0), (5.0, 30.0), (50.0, 30.0), (50.0, 60.0)),
+        (0, 1, 0x81, 0, 1, 1),
+    )
+    recorder.draw_path(Pen(1.0, SolidBrush(RED)), path)
+    names = [type(record).__name__ for record in recorder.metafile().records]
+    assert names.count("Polygon16") == names.count("Polyline16") == 1
 
 
 def test_a_dual_file_is_no_source():
