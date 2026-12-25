@@ -1141,6 +1141,10 @@ class Recorder(TraceContext):
         if mapping.rtl:
             sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres
+        if self._as_drawn:
+            # Playback stretches letters by the ratio of the scales. A WMF's letters aren't stretched,
+            # so the shape of the device's pixels, which aren't quite square, must not enter.
+            py, my = px, mx
         across, down = rounded(rounded(sx * 100) * mx), rounded(rounded(sy * 100) * my)
         return rounded(Fraction(across) / px), rounded(Fraction(down) / py)
 
