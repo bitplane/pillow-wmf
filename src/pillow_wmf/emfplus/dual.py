@@ -29,7 +29,6 @@ from ..system_fonts import SystemFontCollection
 from ..text import FontCollection
 from . import aliased, drawing, fixed, system
 from .areas import UNLIMITED, Area, Box
-from .brushes import Brush, SolidBrush
 from .clipping import Clipping
 from .constants import CombineMode, RecordType, RegionNodeType
 from .coordinates import Coordinates, Device
@@ -164,28 +163,22 @@ class Fallback(Texts, Pictures):
                 return
         figures = shape.figures(source)
         matrix = state.coordinates.matrix
-        if shape.fill is not None:
-            brush = (
-                SolidBrush(record.brush) if getattr(record, "color_brush", False) else objects.get(record.brush, Brush)
-            )
-            if brush is not None:
-                color = self._ink(brush, state)
-                if shape.fill is aliased.fill_rectangles:
-                    # Brushes with more than a colour paint one rectangle after the other.
-                    for rects in [figures] if isinstance(color, int) else [[rect] for rect in figures]:
-                        self._fill_rectangles(rects, color, state)
-                elif shape.fill is aliased.fill_region:
-                    self._fill_region(figures, color, state)
-                elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
+        if shape.fill is not None and (brush := objects.brush(record)) is not None:
+            color = self._ink(brush, state)
+            if shape.fill is aliased.fill_rectangles:
+                self._fill_rectangles(figures, color, state)
+            elif shape.fill is aliased.fill_region:
+                self._fill_region(figures, color, state)
+            elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
 
-                    def filled(scale):
-                        return [Lines.of(figures, matrix, scale)]
+                def filled(scale):
+                    return [Lines.of(figures, matrix, scale)]
 
-                    around = pixels_around(box)
-                    if isinstance(color, PatternInk):
-                        self._paint_shape(color, state, around, figures, matrix)
-                    else:
-                        self._fill(self._shown(color, state, around), state, around, filled)
+                around = pixels_around(box)
+                if isinstance(color, PatternInk):
+                    self._paint_shape(color, state, around, figures, matrix)
+                else:
+                    self._fill(self._shown(color, state, around), state, around, filled)
         if shape.stroke is not None and (pen := objects.get(record.pen, Pen)) is not None:
             ink, style = self._ink(pen.brush, state), PenStyle.of(pen)
             if shape.stroke is aliased.stroke_rectangles:

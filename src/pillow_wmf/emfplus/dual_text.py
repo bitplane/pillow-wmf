@@ -180,8 +180,7 @@ class Texts(Strokes):
             self._font = self._fonts.pop()
 
     def _text(self, record: drawing.DrawString | drawing.DrawDriverString, state: State, objects: ObjectTable) -> None:
-        brush = SolidBrush(record.brush) if getattr(record, "color_brush", False) else objects.get(record.brush, Brush)
-        if brush is None or (font := objects.get(record.font, Font)) is None:
+        if (brush := objects.brush(record)) is None or (font := objects.get(record.font, Font)) is None:
             return
         if not self.as_windows and self._transparent(brush):
             return

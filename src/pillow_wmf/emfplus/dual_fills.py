@@ -1,6 +1,6 @@
 """The GDI records of filled shapes in dual files."""
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
@@ -278,8 +278,13 @@ class Fills(Canvas):
         dpi = coordinates.device.dpi_x, coordinates.device.dpi_y
         return PatternInk(brush, matrix, state.origin, centered=True, dpi=dpi, load=self._load)
 
-    def _fill_rectangles(self, rects: Iterable[RectF], color: Paint, state: State) -> None:
+    def _fill_rectangles(self, rects: Sequence[RectF], color: Paint, state: State) -> None:
         matrix = state.coordinates.matrix
+        opaque_ink = isinstance(color, int) and pattern_level(color) == OPAQUE
+        if len(rects) > 1 and not (opaque_ink or isinstance(color, int) and matrix.simple):
+            for rect in rects:
+                self._fill_rectangles([rect], color, state)
+            return
         outlines = [aliased.rectangle(rect) for rect in rects if rect[2] > 0 and rect[3] > 0]
         if not outlines:
             return
@@ -287,10 +292,6 @@ class Fills(Canvas):
         if not aliased.drawable(around):
             return
         if not matrix.simple:
-            if len(outlines) > 1 and isinstance(color, int) and pattern_level(color) < OPAQUE:
-                for rect in rects:
-                    self._fill_rectangles([rect], color, state)
-                return
             if isinstance(color, PatternInk):
                 (outline,) = outlines
                 self._paint_shape(color, state, pixels_around(around), outline, matrix)
