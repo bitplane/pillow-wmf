@@ -1785,8 +1785,6 @@ class _Conversion:
 
     def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
         player = self.player
-        if player.objects.get(record.attributes, ImageAttributes) is not None:
-            raise UnsupportedOperation("No GDI records for a dual file yet: a metafile drawn with image attributes")
         metafile = DualMetafile(record, image, player.state, player.graphics, player.limits)
         self.writer.gdi(*self.fallback.draw_metafile(metafile))
         if not metafile.shown:
