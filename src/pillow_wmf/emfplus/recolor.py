@@ -20,13 +20,14 @@ from ..emf import bitmaps, system, variable
 from ..emf import fixed as gdi
 from ..emf.constants import CommentIdentifier, PublicComment
 from ..emf.dib import pen_dib, record_dib
-from ..emf.player import SIGNATURE, VERSION, embedded_metafile
+from ..emf.player import VERSION, embedded_metafile
 from ..gdi import UnsupportedOperation
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from ..numeric import float32
 from ..objects import BitmapData
 from ..paint import uses_source
 from ..palette import LogicalPalette, PaletteIndex, colorref, logical_color
+from ..signatures import EMF_SIGNATURE
 from ..wmf import bitmaps as wmf_bitmaps
 from ..wmf import fixed as wmf_fixed
 from ..wmf import variable as wmf_variable
@@ -52,7 +53,7 @@ PIXELS = UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL
 INFO_SIZE = 40
 ALPHA_STAYS = 0.0, 0.0, 0.0, 1.0, 0.0  # A row or a column of a matrix.
 KINDS = "bitmaps", "brushes", "pens", "texts"
-FORMAT = SIGNATURE, VERSION  # Of a metafile in a comment.
+FORMAT = EMF_SIGNATURE, VERSION  # Of a metafile in a comment.
 DIRECT = 24, 32  # Bits of a pixel whose channels are bytes.
 RUNS = Compression.RLE4, Compression.RLE8
 # The colours of stock brushes, as COLORREFs. The last one is the brush that a program can colour.

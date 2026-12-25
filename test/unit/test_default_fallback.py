@@ -19,8 +19,8 @@ import raster_font
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace, is_control
+from pillow_wmf.font_requests import substitutions_drawn
 from pillow_wmf.objects import UnicodeText
-from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]

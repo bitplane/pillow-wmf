@@ -7,12 +7,13 @@ from math import cos, floor, isfinite, pi, sin, sqrt
 
 from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
+from ..font_requests import OUT_TT_ONLY_PRECIS
 from ..font_scaler import OBLIQUE, fix
 from ..glyph import Glyph
 from ..numeric import float32
 from ..objects import FontRequest
 from ..shaped_glyphs import Shaping
-from ..text import OUT_TT_ONLY_PRECIS, FontCollection
+from ..text import FontCollection
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
 from .areas import Area

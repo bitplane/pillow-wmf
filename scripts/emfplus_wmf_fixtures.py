@@ -23,8 +23,8 @@ from emfplus_gdi_fixtures import header as dib_header
 from verbatim_recorder import VerbatimRecorder
 
 from pillow_wmf import PlaceableHeader
+from pillow_wmf.font_requests import STOCK_FONTS
 from pillow_wmf.objects import PaletteEntries
-from pillow_wmf.text import STOCK_FONTS
 from pillow_wmf.wmf import UnknownRecord
 from pillow_wmf.wmf.objects import BitmapData, Font, Region, Scan
 

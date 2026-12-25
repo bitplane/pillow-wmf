@@ -3,8 +3,8 @@
 from dataclasses import replace
 from fractions import Fraction
 
-from ..clip import MOST_ROWS, ClipRegion, PolygonRegion, RegionMask
-from ..constants import BS_SOLID, RGN_AND, RGN_DIFF
+from ..clip import MOST_ROWS, ClipRegion, PolygonRegion, RegionMask, outline_region
+from ..constants import BS_SOLID, RGN_AND, RGN_COPY, RGN_DIFF
 from ..mapping import round_half_away
 from ..palette import colorref
 from ..raster import RasterContext
@@ -23,6 +23,9 @@ class Regions(Objects):
     """Writes the clip as rectangles, and draws regions."""
 
     # The clip
+
+    # A clip that is one path, with its figures in units, how they are filled, and the figures in sixteenths of pixels.
+    clip_outline = None, (), None, ()
 
     def write_clip(self, clip=None):
         """Write a whole clip, or the one there is, as rectangles: a WMF has no other region that it could combine."""
@@ -155,7 +158,19 @@ class Regions(Objects):
             if self.fine_clips is not None:
                 contours = [self.places.figure(figure, close=True) for figure in figures]
                 self.fine_clips.add(clip, self._state.clip, contours, call.kwargs["mode"])
+                whole = clip.mask is None or call.kwargs["mode"] == RGN_COPY
+                if whole and self._state.clip.meta is None:
+                    self.clip_outline = self._state.clip, contours, self._state.polygon_fill_mode, figures
             self.write_clip()
+
+    def fills_as_clip(self):
+        """Whether polygons, whose corners go to whole pixels, cover the pixels of the clip that a path of lines made."""
+        clip, _, mode, figures = self.clip_outline
+        if not all(len(command) == 2 for figure in figures for command in figure.commands):
+            return False
+        corners = [[(x + 8 & ~15, y + 8 & ~15) for x, y in figure.vertices] for figure in figures]
+        filled = outline_region(corners, mode)
+        return filled is not None and filled.whole() == clip.mask.whole()
 
     def _apply_set_meta_region(self, call, prepared, result):
         changed = self._state.clip.mask is not None

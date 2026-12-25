@@ -7,6 +7,8 @@ from ..constants import MM_ISOTROPIC
 from ..emf import Metafile as EnhancedMetafile
 from ..emf import loader as emf_loader
 from ..placement import Placement as Placement
+from ..signatures import PLACEABLE_KEY
+from ..signatures import is_wmf as accepts  # noqa: F401
 from .constants import RecordType
 from .embedded import enhanced_metafile, first_chunk
 from .file import Header, Metafile
@@ -15,24 +17,11 @@ from .page import PREFIX_BYTES, MetafilePict, Page, find_page, records
 from .player import play
 from .records import decode_record
 
-PLACEABLE_KEY = b"\xd7\xcd\xc6\x9a"
 PLACEABLE_SIZE = 22
-# The type and the size of the header, and for type 0, where they say little, the version too.
-SIGNATURES = (
-    PLACEABLE_KEY,
-    b"\x01\x00\x09\x00",
-    b"\x02\x00\x09\x00",
-    b"\x00\x00\x09\x00\x00\x01",
-    b"\x00\x00\x09\x00\x00\x03",
-)
 # Enough to identify the format and read its placement.
 HEADER_BYTES = PLACEABLE_SIZE + 18
 # Enough to find the page of a file without a placement.
 PAGE_BYTES = PLACEABLE_SIZE + PREFIX_BYTES
-
-
-def accepts(prefix: bytes) -> bool:
-    return prefix.startswith(SIGNATURES)
 
 
 def placement(header: bytes) -> Placement | None:

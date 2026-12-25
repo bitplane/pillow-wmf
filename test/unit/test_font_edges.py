@@ -27,9 +27,9 @@ from PIL import Image, ImageChops
 from pillow_wmf import FontCollection, FontFace, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace, is_control
 from pillow_wmf.emf.recorder import Recorder
+from pillow_wmf.font_requests import substitutions_drawn
 from pillow_wmf.objects import GlyphIndices, UnicodeText
 from pillow_wmf.position import CurrentPosition
-from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.text_encoding import BLANK_CONTROLS, language_flags
 from pillow_wmf.wmf.objects import Font
 
