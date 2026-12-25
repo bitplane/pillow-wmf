@@ -95,7 +95,8 @@ class Objects(RasterContext):
         try:
             if isinstance(record, self.unwritten):
                 return False
-            if not self.as_windows and self._state.rop2 == R2_NOP and isinstance(record, ROP2_RECORDS):
+            nothing = self._state.rop2 == R2_NOP and not self._own_objects  # Which come with an operation of their own.
+            if not self.as_windows and nothing and isinstance(record, ROP2_RECORDS):
                 return False
             record.to_bytes()
             if isinstance(record, PEN_RECORDS) and not self.as_windows:

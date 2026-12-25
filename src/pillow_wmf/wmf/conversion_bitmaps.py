@@ -1,8 +1,9 @@
 """The bitmaps, masks and gradients of an EMF in a WMF made of it."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from math import ceil
-from operator import ge, lt
+from operator import ge, gt, lt
 from struct import pack, unpack
 
 from PIL import Image, ImageChops
@@ -167,7 +168,19 @@ class Transfers:
                 return
             left, top, width, height, dark, kept = _changed(left, top, width, height, dark, kept)
             passes = [(SRCAND, kept), (SRCINVERT, dark)] if any(kept) else [(SRCCOPY, dark)]
-        self._write_passes(self._pixels_place(left, top, width, height), passes, width, height)
+        with self._clipped_pixels():
+            self._write_passes(self._pixels_place(left, top, width, height), passes, width, height)
+
+    @contextmanager
+    def _clipped_pixels(self):
+        """Take a clip away that is long in rectangles, for pictures that have only its pixels already."""
+        ragged = self.dc.ragged_clip() is not None
+        if ragged:
+            self.dc.write(fixed.SaveDC())
+            self.dc.write(fixed.SelectClipRegion(0))
+        yield
+        if ragged:
+            self.dc.write(fixed.RestoreDC(-1))
 
     def _write_passes(self, place, passes, width, height):
         """Draw pictures one after the other, with one row or column of them where all are the same."""
@@ -210,31 +223,41 @@ class Transfers:
             smooth = a["blend"] >> 8 & 1 and size != shown
             if not smooth or min(map(min, rows)) >= 0xFF000000:  # Masks aren't smoothed.
                 place = self._place(a)
-                if self._fill_clip(rows, place):
+                if self._fill_clip(rows, place, whole):
                     return
-                self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
-                return
+                # In pixels of the page it can have the clip, unless it is finer than these.
+                if any(map(gt, size, shown)) or self.dc.ragged_clip() is None:
+                    self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
+                    return
         left, top, width, height = box
         both = None if ground is None else self._stamped(call, left, top, width, height, ground)
-        self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
+        with self._clipped_pixels():
+            self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
 
-    def _fill_clip(self, rows, place):
+    def _fill_clip(self, rows, place, box):
         """Fill the path that is the clip, if a picture of one colour covers it, as it is larger in rectangles.
 
         Only if this gives the same pixels: the edges of a curve would differ at the size of the EMF.
         """
-        clip, figures, mode, _ = self.dc.clip_outline
         colors = set().union(*rows)
-        if clip is not self.dc.state.clip or len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
+        if len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
             return False
+        color = tuple(colors.pop().to_bytes(4)[1:])
+        clip, figures, mode, _ = self.dc.clip_outline
         left, top, width, height = place.values()
-        if not all(left <= x <= left + width and top <= y <= top + height for figure in figures for x, y in figure):
-            return False
-        if not self.dc.fills_as_clip():
-            return False
+        inside = all(left <= x <= left + width and top <= y <= top + height for figure in figures for x, y in figure)
+        ragged = None
+        if clip is not self.dc.state.clip or not inside or not self.dc.fills_as_clip():
+            ragged = self.dc.ragged_clip()
+            if ragged is None:
+                return False
+            ragged = ragged.clipped(box)
         self.dc.write(fixed.SaveDC())
         self.dc.write(fixed.SelectClipRegion(0))
-        self.dc.texts.letters.fill(figures, tuple(colors.pop().to_bytes(4)[1:]), mode=mode)
+        if ragged is None:
+            self.dc.texts.letters.fill(figures, color, mode=mode)
+        else:
+            self.dc.fill_pixels(ragged, color)
         self.dc.write(fixed.RestoreDC(-1))
         return True
 

@@ -5,7 +5,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from ..clip import MOST_ROWS, ClipRegion, PolygonRegion, RegionMask, outline_region
-from ..constants import ALTERNATE, BS_SOLID, R2_NOP, RGN_AND, RGN_COPY, RGN_DIFF
+from ..constants import ALTERNATE, BS_SOLID, R2_COPYPEN, R2_NOP, RGN_AND, RGN_COPY, RGN_DIFF
 from ..mapping import round_half_away
 from ..palette import colorref
 from ..raster import RasterContext
@@ -19,6 +19,7 @@ from .recorder import _region
 from .target_objects import Objects
 
 LARGEST_UNIT = 32000
+RAGGED = 1000  # Rectangles that a clip leaves out. Other readers take the longer for each the more there are.
 DSTINVERT = 0x550009
 
 
@@ -36,6 +37,16 @@ class Regions(Objects):
         self.write(fixed.SelectClipRegion(0))
         for record in self._clip_records(clip):
             self.write(record)
+
+    def ragged_clip(self):
+        """The clip on the page if it is written as very many rectangles of pixels, which are better left out, or None."""
+        clip = self._state.clip
+        region = clip.within(LARGEST_CLIP)
+        if self.as_windows or sum(len(edges) // 2 + 1 for *_, edges in region.bands or ()) <= RAGGED:
+            return None
+        if self.fine_clips is not None and self.fine_clips.gaps(clip, region, self.clip_units(region.bounds)):
+            return None
+        return clip.within(self._bounds)
 
     def _own_clip(self, clip):
         """The clip that Windows writes: in a metafile within the EMF, without the clip it was started in."""
@@ -209,6 +220,8 @@ class Regions(Objects):
                 pattern = self._objects[a["brush"]]
                 moved = pattern and self._moved(pattern, opaque=False)
                 brush = self._slot_for(a["brush"], moved) if moved else self._slot_of(a["brush"])
+            if self._state.rop2 == R2_NOP and call.name != "invert_region":
+                return
             self._draw_region(call.name, self._drawn_region(region, frame), brush)
             return
         drawn = self._far_region(region) if self.mapping.rotated else region.transformed(self.places.far.device_point)
@@ -248,7 +261,7 @@ class Regions(Objects):
             for left, top, right, bottom in rectangles:
                 self.write(fixed.PatBlt(rop=DSTINVERT, height=bottom - top, width=right - left, y=top, x=left))
             return
-        if not rectangles or self._state.rop2 == R2_NOP:
+        if not rectangles:
             return
         # Other readers know no regions, but a polygon has the same pixels.
         if brush is None and self._brush is not None:
@@ -270,8 +283,12 @@ class Regions(Objects):
     _apply_frame_region = _apply_fill_region
 
     def fill_pixels(self, drawn, color):
+        """Give pixels a colour, whatever the operation of the moment."""
         slot = self.slots.make("filling", fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0))
+        self.write(fixed.SaveDC())
+        self.write(fixed.SetROP2(R2_COPYPEN))
         self._draw_region("fill_region", drawn, slot)
+        self.write(fixed.RestoreDC(-1))
         self.slots.delete("filling")
 
 

@@ -121,3 +121,22 @@ def test_a_translucent_path_on_other_colours_is_a_picture_in_runs(translucent):
     assert drawn(found) == drawn(metafile)
     pictures = [record for record in found.records if type(record) is DibStretchBlt]
     assert pictures and sum(len(record.to_bytes()) for record in pictures) < 4000
+
+
+@pytest.mark.parametrize(
+    "before",
+    [(), (emf.SetROP2(6),), (emf.SetROP2(11),), (emf.Rectangle(500, 400, 900, 2000),)],
+    ids=["fill", "inverted", "kept", "picture"],
+)
+def test_a_clip_of_very_many_rectangles_is_in_what_is_drawn(load_script, before):
+    script = load_script("wmf_conversion_cases.py")
+    info, _ = script["dib"](32, 1, 1, bits=bytes(4))
+    colour = script["blit"](
+        "AlphaBlend", 100, 0, 1800, 1500, 0x800000, 0, 0, info=info, bits=pack("<I", 0xC04020), tail=(1, 1)
+    )
+    path = emf.BeginPath(), emf.Ellipse(200, 50, 1800, 1450), emf.EndPath(), emf.SelectClipPath(5)
+    metafile = Metafile.from_bytes(script["emf"](*before, *path, colour, box=(0, 0, 4200, 1600)))
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found, (4200, 1600)) == drawn(metafile, (4200, 1600))
+    assert fixed.ExcludeClipRect not in map(type, found.records)
+    assert (DibStretchBlt in map(type, found.records)) == any(type(record) is emf.Rectangle for record in before)
