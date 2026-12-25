@@ -825,6 +825,7 @@ class Playback(Player):
     """
 
     fit_rounding = staticmethod(float32)
+    parent_rounding = staticmethod(float32)
     kept_bytes = 0  # What the embedded metafiles take that are being played, this one included.
 
     def __init__(
@@ -852,6 +853,7 @@ class Playback(Player):
             rect if rect is not None else (0, 0, *natural_size(metafile.header)),
             parent=parent,
             rounded=self.fit_rounding,
+            combined=self.parent_rounding,
         )
         self.selected_palette = None  # None is the stock default palette the DC starts with.
         self.cull = None  # The culling box, once ``begin`` knows the clip.

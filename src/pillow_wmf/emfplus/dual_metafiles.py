@@ -21,6 +21,7 @@ from ..constants import (
     BS_SOLID,
     COLORONCOLOR,
     GM_ADVANCED,
+    GM_COMPATIBLE,
     MM_ANISOTROPIC,
     OPAQUE,
     PS_GEOMETRIC,
@@ -42,6 +43,8 @@ from ..emf.system import CreateColorSpace, CreateColorSpaceW
 from ..emf.transform import frame_pixels
 from ..emf.variable import Comment, SetPaletteEntries
 from ..gdi import BitmapData, Handle, UnsupportedOperation
+from ..mapping import Mapping
+from ..numeric import float32_down
 from ..paint import uses_source
 from ..raster import RasterContext
 from ..wmf.bitmaps import StretchDib
@@ -119,11 +122,24 @@ class _Replayed:
 class _Records(_Replayed, GdiRecords):
     """An EMF whose records GDI writes into the file that is being made, as they are, also those outside the clip."""
 
-    def __init__(self, metafile: Metafile, recorder: Recorder, rect: Rect, limits: Limits):
+    parent_rounding = staticmethod(float32_down)  # GDI does this for a metafile where it does the rest.
+
+    def __init__(
+        self, metafile: Metafile, recorder: Recorder, rect: Rect, limits: Limits, outer: "_Records | None" = None
+    ):
+        parent = outer and outer.transform.fit
         super().__init__(
-            metafile, recorder, strict=True, limits=limits, rect=rect, interpolation=dib_scaling.LEFT_TO_GDI
+            metafile,
+            recorder,
+            strict=True,
+            limits=limits,
+            rect=rect,
+            parent=parent,
+            interpolation=dib_scaling.LEFT_TO_GDI,
         )
         self.origin = rect[:2]
+        if parent is not None:
+            self.origin = Mapping.pixels(graphics_mode=GM_ADVANCED, world=parent).device_point(*rect[:2])
         self.selected: dict[str, Handle] = {}  # The pen and the brush, if a record selects one.
         self.saved: list[dict[str, Handle]] = []
         self.left = 0  # How many saved states the end still finds.
@@ -281,7 +297,10 @@ class _Records(_Replayed, GdiRecords):
 class _WmfRecords(_Replayed, WmfRecords):
     """A placeable WMF whose records GDI+ hands to GDI one by one."""
 
-    def __init__(self, metafile: wmf.Metafile, recorder: Recorder, limits: Limits, **place):
+    def __init__(
+        self, metafile: wmf.Metafile, recorder: Recorder, limits: Limits, outer: _Records | None = None, **place
+    ):
+        self.outer = outer
         super().__init__(metafile, recorder, strict=True, limits=limits, interpolation=dib_scaling.LEFT_TO_GDI, **place)
 
     def create_brush(self, index, record):
@@ -326,6 +345,7 @@ class _WmfRecords(_Replayed, WmfRecords):
 
     def record(self) -> None:
         gdi = self.backend
+        gdi.set_graphics_mode(GM_COMPATIBLE)  # Also under the transform of a metafile around it.
         (left, top, width, height), (x, y, across, down) = self.bounds, self.target
         gdi.set_map_mode(MM_ANISOTROPIC)
         gdi.set_window_origin(left, top)
@@ -349,7 +369,7 @@ class _WmfRecords(_Replayed, WmfRecords):
         gdi.replaying = False
         self.select_stock(BLACK_PEN, WHITE_BRUSH)
         gdi.select_palette(gdi.get_stock_object(DEFAULT_PALETTE))
-        self.select_stock(SYSTEM_FONT)
+        gdi.select_object(self.outer.font if self.outer else gdi.get_stock_object(SYSTEM_FONT))
         gdi.ext_select_clip_region(None, RGN_COPY)
         for handle in self.slots:
             if isinstance(handle, Handle):
@@ -469,7 +489,10 @@ class DualMetafile:
         state: State,
         graphics: Graphics,
         limits: Limits,
+        outer: _Records | None = None,
     ):
+        """``outer`` has the records of the metafile that the record is in, if it is in one."""
+        self.outer = outer
         if compressed.accepts(image.data):
             raise unknown("that is compressed")
         self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
@@ -532,12 +555,12 @@ class DualMetafile:
             recorder.set_meta_region()
         if self.wmf:
             bounds = tuple(map(rounded, self.area))
-            _WmfRecords(self.metafile, recorder, self.limits, rect=self.where.rect, bounds=bounds).record()
+            _WmfRecords(self.metafile, recorder, self.limits, self.outer, rect=self.where.rect, bounds=bounds).record()
             if self.clipped:
                 recorder.restore_dc(-1)
             recorder.restore_dc(-1)
             return
-        records = _Records(self.metafile, recorder, gdi_rectangle(self.where.rect), self.limits)
+        records = _Records(self.metafile, recorder, gdi_rectangle(self.where.rect), self.limits, self.outer)
         if self.turned:
             records.font = recorder.get_stock_object(SYSTEM_FONT)
             within = Drawings(

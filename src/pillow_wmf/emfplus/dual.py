@@ -400,6 +400,7 @@ class Fallback:
         self.engine = engine
         self._load = self._recorded = load
         self.started = False
+        self.within: Drawings | None = None  # The metafile whose drawings are recorded.
         self.saves = 0  # What restores the device context: more than one, if a metafile saves it again.
         self.red_eyes = Memory()
         # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
@@ -457,7 +458,9 @@ class Fallback:
             return tuple(self.gdi.records[before:])
         metafile.record(self.gdi, self._draw_within, self._limit)
         # What EMF+ records draw in it restores the device context for the file around it, too.
-        self.started = not metafile.emf_plus
+        if metafile.emf_plus:
+            self.saves -= 1
+            self.started = False
         return tuple(self.gdi.records[before:])
 
     def _drawn_bitmap(self, drawn: DrawnBitmap) -> None:
@@ -477,7 +480,8 @@ class Fallback:
 
         Tell how many states they leave saved, and the font that is to be deleted after them.
         """
-        before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves
+        before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within
+        self.within = player
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
@@ -503,7 +507,7 @@ class Fallback:
             self.draw(record, player.state, player.objects)
             player.started, self.clipped = self.started, None
         made, saves = self._font, self.saves
-        self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves = before
+        self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within = before
         return saves, made and made[1]
 
     # The device context
@@ -1638,9 +1642,9 @@ class Fallback:
         if image is None:
             return
         if not isinstance(image, Bitmap):
-            raise UnsupportedOperation(
-                "No GDI records for a dual file yet: a metafile in another one drawn as an image"
-            )
+            player = self.within
+            self.draw_metafile(DualMetafile(record, image, state, player.graphics, player.limits, player.gdi))
+            return
         self._bitmap(record, self._load(image), state, objects)
 
     def changed_image(
