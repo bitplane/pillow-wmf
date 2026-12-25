@@ -72,6 +72,7 @@ from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from ..transfer import TRANSFER_CALLS, TransferMask
 from ..turned_bits import parallelogram
+from ..world import multiply
 from . import bitmaps, fixed, variable
 from .adapters import font_record, region_record
 from .bindings import RECORDS
@@ -138,9 +139,8 @@ def from_emf(
         raise ValueError(f"Unknown mapping mode: {mode}")
     fineness = 1 if as_windows or mode < MM_ISOTROPIC else _fineness(metafile.header, device)
     while True:
-        target = _Target(mode, device, as_windows=as_windows, fonts=fonts, fineness=fineness)
+        target = _Target(mode, device, metafile.header, as_windows=as_windows, fonts=fonts, fineness=fineness)
         target.extend_limits(metafile.byte_count)
-        target.source_device = metafile.header.device, metafile.header.millimetres
         found = _Converter(metafile, target, strict=omissions is None and not as_windows).run()
         if fineness == 1 or not target.too_far:
             break
@@ -230,6 +230,12 @@ def _around(corners):
     return [edge(axis) for edge in (min, max) for axis in zip(*places, strict=True)]
 
 
+def _device_scales(pixels, millimetres, device):
+    """How many pixels of a device are as long as one of another."""
+    sizes = zip(millimetres, pixels, device.pixels, device.millimetres, strict=True)
+    return [Fraction(size * theirs, count * length) for size, count, theirs, length in sizes]
+
+
 class _Records:
     """Plays the records that a WMF needs in another way than a picture does."""
 
@@ -312,12 +318,7 @@ class _Converter(_Records, Playback):
         left, top, right, bottom = header.frame
         upright = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
         super().__init__(replace(metafile, header=replace(header, frame=upright)), target, strict=strict)
-        scales = [
-            float32(Fraction(size * pixels, count * millimetres))
-            for size, count, pixels, millimetres in zip(
-                header.millimetres, header.device, target.device.pixels, target.device.millimetres, strict=True
-            )
-        ]
+        scales = [float32(scale) for scale in _device_scales(header.device, header.millimetres, target.screen)]
         # The frame keeps its place on the device, in the size it has in millimetres.
         self.transform.fit = self.transform.device = (scales[0], 0.0, 0.0, scales[1], 0.0, 0.0)
         target.lose = self.omit
@@ -358,7 +359,7 @@ OWN_HANDLERS = {
 class _Target(RasterContext):
     """The DC that the EMF plays into. It follows the DC's state, and drawing writes records."""
 
-    def __init__(self, mode, device, *, as_windows, fonts, fineness):
+    def __init__(self, mode, device, header, *, as_windows, fonts, fineness):
         self._start(
             Surface(1, 1, (255, 255, 255)),
             DEFAULT_LIMITS,
@@ -367,7 +368,7 @@ class _Target(RasterContext):
             False,
         )
         self.device = device
-        self.source_device = device.pixels, device.millimetres  # The device that the EMF was made for.
+        self.source_device = header.device, header.millimetres  # The device that the EMF was made for.
         self.as_windows = as_windows
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
@@ -379,10 +380,19 @@ class _Target(RasterContext):
         self.fineness = fineness  # How many units a pixel has where the page doesn't say it.
         self.too_far = False  # Some number was too large for a WMF.
         self._page_box = None  # The pixels of the picture.
+        self.screen = device  # Where the drawing takes place.
+        self.ahead = None  # How many units a pixel of that is for points and boxes.
         if MM_TEXT < mode < MM_ISOTROPIC:
             window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
             self.page = Mapping(mode=mode, window_extent=window, viewport_extent=viewport, device=device)
-        self._state.mapping = Mapping.pixels(device=device, graphics_mode=GM_ADVANCED, surface_width=device.pixels[0])
+        elif as_windows and self.source_device != (device.pixels, device.millimetres):
+            # Windows draws on the device that the EMF was made for. It only takes points and boxes straight to the
+            # other device.
+            self.screen = replace(device, pixels=header.device, millimetres=header.millimetres, dpi=None)
+            self.ahead = _device_scales(*self.source_device, device)
+        self._state.mapping = Mapping.pixels(
+            device=self.screen, graphics_mode=GM_ADVANCED, surface_width=self.screen.pixels[0]
+        )
         self.records = []
         self._slots = {}  # Those of the objects by their handles, and of stock objects by their indexes.
         self._stock = {}
@@ -453,9 +463,20 @@ class _Target(RasterContext):
 
     def _unit(self, x, y):
         """A pixel of the device in the units of the WMF."""
+        if self.ahead is not None:  # In 28.4 numbers first.
+            return tuple(
+                floor(value * scale * 16 + Fraction(1, 2)) + 8 >> 4
+                for value, scale in zip((x, y), self.ahead, strict=True)
+            )
         if self.page is None:
             return x * self.fineness, y * self.fineness
         return self.page.device_logical_point(x, y)
+
+    def _direct(self, x, y):
+        """A pixel that Windows takes straight to the device of the WMF."""
+        if self.ahead is None:
+            return self._unit(x, y)
+        return tuple(floor(value * scale + Fraction(1, 2)) for value, scale in zip((x, y), self.ahead, strict=True))
 
     def _fixed_unit(self, point):
         """A 28.4 point in the finer units of a page. They are rounded down, so that they stay on their pixel."""
@@ -465,17 +486,32 @@ class _Target(RasterContext):
         (left, top), (right, bottom) = self._unit(left, top), self._unit(right, bottom)
         return min(left, right), min(top, bottom), max(left, right), max(top, bottom)
 
-    def _pixel(self, x, y, half=0.5):
+    def _pixel(self, x, y, mapping=None):
         """The nearest pixel. Drawing finds the nearest sixteenth of one first."""
-        return tuple(floor(value + half) if isfinite(value) else 1 << 31 for value in self._point(x, y))
+        return tuple(floor(value + 0.5) if isfinite(value) else 1 << 31 for value in self._point(x, y, mapping))
 
-    def _point(self, x, y):
-        m11, m12, m21, m22, dx, dy = self.mapping.device_world
+    def _point(self, x, y, mapping=None):
+        m11, m12, m21, m22, dx, dy = (mapping or self.mapping).device_world
         return x * m11 + y * m21 + dx, x * m12 + y * m22 + dy
+
+    def _far_pixel(self, x, y):
+        """The nearest pixel of the device of the WMF, where that is another one."""
+        return self._pixel(x, y, mapping=self._far)
+
+    @property
+    def _far(self):
+        """The transform to the device of the WMF, where that is another one."""
+        if self.ahead is None:
+            return self.mapping
+        across, down = map(float32, self.ahead)
+        world = multiply(self.mapping.world, (across, 0.0, 0.0, down, 0.0, 0.0), checked=False)
+        return replace(self.mapping, world=world)
 
     def _place(self, x, y):
         if self.fineness > 1:
             return self._fixed_unit(self.mapping.fixed_point(x, y))
+        if self.ahead is not None:
+            return self._far_pixel(x, y)
         if self.page is None or self._unscaled:
             return self._unit(*self._pixel(x, y))
         return self.page.fixed_logical_point(*self.mapping.fixed_point(x, y))
@@ -497,7 +533,7 @@ class _Target(RasterContext):
         if self.fineness > 1:
             return self._fixed_unit(point)
         if self._unscaled:
-            return self._unit(*(value + 8 >> 4 for value in point))
+            return self._direct(*(value + 8 >> 4 for value in point))
         return self._place(*self.mapping.fixed_logical_point(*point))
 
     def _end(self, point):
@@ -622,15 +658,18 @@ class _Target(RasterContext):
 
     def _scales(self):
         """How much longer the transform makes something across and something upright."""
-        m11, m12, m21, m22 = self.mapping.device_world[:4]
+        m11, m12, m21, m22 = self._far.device_world[:4]
         scales = hypot(m11, m12), hypot(m21, m22)
+        units = self._units if self.ahead is None else (1, 1)
         return tuple(
-            Fraction(scale if isfinite(scale) else 0) * unit for scale, unit in zip(scales, self._units, strict=True)
+            Fraction(scale if isfinite(scale) else 0) * unit for scale, unit in zip(scales, units, strict=True)
         )
 
     @property
     def _units(self):
         """How many units of the WMF a pixel is across and upright."""
+        if self.ahead is not None:
+            return tuple(self.ahead)
         if self.page is None:
             return Fraction(self.fineness), Fraction(self.fineness)
         extents = zip(self.page.window_extent, self.page.viewport_extent, strict=True)
@@ -879,7 +918,7 @@ class _Target(RasterContext):
             index = DEVICE_DEFAULT_FONT
         height, width, weight, charset, precision, family, name = STOCK_FONTS[index]
         face = name.ljust(32, b"\0")
-        mine, theirs = (self.device.pixels, self.device.millimetres), self.source_device
+        mine, theirs = (self.screen.pixels, self.screen.millimetres), self.source_device
         across, down = (
             unit * pixels * their_size / (size * their_pixels or 1)
             for unit, pixels, size, their_pixels, their_size in zip(self._units, *mine, *theirs, strict=True)
@@ -1112,8 +1151,10 @@ class _Target(RasterContext):
             left, top = self._fixed_unit((left, top))
             right, bottom = self._far_edges(right + 8 >> 4, bottom + 8 >> 4)
             return {"left": left, "top": top, "right": right, "bottom": bottom}
-        corners = self._pixel(a["left"], a["top"]), self._pixel(a["right"], a["bottom"])
+        corners = self._far_pixel(a["left"], a["top"]), self._far_pixel(a["right"], a["bottom"])
         (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
+        if self.ahead is not None:
+            return {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
         left, top = self._unit(left, top)
         right, bottom = self._unit(right + 1, bottom + 1)
         return {"left": left, "top": top, "right": right, "bottom": bottom}
@@ -1206,23 +1247,21 @@ class _Target(RasterContext):
         if path is not None:
             self._arc_from_position(path, call.kwargs)
 
-    def _arc_from_position(self, path, a, swept=None):
+    def _arc_from_position(self, path, a, *, swept=False):
         """A line to an arc and the arc, which a WMF has no single record for."""
         if self.mapping.rotated:
             start = self._started()
             figure = self._figure(path)
-            if self.as_windows and swept is None:
+            if self.as_windows and not swept:
                 self._write(fixed.LineTo(y=figure[0][1], x=figure[0][0]))
                 self._polyline(figure)
             else:
                 self._polyline((start, *figure))
         else:
             self._started()
-            # Windows leads the line to the point that the angle gives, though the arc starts beside it.
-            if swept and self.as_windows:
-                x, y = self._unit(*self._pixel(*swept, half=0))
-            else:
-                x, y = self._end(path.commands[0][0])
+            if swept and self.as_windows:  # It draws the arc between whole logical points, as ArcTo does.
+                path = BoxFigures(self._state).arc_to_path(a) or path
+            x, y = self._end(path.commands[0][0])
             self._write(fixed.LineTo(y=y, x=x))
             self._write(fixed.Arc(**self._box(a), **self._radials(a)))
         self._state.ended_at(path.commands[-1][-1])
@@ -1238,15 +1277,19 @@ class _Target(RasterContext):
             return
         a = self._angle
         x, y, radius = a["x"], a["y"], a["radius"]
-        ends, places = {}, []
+        ends = {}
         for name, angle in (("start", a["start"]), ("end", a["start"] + a["sweep"])):
             angle = radians(angle) if isfinite(angle) else 0.0
-            across, up = radius * cos(angle), radius * sin(angle)
-            places.append((x + across, y - up))
-            ends[f"{name}_x"], ends[f"{name}_y"] = x + ceil(across), y - ceil(up)
+            across, up = cos(angle), sin(angle)
+            if self.as_windows:  # One more than the nearest where that is negative, for some reason.
+                across, up = (floor(radius * float32(ratio) + 0.5) for ratio in (across, up))
+                across, up = across + (across < 0), up + (up < 0)
+            else:
+                across, up = ceil(radius * across), ceil(radius * up)
+            ends[f"{name}_x"], ends[f"{name}_y"] = x + across, y - up
         box = {"left": x - radius, "top": y - radius, "right": x + radius, "bottom": y + radius}
         direction, self._state.arc_direction = self._state.arc_direction, 1 if a["sweep"] >= 0 else 2
-        self._arc_from_position(path, box | ends, places[0])
+        self._arc_from_position(path, box | ends, swept=True)
         self._state.arc_direction = direction
 
     # Paths
@@ -1303,7 +1346,8 @@ class _Target(RasterContext):
 
     def _clip_record(self, record, box):
         left, top, right, bottom = box
-        if self.page is not None or self.fineness > 1:  # The farthest edges have no numbers in units this small.
+        if self.page is not None or self.ahead is not None or self.fineness > 1:
+            # The farthest edges have no numbers in units this small.
             left, top, right, bottom = (max(-30000, min(30000, edge)) for edge in self._unit_box(*box))
         return record(left=left, top=top, right=right, bottom=bottom)
 
@@ -1340,7 +1384,7 @@ class _Target(RasterContext):
         if not self.as_windows:
             self._write_clip()  # A part of it can stay where it is, or lie beyond the numbers of a WMF till now.
             return
-        x, y = self.mapping.clip_displacement(**call.kwargs)
+        x, y = self._direct(*self.mapping.clip_displacement(**call.kwargs))
         self._write(fixed.OffsetClipRgn(y=y, x=x))
 
     # Regions
@@ -1356,20 +1400,28 @@ class _Target(RasterContext):
             brush = self._slot_of(a["brush"]) if "brush" in a else None
             self._draw_region(call.name, self._drawn_region(region, frame), brush)
             return
-        drawn = self._drawn_region(region, None) if self.mapping.rotated else region.transformed(self._pixel)
-        rectangles = tuple(self._unit_box(*box) for box in drawn.rectangles())
+        drawn = self._far_region(region) if self.mapping.rotated else region.transformed(self._far.device_point)
+        rectangles = drawn.rectangles() if self.page is None else tuple(self._unit_box(*b) for b in drawn.rectangles())
         geometry = region_record(_Rectangles(rectangles if self.page is None else tuple(sorted(rectangles, key=_row))))
         slot = self._slot("region", variable.CreateRegion(_region(geometry, True)))
         fields = {"region": slot}
         if "brush" in a:
             fields["brush"] = self._slot_of(a["brush"])
         if "width" in a:
-            world = self.mapping.device_world
+            world = self._far.device_world
             fields["width"] = round_half_away(abs(a["width"] * Fraction(world[0])))
             fields["height"] = round_half_away(abs(a["height"] * Fraction(world[3])))
         self._write(RECORDS[call.name](**fields))
         self._write(fixed.DeleteObject(slot))
         heapq.heappush(self._free, self._slots.pop("region"))
+
+    def _far_region(self, region):
+        """The pixels of a turned region on the device of the WMF."""
+        state, self._state = self._state, replace(self._state, mapping=self._far)
+        try:
+            return self._drawn_region(region, None)
+        finally:
+            self._state = state
 
     def _draw_region(self, name, drawn, brush=None):
         """Draw pixels with the brush of a slot, with the one that is selected or by inverting them."""
@@ -1502,27 +1554,30 @@ class _Target(RasterContext):
         if max(-left, -top, right, bottom) > 0x7FFF:
             self.lose(f"The place of this {call.name} is too far away for a WMF")
             return
-        more = self.as_windows and call.name == "plg_blt"  # The box has a row and a column too many.
-        place = {"width": right - left + more, "height": bottom - top + more}
-        if not all(place.values()):
+        whole = call.name == "plg_blt"
+        more = self.as_windows and whole  # The box has a row and a column too many.
+        width, height = right - left + more, bottom - top + more
+        if not width or not height:
             return
+        x, y = self._direct(left, top)
+        far_x, far_y = self._direct(left + width, top + height)
+        place = {"x": x, "y": y, "width": far_x - x, "height": far_y - y}
+        origin, mapping = (left, top), self.mapping
+        if self.ahead is not None and not whole:
+            origin, mapping, width, height = (x, y), self._far, place["width"], place["height"]
         passes = [
-            (rop, self._picture(call, (left, top), **place, **drawing) if uses_source(rop) else None)
+            (rop, self._picture(call, origin, width, height, mapping, **drawing) if uses_source(rop) else None)
             for rop, drawing in self._passes(call.name, a)
         ]
         self._write(fixed.SaveDC())
-        if call.name != "plg_blt":
+        if not whole:
             outline = PolygonRegion((parallelogram((corners[0], corners[1], corners[3])),)).clipped(LARGEST_CLIP)
             clip = self._state.clip
             self._state.clip = clip.combine(outline, RGN_AND, LARGEST_CLIP)
             self._write_clip()
             self._state.clip = clip
-        whole = {"src_width": place["width"], "src_height": place["height"]}
-        place["x"], place["y"] = self._unit(left, top)
-        far = self._unit(left + place["width"], top + place["height"])
-        place["width"], place["height"] = far[0] - place["x"], far[1] - place["y"]
         for rop, source in passes:
-            self._pass(place, rop, source, **whole)
+            self._pass(place, rop, source, src_width=width, src_height=height)
         self._write(fixed.RestoreDC(-1))
 
     def _pass(self, place, rop, source, src_x=0, src_y=0, *, src_width, src_height):
@@ -1565,15 +1620,16 @@ class _Target(RasterContext):
             ]
         return passes if self.as_windows else [each for each in passes if each[0] != 0xAA0000]
 
-    def _picture(self, call, origin, width, height, **drawing):
-        return encode_dib24(RGBBitmap(width, height, self._drawn(call, origin, width, height, **drawing)))
+    def _picture(self, call, origin, width, height, mapping, **drawing):
+        return encode_dib24(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
 
-    def _drawn(self, call, origin, width, height, *, rop=SRCCOPY, paper=0, clip=NO_CLIP):
+    def _drawn(self, call, origin, width, height, mapping=None, *, rop=SRCCOPY, paper=0, clip=NO_CLIP):
         """The pixels of a box when only this call draws there, with another ``rop`` unless that is None."""
         surface = Surface(width, height, (paper, paper, paper))
         context = RasterContext.lent(surface, limits=self.limits, geometry=self._geometry_budget)
-        x, y = self.mapping.viewport_origin
-        mapping = replace(self.mapping, viewport_origin=(x - origin[0], y - origin[1]))
+        mapping = mapping or self.mapping
+        x, y = mapping.viewport_origin
+        mapping = replace(mapping, viewport_origin=(x - origin[0], y - origin[1]))
         context._state = replace(self._state, mapping=mapping, clip=_moved_clip(clip, origin))
         arguments = call.kwargs | ({"rop": rop} if "rop" in call.kwargs and rop is not None else {})
         context.invoke(Call(call.name, tuple(arguments.items())))
