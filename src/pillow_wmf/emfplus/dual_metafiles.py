@@ -224,6 +224,7 @@ class _Records(_Replayed, GdiRecords):
             self.backend.set_entries_of(target, PaletteUpdate(record.start, record.entries))
 
     def resize_palette(self, index, record):
+        """This has no record in the file either, so it returns none."""
         super().resize_palette(index, record)
 
     def create_pen(self, index, record):
