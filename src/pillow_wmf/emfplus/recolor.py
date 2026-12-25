@@ -17,7 +17,7 @@ from .. import emf, wmf
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..bitmap import DIBLayout, bitfield_color, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import read_bitmap16
-from ..constants import BS_DIBPATTERN, BS_HATCHED, BS_PATTERN, BS_SOLID, PS_SOLID, SRCCOPY, STOCK_OBJECT
+from ..constants import BS_DIBPATTERN, BS_HATCHED, BS_PATTERN, BS_SOLID, PS_INSIDEFRAME, PS_SOLID, SRCCOPY, STOCK_OBJECT
 from ..dib_header import INFO_SIZE, Compression, DIBHeader, dib_header, row_bytes, with_fields
 from ..emf import bitmaps, variable
 from ..emf import fixed as gdi
@@ -606,6 +606,11 @@ class _Metafiles:
         elif isinstance(record, wmf_variable.DibCreatePatternBrush):
             # One of BS_PATTERN is like CreateMonoBrush.
             return record if record.style == BS_PATTERN else self._wmf_bitmap(record, "bitmap", record.color_usage)
+        elif isinstance(record, wmf_fixed.CreatePenIndirect) and record.style > PS_INSIDEFRAME:
+            # GDI+ records its colour as it is, for GDI to read with the default palette.
+            before = _default_color(record.color)
+            after = self.rgb(*before, "pens")
+            return record if after == before else replace(record, color=colorref(after))
         elif isinstance(getattr(record, "color", None), int):
             kind = next((kind for types, kind in COLORED if isinstance(record, types)), None)
             flood = isinstance(record, FLOODS)
@@ -720,8 +725,8 @@ class _Metafiles:
         data = bitmap.data
         if usage == DIB_PAL_COLORS and len(data) >= INFO_SIZE:
             found, native = read_wmf_dib(data, usage)
-            if found is not None and found.fields.depth <= 8:
-                data = found.packed.data  # GDI+ has the bits start at a multiple of four bytes.
+            if name == "source" and found is not None and found.fields.depth <= 8:
+                data = found.packed.data  # GDI+ has the bits start at a multiple of four bytes, as GDI has in a brush.
             elif found is None and not native:
                 return record  # It draws nothing with it.
         changed = self.dib(data, usage, rop, brush=name == "bitmap", blit=blit, legacy=True)

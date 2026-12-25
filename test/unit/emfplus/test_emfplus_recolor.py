@@ -233,7 +233,15 @@ def check_in_a_drawing(image, change, playbacks=("gdi", "gdi+")):
         assert recolored(old, change).tobytes() == new.tobytes() != old.tobytes(), playback
 
 
-@pytest.mark.parametrize("name", ["emf-palette-sources-unit.emf", "palette-state-1-brush.wmf", "usage-colorrefs.wmf"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "emf-palette-sources-unit.emf",
+        "palette-state-1-brush.wmf",
+        "palette-brush-aligned-storage.wmf",
+        "usage-colorrefs.wmf",
+    ],
+)
 def test_indexes_of_a_palette_have_its_new_colors_in_an_image(name):
     check_in_a_drawing(
         fixture(name), Recoloring(matrix=TURN), READ_INDEXES if name.endswith(".wmf") else ("gdi", "gdi+")
@@ -329,6 +337,20 @@ def test_a_black_and_white_bitmap_of_a_wmf_takes_the_colors_of_the_default_palet
     for x in 0, 20:
         recorder.dib_bit_blt(x, 10, 8, 8, 0, 0, rop, source)
     check_in_a_drawing(metafile_image(recorder.to_bytes()), Recoloring(matrix=TURN))
+
+
+def test_a_wmf_pen_of_an_unknown_style_takes_its_color_from_the_default_palette():
+    recorder = wmf.Recorder()
+    recorder.set_window_origin(0, 0)
+    recorder.set_window_extent(100, 100)
+    recorder.select_palette(recorder.create_palette(PaletteEntries(((200, 100, 20, 0), (20, 100, 200, 0)))))
+    recorder.select_object(recorder.create_brush(0, 0x40C0E0, 0))
+    recorder.select_object(recorder.create_pen(0, 3, 0x01000001))
+    recorder.rectangle(10, 10, 60, 60)
+    old, new = (pack("<HhhI", style, 3, 0, 0x01000001) for style in (0, 9))
+    data = recorder.to_bytes()
+    assert data.count(old) == 1
+    check_in_a_drawing(metafile_image(data.replace(old, new)), Recoloring(matrix=TURN))
 
 
 def drawn_with(choose):
