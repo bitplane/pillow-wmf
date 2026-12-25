@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 from fractions import Fraction
-from itertools import pairwise
 from math import ceil, cos, floor, isfinite, radians, sin
 from struct import pack
 
@@ -10,7 +9,7 @@ from ..binary import FieldError
 from ..bitmap import encode_dib24, read_pattern_dib
 from ..bitmap16 import read_bitmap16
 from ..budget import GeometryBudget
-from ..clip import RegionMask
+from ..clip import ClipRegion, RegionMask
 from ..constants import (
     BS_DIBPATTERN,
     BS_HATCHED,
@@ -110,6 +109,8 @@ class Target(RasterContext):
         self.as_windows = as_windows
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
+        self._outer_clips = []  # The meta regions of metafiles within the EMF, as they start.
+        self._outer_stretch = None  # That of the transform that the last of them starts in.
         self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
         self.lose = None  # Set by the player.
         self.lost = None  # The first thing that it was told.
@@ -407,7 +408,8 @@ class Target(RasterContext):
         if index == 15 and fixed.SelectPalette not in self.unwritten:
             record = variable.CreatePalette(Palette(entries=self._default_palette.entries))
         else:
-            record = stock_record(index, self.units, as_windows=self.as_windows)
+            stretch = self._outer_stretch if self.unwritten else self.places.stretch if self.as_windows else (1, 1)
+            record = stock_record(index, self.units, stretch, as_windows=self.as_windows)
         return None if record is None else self.slots.make(index, record)
 
     def _slot_of(self, handle):
@@ -513,6 +515,7 @@ class Target(RasterContext):
             self.write(fixed.SetMapMode(self.units.mode))
             self.write(fixed.SaveDC())
             self.slots.forget_stock()
+            self._outer_stretch = self.places.stretch
             self.unwritten = (
                 fixed.SelectClipRegion,
                 fixed.IntersectClipRect,
@@ -819,20 +822,40 @@ class Target(RasterContext):
 
     def write_clip(self, clip=None):
         """Write a whole clip, or the one there is, as rectangles: a WMF has no other region that it could combine."""
-        region = (self._state.clip if clip is None else clip).within(LARGEST_CLIP)
+        clip = self._state.clip if clip is None else clip
         self.write(fixed.SelectClipRegion(0))
-        for record in self._clip_records(region):
+        for record in self._clip_records(clip):
             self.write(record)
 
-    def _clip_records(self, region: RegionMask):
-        if not region.bands:
-            return [self._clip_record(fixed.IntersectClipRect, (0, 0, 0, 0))]
-        left, _, right, _ = region.bounds
-        records = [self._clip_record(fixed.IntersectClipRect, region.bounds)]
+    def _own_clip(self, clip):
+        """The clip that Windows writes: in a metafile within the EMF, without the clip it was started in."""
+        return replace(clip, meta=None) if any(clip.meta is outer for outer in self._outer_clips) else clip
+
+    def _clip_records(self, clip):
+        if self.as_windows:
+            clip = self._own_clip(clip)
+            if self.units.ahead is not None and clip.whole_box(LARGEST_CLIP) is not None:
+                # Its rows and columns can become fewer on the device of the WMF.
+                boxes = (self.units.box(*box) for box in clip.within(LARGEST_CLIP).rectangles())
+                clip = ClipRegion(RegionMask.from_rectangles(tuple(boxes)))
+            box = clip.whole_box(LARGEST_CLIP)
+            if box is None:
+                return [fixed.IntersectClipRect(0, 0, 0, 0)]
+            # The far edges of a clip that lies beyond the numbers of a WMF come before the near ones then.
+            box = *map(max, box[:2], LARGEST_CLIP[:2]), *map(min, box[2:], LARGEST_CLIP[2:])
+            (left, right), (top, bottom) = sorted(box[::2]), sorted(box[1::2])
+            region = clip.offset(0, 0, (left, top, right, bottom)).within((left, top, right, bottom))
+        else:
+            region = clip.within(LARGEST_CLIP)
+            left, top, right, bottom = box = region.bounds
+        records = [self._clip_record(fixed.IntersectClipRect, box)]
+        if not self.as_windows and not region.bands:
+            return records
         bands = [
             (band_top, band_bottom, (left, *endpoints, right)) for band_top, band_bottom, endpoints in region.bands
         ]
-        gaps = [(end, start, (left, right)) for (_, end, _), (start, _, _) in pairwise(region.bands) if start > end]
+        rows = (top, *(row for band in region.bands for row in band[:2]), bottom)
+        gaps = [(start, end, (left, right)) for start, end in zip(rows[::2], rows[1::2], strict=True) if start < end]
         for band_top, band_bottom, edges in sorted((*bands, *gaps), reverse=self.units.page is not None):
             records += [
                 self._clip_record(fixed.ExcludeClipRect, (start, band_top, end, band_bottom))
@@ -842,10 +865,15 @@ class Target(RasterContext):
         return records
 
     def _clip_record(self, record, box):
-        left, top, right, bottom = box
-        if self.units.page is not None or self.units.ahead is not None or self.units.fineness > 1:
+        if (
+            self.units.page is not None
+            or self.units.ahead is not None
+            and not self.as_windows
+            or self.units.fineness > 1
+        ):
             # The farthest edges have no numbers in units this small.
-            left, top, right, bottom = (max(-30000, min(30000, edge)) for edge in self.units.box(*box))
+            box = (max(-30000, min(30000, edge)) for edge in self.units.box(*box))
+        left, top, right, bottom = ((edge + 0x8000 & 0xFFFF) - 0x8000 for edge in box)
         return record(left=left, top=top, right=right, bottom=bottom)
 
     def _apply_intersect_clip_rect(self, call, prepared, result):
@@ -873,15 +901,22 @@ class Target(RasterContext):
             self.write_clip()
 
     def _apply_set_meta_region(self, call, prepared, result):
+        changed = self._state.clip.mask is not None
         super()._apply_set_meta_region(call, prepared, result)
-        self.write_clip()
+        if self.unwritten:  # A metafile within the EMF starts.
+            self._outer_clips.append(self._state.clip.meta)
+        if changed or not self.as_windows:
+            self.write_clip()
 
     def _apply_offset_clip_region(self, call, prepared, result):
         super()._apply_offset_clip_region(call, prepared, result)
         if not self.as_windows:
             self.write_clip()  # A part of it can stay where it is, or lie beyond the numbers of a WMF till now.
             return
-        x, y = self.units.direct(*self.mapping.clip_displacement(**call.kwargs))
+        if self._own_clip(self._state.clip).meta is not None:  # This stays where it is.
+            self.write_clip()
+            return
+        x, y = self.units.direct(*self.places.displacement(**call.kwargs))
         self.write(fixed.OffsetClipRgn(y=y, x=x))
 
     # Bitmaps

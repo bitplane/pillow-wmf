@@ -2066,6 +2066,20 @@
     "emf-turned-masks": "43022cbd176f",
     "emf-turned-odd-sources": "5bd80ec93a1b",
     "emf-turned-palette-bits": "c85bca1bcc3b",
-    "emf-turned-two-colours": "9acf0f357450"
+    "emf-turned-two-colours": "9acf0f357450",
+    "emf-clips-moved-in-turned-unit": "2c6945e606a1",
+    "emf-clips-moved-in-unit": "c50f0ee2bfae",
+    "emf-clips-moved-in-up-2-5": "d17b49fac03d",
+    "emf-clips-of-tall-paths-unit": "42aca7e1532d",
+    "emf-half-moves-unit": "7f5d46c899c9",
+    "emf-page-anisotropic": "c96773758a28",
+    "emf-rotated-insideframe-up-2-5": "553e20ec130d",
+    "emf-state-calls-unit": "c03cf4cba021",
+    "emf-tall-thin-pens-unit": "544cc1059e9b",
+    "emfplus-get-dc-corpus-text": "ef8ae8e5a40d",
+    "emfplus-get-dc-edges": "46ae80a59a77",
+    "emfplus-get-dc-scales": "652c84a6250f",
+    "emfplus-window-get-dc-edges": "46ae80a59a77",
+    "emfplus-window-get-dc-scales": "652c84a6250f"
   }
 }

@@ -74,14 +74,14 @@ class Slots(dict):
             del self[index]
 
 
-def stock_record(index, units, *, as_windows):
+def stock_record(index, units, stretch, *, as_windows):
     """What makes an object that is the same as a stock object, or None if there is no such record."""
     if index in STOCK_PEN_COLORS:
         return fixed.CreatePenIndirect(PS_NULL if index == NULL_PEN else 0, 0, 0, STOCK_PEN_COLORS[index])
     if index in STOCK_BRUSH_COLORS:
         return fixed.CreateBrushIndirect(BS_NULL if index == 5 else 0, STOCK_BRUSH_COLORS[index], 0)
     if index in STOCK_FONTS:
-        return variable.CreateFontIndirect(stock_font(index, units))
+        return variable.CreateFontIndirect(stock_font(index, units, stretch))
     if index == 18 and not as_windows:
         return fixed.CreateBrushIndirect(BS_SOLID, 0xFFFFFF, 0)
     if index == 19 and not as_windows:
@@ -89,7 +89,8 @@ def stock_record(index, units, *, as_windows):
     return None
 
 
-def stock_font(index, units):
+def stock_font(index, units, stretch=(1, 1)):
+    """A stock font in the size that a WMF needs, made longer across and upright by a transform."""
     # Of those that are not in the list, 17 is the default font of dialogs.
     if index not in STOCK_FONTS:
         index = DEVICE_DEFAULT_FONT
@@ -100,7 +101,7 @@ def stock_font(index, units):
         unit * pixels * their_size / (size * their_pixels or 1)
         for unit, pixels, size, their_pixels, their_size in zip(units.per_pixel, *mine, *theirs, strict=True)
     )
-    width, height = round_half_away(width * across), round_half_away(height * down)
+    width, height = round_half_away(width * across * stretch[0]), round_half_away(height * down * stretch[1])
     return Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
 
 

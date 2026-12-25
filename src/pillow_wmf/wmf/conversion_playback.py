@@ -1,6 +1,7 @@
 """The records of an EMF that are played in another way for a WMF than for a picture."""
 
 from dataclasses import replace
+from math import isfinite
 
 from ..binary import FormatError
 from ..bitmap import RejectedBitmap, encode_dib24, read_dib
@@ -179,6 +180,12 @@ class _Records:
         except (RejectedBitmap, UnsupportedOperation):
             return None
         return encode_dib24(layout.decode(gap_color=(0, 0, 0))).data if layout.complete else None
+
+    def set_transform(self, index, kind, matrix=None):
+        """Windows keeps the last transform where the one on its device has a number that is too large."""
+        if self.backend.as_windows and not all(map(isfinite, matrix or self.transform.device)):
+            return
+        super().set_transform(index, kind, matrix)
 
     def comment(self, index, kind, record):
         if not self.backend.as_windows or embedded_metafile(record) is not None:

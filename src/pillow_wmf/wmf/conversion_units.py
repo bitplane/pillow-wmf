@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from fractions import Fraction
-from math import floor, hypot, isfinite
+from math import copysign, floor, hypot, isfinite
 
 from ..constants import (
     MM_ISOTROPIC,
@@ -123,7 +123,10 @@ class Places:
 
     def point(self, x, y, mapping=None):
         m11, m12, m21, m22, dx, dy = (mapping or self.mapping).device_world
-        return x * m11 + y * m21 + dx, x * m12 + y * m22 + dy
+        return tuple(
+            float32(float32(float32(x * a) + float32(y * b)) + float32(d))
+            for a, b, d in ((m11, m21, dx), (m12, m22, dy))
+        )
 
     def pixel(self, x, y, mapping=None):
         """The nearest pixel. Drawing finds the nearest sixteenth of one first."""
@@ -153,6 +156,12 @@ class Places:
         left, top = self.corner(x, y)
         right, bottom = self.corner(x + width, y + height)
         return {"x": left, "y": top, "width": right - left, "height": bottom - top}
+
+    def displacement(self, x, y):
+        """The pixels that the record moves a clip by. A half is added in single precision, unlike for the move itself."""
+        m11, m12, m21, m22 = self.mapping.device_world[:4]
+        moves = (float32(float32(x * a) + float32(y * b)) for a, b in ((m11, m21), (m12, m22)))
+        return tuple(int(copysign(floor(float32(abs(move) + 0.5)), move)) if isfinite(move) else 0 for move in moves)
 
     def all(self, points):
         return tuple(self.at(*point) for point in points)
@@ -185,6 +194,12 @@ class Places:
         if (close or path.closed) and (points[0] != points[-1] or path.commands and len(path.commands[-1]) == 4):
             points.append(points[0])  # GDI closes a figure whose last curve ends at its start once more.
         return tuple(points)
+
+    @property
+    def stretch(self):
+        """How much longer the transform makes something across and something upright, in pixels."""
+        m11, m12, m21, m22 = self.mapping.device_world[:4]
+        return hypot(m11, m12), hypot(m21, m22)
 
     def scales(self):
         """How much longer the transform makes something across and something upright."""
