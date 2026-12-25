@@ -17,7 +17,7 @@ from . import effects
 from .areas import Box
 from .effect_filters import REPEATED, TRANSPARENT, blur, sharpen
 from .image_geometry import Extent, ceiling
-from .pixels import REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
+from .pixels import REFERENCE_DPI, ROW_CACHE, StoredPixels, premultiply
 from .red_eye import Memory, RedEyes
 from .single import add, divide, f32, pixels_around, rounded
 
@@ -135,25 +135,32 @@ class _ChangedPixels:
 
     def __init__(self, image: StoredPixels, box: Box, change: Callable[[bytes], bytes]):
         left, top, right, bottom = box
+        self.without_alpha = image.without_alpha
         self.width, self.height = right - left, bottom - top
 
         # Nothing here may refer to ``self``, which would keep all pixels until the next search for cycles.
         @lru_cache(maxsize=ROW_CACHE)
-        def row(y: int) -> bytes:
+        def straight_row(y: int) -> bytes:
             charge_bitmap_work((right - left) * FILTERED_PIXEL_WORK)
-            return premultiply(change(image.straight_row(top + y)[4 * left : 4 * right]))
+            return change(image.straight_row(top + y)[4 * left : 4 * right])
 
-        self.row = row
+        self.straight_row = straight_row
+        self.row = lru_cache(maxsize=ROW_CACHE)(lambda y: premultiply(straight_row(y)))
 
 
 class _Rows:
     """Finished rows of straight pixels."""
 
     dpi = REFERENCE_DPI
+    without_alpha = False
 
     def __init__(self, rows: list[bytes]):
         self.width, self.height = len(rows[0]) // 4, len(rows)
+        self.straight_row = rows.__getitem__
         self.row = lru_cache(maxsize=ROW_CACHE)(lambda y: premultiply(rows[y]))
+
+
+type Changed = _ChangedPixels | _Rows
 
 
 def _each_pixel(change: PixelChange) -> Callable[[bytes], bytes]:
@@ -273,7 +280,7 @@ def _without_red_eyes(
 
 def apply(
     effect: effects.Effect, image: StoredPixels, area: Extent, red_eyes: Memory | None = None
-) -> tuple[PixelSource, int, int] | None:
+) -> tuple[Changed, int, int] | None:
     """The changed part of an image that shows ``area``, and where it begins; None if GDI+ draws nothing.
 
     ``red_eyes`` is what earlier red-eye corrections of the picture left.

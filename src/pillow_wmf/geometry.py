@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
@@ -481,6 +481,14 @@ def coverage_spans(
     )
 
 
+def coverage_bands(
+    polygons: Sequence[Polygon], left: int, top: int, right: int, bottom: int, *, fill_mode: int = 1
+) -> Iterator[tuple[int, int, list[tuple[int, int]]]]:
+    """``coverage_spans`` as ``(top, bottom, runs)``, for polygons that reach far: rows that are alike are one band."""
+    for first, end, cutoffs in _scanned(polygons, top, bottom, None, whole=True):
+        yield first, end, list(_row_runs(cutoffs, left, right, fill_mode))
+
+
 def gathered(polygons: Iterable[Polygon], most: int) -> tuple[Iterable[Polygon], bool]:
     """The polygons, and whether they have more points than ``most``. Then the others are only made when they are read."""
     polygons = iter(polygons)
@@ -534,7 +542,7 @@ class Winding:
         """The ``(y, start, end)`` runs of ``coverage_spans``."""
         left = self._left
         rows = (
-            (y, [(left + at, change) for at, change in enumerate(row) if change])
+            (y, y + 1, [(left + at, change) for at, change in enumerate(row) if change])
             for y, row in sorted(self._rows.items())
         )
         return _runs(rows, left, self._right, fill_mode)
@@ -580,8 +588,12 @@ class Outlines:
         return spans_within(self._polygons, *self._size, fill_mode=2, counts=tuple(self._counts))
 
 
-def _scanned(polygons, top, bottom, counts):
-    """For each row, the first pixel right of each edge and what the winding is less by from there."""
+def _scanned(polygons, top, bottom, counts, *, whole=False):
+    """Bands of rows, each with the first pixel right of each edge and what the winding is less by from there.
+
+    Rows are only in one band if their edges are upright, or with ``whole``
+    wherever they are alike. Then a band counts as much work as a row.
+    """
     first_sample, last_sample = 16 * top, 16 * (bottom - 1)
     edges = []
     for polygon, count in zip(polygons, counts or (1,) * len(polygons), strict=True):
@@ -597,14 +609,10 @@ def _scanned(polygons, top, bottom, counts):
             edges.append((low, high, x1 * rise - y1 * run, run, 16 * rise, direction * count))
     edges.sort(key=lambda edge: edge[0])
     active = []
-    pending, cutoffs = 0, []
-    steady = first_sample  # Up to here the same edges cross each row in the same places.
-    for y in range(top, bottom):
+    pending = 0
+    y = top
+    while y < bottom:
         py = y * 16
-        if py < steady:
-            charge_painting(EDGE_WORK * (len(active) + 2))
-            yield y, cutoffs
-            continue
         while pending < len(edges) and edges[pending][0] <= py:
             active.append(edges[pending])
             pending += 1
@@ -612,23 +620,38 @@ def _scanned(polygons, top, bottom, counts):
         if not active:
             if pending == len(edges):
                 return
+            y = -(-edges[pending][0] // 16)  # The rows up to the next edge are empty.
             continue
-        charge_painting(EDGE_WORK * (len(active) + 2))
         cutoffs = sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
-        if not any(edge[3] for edge in active):
-            steady = min(edge[1] for edge in active)
+        end = y + 1
+        if whole or not any(edge[3] for edge in active):
+            # Up to here the same edges cross each row in the same places.
+            steady = min(_steady(edge, py) for edge in active)
             if pending < len(edges):
                 steady = min(steady, edges[pending][0])
-        yield y, cutoffs
+            end = min(bottom, -(-steady // 16))
+        charge_painting(EDGE_WORK * (len(active) + 2) * (1 if whole else end - y))
+        yield y, end, cutoffs
+        y = end
 
 
-def _runs(rows, left, right, fill_mode):
-    last, runs = None, []
-    for y, cutoffs in rows:
-        if cutoffs is not last:
-            last, runs = cutoffs, list(_row_runs(cutoffs, left, right, fill_mode))
-        for start, end in runs:
-            yield y, start, end
+def _steady(edge, py):
+    """Up to where the first pixel right of an edge is the same as at ``py``."""
+    _, high, base, run, scale, _ = edge
+    if not run:
+        return high
+    cutoff = -(-(base + py * run) // scale)
+    if run > 0:
+        return min(high, (cutoff * scale - base) // run + 1)
+    return min(high, -(((cutoff - 1) * scale - base) // -run))
+
+
+def _runs(bands, left, right, fill_mode):
+    for top, bottom, cutoffs in bands:
+        runs = list(_row_runs(cutoffs, left, right, fill_mode))
+        for y in range(top, bottom):
+            for start, end in runs:
+                yield y, start, end
 
 
 def _row_runs(cutoffs, left, right, fill_mode):

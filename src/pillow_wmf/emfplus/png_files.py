@@ -29,10 +29,12 @@ PNG_PIECE = 0xFE00  # Longer rows are inflated in pieces of this size.
 PNG_FILTERS = 5
 PNG_BAND = 256  # Of a damaged stream, Windows keeps whole bands of rows that take at least these many bytes.
 PNG_CHUNK_WORK = 200  # Of each one, however short.
+PNG_DOTS, PNG_GAMMA = 3779, 45455  # 96 dots per inch, by the metre, and that of sRGB.
 PNG_END = b"\0\0\0\0IEND\xae\x42\x60\x82"
 
 
-def read_png(data: bytes, limit: int) -> EncodedImage:
+def read_png(data: bytes, limit: int, *, straight: bool = False) -> EncodedImage:
+    """``straight`` keeps the colours that the file has where its pixels are transparent, which GDI+ rounds."""
     data = _without_chunks_after_pixels(data)
     charge_bitmap_work(sum(PNG_CHUNK_WORK for _ in png_chunks(data)))
     data = with_right_crcs(_with_known_filters(data))
@@ -63,14 +65,38 @@ def read_png(data: bytes, limit: int) -> EncodedImage:
             found = grey_image(found, transparent)
         elif keyed:
             found = _keyed(found, complete, transparent)
+        if straight:
+            return rgba(found)
         # GDI+ keeps the pixels premultiplied, which effects take apart again.
-        straight = rgba(found, PixelFormat.PARGB_32BPP)
-        return straight._replace(data=premultiply(straight.data))
+        kept = rgba(found, PixelFormat.PARGB_32BPP)
+        return kept._replace(data=premultiply(kept.data))
 
     dots: tuple = (None, None)
     if physical is not None and len(physical) >= 9 and physical[8] == 1:
         dots = *struct.unpack_from(">II", physical), per_metre
-    return EncodedImage(image.size, rows, dots, work=SAMPLE_WORK if grey or keyed else FILTERED_PIXEL_WORK)
+    work = SAMPLE_WORK if grey or keyed else FILTERED_PIXEL_WORK
+    without_alpha = straight and header[8:10] == bytes((8, PNG_RGB)) and transparent is None
+    return EncodedImage(image.size, rows, dots, without_alpha=without_alpha, work=work)
+
+
+def write_png(width: int, rows: list[bytes], *, alpha: bool) -> bytes:
+    """Straight BGRA pixels as GDI+ writes them, but for how they are compressed."""
+    kind, mode = (6, "RGBA") if alpha else (PNG_RGB, "RGB")
+    image = Image.frombuffer("RGBA", (width, len(rows)), b"".join(rows), "raw", "BGRA", 0, 1).convert(mode)
+    pixels, stride = image.tobytes(), width * len(mode)
+    lines = b"".join(b"\0" + pixels[at : at + stride] for at in range(0, len(pixels), stride))
+    dots = struct.pack(">IIB", PNG_DOTS, PNG_DOTS, 1)
+    chunks = (
+        (b"IHDR", struct.pack(">IIBBBBB", width, len(rows), 8, kind, 0, 0, 0)),
+        (b"sRGB", b"\0"),
+        (b"gAMA", struct.pack(">I", PNG_GAMMA)),
+        (b"pHYs", dots),
+        (b"IDAT", zlib.compress(lines)),
+        (b"IEND", b""),
+    )
+    return PNG + b"".join(
+        struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body)) for name, body in chunks
+    )
 
 
 def _without_chunks_after_pixels(data: bytes) -> bytes:

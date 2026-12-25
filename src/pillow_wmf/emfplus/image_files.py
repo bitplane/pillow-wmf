@@ -28,6 +28,13 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
     return _read(bitmap.data, limit).pixels(limit)
 
 
+def recorded_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> StoredPixels:
+    """The pixels that the program had whose drawing GDI+ recorded, as a PNG file unless it had one itself."""
+    if bitmap.compressed and bitmap.data.startswith(PNG):
+        return read_png(bitmap.data, limit, straight=True).pixels(limit)
+    return load_image(bitmap, limit)
+
+
 def image_size(bitmap: Bitmap) -> tuple[tuple[int, int], tuple[float, float]]:
     """Width and height in pixels, and the resolution. The pixels of a file are not decoded for it."""
     if not bitmap.compressed:
