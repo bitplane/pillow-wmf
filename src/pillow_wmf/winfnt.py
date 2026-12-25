@@ -20,7 +20,7 @@ that mixes raster and vector fonts.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from struct import calcsize, unpack_from
+from struct import calcsize, iter_unpack, unpack_from
 
 from .binary import FormatError
 from .gdi import UnsupportedOperation
@@ -163,6 +163,10 @@ class FntFont:
         return bool(self.type & TYPE_VECTOR)
 
     @property
+    def codes(self) -> range:
+        return range(self.first_char, self.last_char + 1)
+
+    @property
     def default_code(self) -> int:
         """The byte code of the default character, as Windows finds it for a raster font.
 
@@ -259,18 +263,18 @@ def read_fnt(data: bytes) -> FntFont:
     if table + count * size > len(data):
         raise FormatError("Truncated character table")
     glyphs = []
-    for index in range(count):
-        width, offset = unpack_from(entry, data, table + index * size)
+    for width, offset in iter_unpack(entry, data[table : table + count * size]):
         if offset > len(data):
             raise FormatError("Glyph bits outside the resource")
         columns = (width + 7) // 8
         if offset + columns * height > len(data):
             width = columns = 0  # Windows draws such a glyph empty.
         # Glyph bits are column-major strips eight pixels wide.
-        rows = bytearray(columns * height)
-        for column in range(columns):
-            start = offset + column * height
-            rows[column::columns] = data[start : start + height]
+        rows = data[offset : offset + columns * height]
+        if columns > 1:
+            strips, rows = rows, bytearray(columns * height)
+            for column in range(columns):
+                rows[column::columns] = strips[column * height : (column + 1) * height]
         glyphs.append(BitmapGlyph(width, height, bytes(rows)))
     return replace(font, glyphs=tuple(glyphs))
 

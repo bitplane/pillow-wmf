@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import warnings
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -126,37 +127,33 @@ def test_host_refresh_rediscovers_added_and_removed_files(monkeypatch, installed
 def test_directory_discovery_without_fontconfig(monkeypatch, platform, expected):
     from pillow_wmf import system_fonts
 
-    def absent(*args, **kwargs):
+    asked, visited = [], []
+
+    def absent(command, **kwargs):
+        asked.append(command[0])
         raise FileNotFoundError("fc-list")
 
-    visited = []
-
-    def scan(root, pattern):
-        assert pattern == "*"
-        visited.append(str(root))
-        return iter(
-            [
-                Path("/fonts/a.TTF"),
-                Path("/fonts/b.ttc"),
-                Path("/fonts/c.otf"),
-                Path("/fonts/d.otc"),
-                Path("/fonts/license.txt"),
-            ]
-        )
+    def scan(root):
+        visited.append(root.as_posix())
+        yield "/fonts", ["sub.ttf"], ["a.TTF", "license.txt", "b.ttc"]
+        yield "/fonts/sub.ttf", [], ["c.otf", "d.otc", "e.dfont", "f.FON"]
 
     monkeypatch.setattr(system_fonts.subprocess, "run", absent)
     monkeypatch.setattr(system_fonts.sys, "platform", platform)
     monkeypatch.setattr(Path, "home", lambda: Path("/user"))
-    monkeypatch.setattr(Path, "rglob", scan)
+    monkeypatch.setattr(system_fonts.os, "walk", scan)
     monkeypatch.setenv("WINDIR", "/windows")
     monkeypatch.setenv("LOCALAPPDATA", "/local")
     monkeypatch.setenv("XDG_DATA_HOME", "/xdg")
-    assert font_files().paths == tuple(map(Path, ("/fonts/a.TTF", "/fonts/b.ttc", "/fonts/c.otf", "/fonts/d.otc")))
+    found = "a.TTF", "b.ttc", "sub.ttf/c.otf", "sub.ttf/d.otc", "sub.ttf/f.FON"
+    assert font_files().paths == tuple(Path("/fonts") / name for name in found)
     assert visited == expected
+    # Another program's Fontconfig may know that program's fonts alone.
+    assert asked == (["fc-list"] if platform == "linux" else [])
     # A user without a home folder has the shared fonts. Only the desktop's own variable replaces one.
     visited.clear()
     monkeypatch.setattr(Path, "home", no_home)
-    assert len(font_files().paths) == 4
+    assert len(font_files().paths) == 5
     assert visited == [root for root in expected if not root.startswith("/user")]
     visited.clear()
     monkeypatch.delenv("XDG_DATA_HOME")
@@ -174,7 +171,7 @@ def test_a_picture_is_drawn_without_a_home_folder_or_fontconfig(monkeypatch):
 
     monkeypatch.setattr("pillow_wmf.system_fonts.subprocess.run", absent)
     monkeypatch.setattr(Path, "home", no_home)
-    monkeypatch.setattr(Path, "rglob", lambda *args: iter(()))
+    monkeypatch.setattr("pillow_wmf.system_fonts.os.walk", lambda root: iter(()))
     recorder = Recorder()
     recorder.text_out(4, 4, b"AB")
     image = render(recorder.to_bytes(), (64, 32), fonts=SystemFontCollection())
@@ -189,7 +186,7 @@ def test_fontconfig_failure_uses_directory_scan(monkeypatch, error):
         raise error
 
     monkeypatch.setattr("pillow_wmf.system_fonts.subprocess.run", fail)
-    monkeypatch.setattr(Path, "rglob", lambda *args: iter([Path("/fallback.ttf")]))
+    monkeypatch.setattr("pillow_wmf.system_fonts.os.walk", lambda root: iter([("/", [], ["fallback.ttf"])]))
     assert font_files().paths == (Path("/fallback.ttf"),)
 
 
@@ -726,6 +723,49 @@ def test_a_family_that_fontconfig_calls_otherwise_is_found(installed, listed, sa
     fonts = SystemFontCollection()
     assert fonts.resolve(request("Liberation Sans")).family == "Liberation Sans"
     assert not fonts.substitutions and "inventory" not in vars(fonts)
+
+
+@pytest.fixture
+def windows_folders(monkeypatch, tmp_path):
+    """The two font folders of a Windows user, both absent."""
+    monkeypatch.setattr("pillow_wmf.system_fonts.sys.platform", "win32")
+    monkeypatch.setenv("WINDIR", str(tmp_path / "Windows"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Größe 漢字"))
+    SystemFontCollection.clear_cache()
+    yield tmp_path / "Windows/Fonts", tmp_path / "Größe 漢字/Microsoft/Windows/Fonts"
+    SystemFontCollection.clear_cache()
+
+
+def test_fonts_are_found_past_files_that_are_none(windows_folders, installed):
+    shared, own = windows_folders
+    assert not SystemFontCollection().inventory
+    own.mkdir(parents=True)
+    installed("Own").rename(own / "Été 漢字.TTF")
+    SystemFontCollection.clear_cache()
+    assert [entry.family for entry in SystemFontCollection().inventory] == ["Own"]
+    (shared / "folder.ttf").mkdir(parents=True)
+    installed("Deep").rename(shared / "folder.ttf/deep.Ttf")
+    whole = installed("Whole").read_bytes()
+    odd = {"empty.ttf": b"", "cut.ttf": whole[:300], "cut.ttc": b"ttcf\0\1", "junk.fon": b"MZ junk", "mac.dfont": whole}
+    for name, data in odd.items():
+        (shared / name).write_bytes(data)
+    locked = shared / "locked.ttf"
+    locked.write_bytes(whole)
+    locked.chmod(0)
+    with suppress(OSError):  # Windows lets few users make links.
+        (shared / "gone.ttf").symlink_to(shared / "absent.ttf")
+    SystemFontCollection.clear_cache()
+    families = {entry.family for entry in SystemFontCollection().inventory}
+    # The mode of a file stops neither Windows nor a superuser.
+    assert families - {"Whole"} == {"Own", "Deep"}
+    assert ("Whole" in families) == os.access(locked, os.R_OK)
+
+
+@pytest.mark.parametrize("family", [".LastResort", "Last Resort", "Last Resort High-Efficiency"])
+def test_a_font_of_boxes_hides_no_other(installed, family):
+    boxes, real = installed(family), installed("Zeta")
+    fonts = SystemFontCollection(paths=[boxes, real])
+    assert [entry.family for entry in fonts.inventory] == ["Zeta"]
 
 
 def test_a_family_with_other_letters_is_looked_for_in_all_files(installed, listed):
