@@ -66,9 +66,9 @@ def record_all(recording):
             try:
                 record(gp, dc, path, kind, draw)
                 print(f"{path.name}: {path.stat().st_size} bytes {getattr(draw, 'keywords', '')!a}")
-            except (OSError, AttributeError, ctypes.ArgumentError, KeyError) as error:
+            except Exception as error:  # One bad case must not cost the answers to the others.
                 failed += 1
-                print(f"{path.name}: FAILED {error!r}")
+                print(f"{path.name}: FAILED {error!a}")
     bind(gdi, "DeleteDC", wintypes.BOOL, ctypes.c_void_p)(dc)
     stop(token)
     return failed
@@ -81,7 +81,7 @@ def main():
     fonts = [*(path for suffix in ("ttf", "otf", "fon") for path in sorted(FOLDER.glob(f"*.{suffix}"))), FONTS[0]]
     needed = fonts_for((path.read_bytes() for path in (*SHEETS.values(), *TEXTS.values())), fonts)
     with installed_fonts([*FONTS, *(path for path in needed if path not in FONTS)]) as families, private_fonts(fonts):
-        print(f"Families: {sorted(families)}")
+        print(f"Families: {sorted(families)!a}")
         failed = record_all(recording_probe())
     print(f"{failed} failed")
     return 0
