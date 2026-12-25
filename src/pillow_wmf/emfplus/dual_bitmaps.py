@@ -109,7 +109,7 @@ def _bitmap(rows: list[list[int]], image: bool, compact: bool, exact: bool) -> B
     if len(palette) > 256 and exact:
         return _dib(rows, 24, b"", 0)
     if len(palette) > 256:
-        first = 3 if image else 0  # The row of the dither that an image starts with.
+        first = (3 - len(rows)) % 4 if image else 0  # The dither of an image is counted from its last row.
         return _dib(
             [
                 [_color16(color, limits[x % 4]) for x, color in enumerate(row)]

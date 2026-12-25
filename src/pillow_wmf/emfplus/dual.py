@@ -603,6 +603,7 @@ class Fallback:
         """
         before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within
         self.within = player
+        self._made = True  # GDI+ creates a white brush here, too.
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
@@ -2136,12 +2137,8 @@ class Fallback:
         if not self.as_windows and exact:
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
-        if not limits.meets(box):
-            if not isinstance(shape, tuple | RegionNodeType) and limits.meets(
-                (left - 1, top - 1, right + 1, bottom + 1)
-            ):
-                raise UnsupportedOperation("No GDI records for a dual file yet: a turned image that touches its clip")
-            return
+        if (limits & Area((left - 1, top - 1, right + 1, bottom + 1))).empty:
+            return  # GDI+ still writes an image that only touches the clip.
         rows = turned_rows(source, area, matrix, attributes, pixel_offset=coordinates.pixel_offset)
         if copied := self._copied(state, box):
             rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
@@ -2555,16 +2552,17 @@ class _Conversion:
             drawn = old if drawn is None else (*map(min, old[:2], drawn[:2]), *map(max, old[2:], drawn[2:]))
         made = self.writer.metafile(bounds=drawn, frame=source.frame)
         first = Comment(Payload((replace(self.header, dual=True),)).to_bytes())
+        end = replace(made.records[-1], entries=self.recorder.palette_colors)
+        added = sum(len(record.to_bytes()) for record in (*rest, end)) - len(made.records[-1].to_bytes())
         header = replace(
             source,
             bounds=drawn,
-            size=made.header.size - made.header.record_size + source.record_size + sum(len(r.to_bytes()) for r in rest),
+            size=made.header.size - made.header.record_size + source.record_size + added,
             record_count=made.header.record_count + len(rest),
             handle_count=made.header.handle_count,
+            palette_count=len(end.entries),
         )
-        return replace(
-            made, header=header, records=(first, *made.records[1:-1], *rest, made.records[-1]), byte_count=header.size
-        )
+        return replace(made, header=header, records=(first, *made.records[1:-1], *rest, end), byte_count=header.size)
 
 
 def dual(
