@@ -70,7 +70,8 @@ def vertical_feature(font, *, postscript: bool):
 def other_forms(font, *, postscript: bool) -> dict[int, int]:
     """The glyphs for vertical text by those they replace.
 
-    Windows takes only those that are listed one by one (format 2), but for PostScript outlines either format.
+    Windows takes only those that are listed one by one (format 2), but for PostScript outlines either format. There
+    a step back (format 1) ends beyond the last glyph, and gives the glyph for missing characters.
     """
     feature = vertical_feature(font, postscript=postscript)
     if feature is None:
@@ -83,10 +84,14 @@ def other_forms(font, *, postscript: bool) -> dict[int, int]:
             at = lookup + unpack_from(">H", data, lookup + 6 + 2 * place)[0]
             if hasattr(subtable, "ExtSubTable"):
                 subtable, at = subtable.ExtSubTable, at + unpack_from(">L", data, at + 4)[0]
-            if subtable.LookupType == 1 and (postscript or unpack_from(">H", data, at)[0] == 2):
+            if subtable.LookupType != 1:
+                continue
+            kind, _, step = unpack_from(">HHh", data, at)
+            if kind == 2 or postscript:
+                back = kind == 1 and step < 0
                 for old, new in subtable.mapping.items():
-                    if new < font.getGlyphCount():
-                        forms.setdefault(old, new)
+                    if back or new < font.getGlyphCount():
+                        forms.setdefault(old, 0 if back else new)
     return forms
 
 

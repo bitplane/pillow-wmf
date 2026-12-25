@@ -28,6 +28,7 @@ from .cleartype_programs import INSTCTRL, PUSHB, PUSHW, SLOTS, adapted, opcodes,
 from .cleartype_programs import STACK as ADAPTED_STACK
 from .components import Composites, glyph_program
 from .font_tables import NumberedFont
+from .outline_scan import bold_strength
 
 GETINFO = 0x88
 SCANCTRL = 0x85
@@ -121,12 +122,14 @@ def answering(
     vertical: bool = False,
     symmetric: bool = False,
     bold: bool = False,
+    large: bool = False,
 ) -> bytes | None:
     """A copy of one face for glyphs of a kind, or None if FreeType runs its programs as they are.
 
     ``smoothing`` is as for ``TransformedFont``. ClearType text says whether it has the widths of text without
     smoothing (``compatible``), has the parts of its pixels up the glyph (``vertical``) and is smoothed that way
-    too (``symmetric``). It may be made ``bold`` afterwards.
+    too (``symmetric``). It may be made ``bold`` afterwards, and ``large`` bold letters, which are scaled a little
+    smaller to make room for that, are widened before.
     """
     with NumberedFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
         codes = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
@@ -149,7 +152,9 @@ def answering(
             font["maxp"].maxStackElements += 2
         if smoothing == "cleartype" and "glyf" in font:
             # Letters are fitted to the widths of text without smoothing, unless they are made bold.
-            changed = _across(font, changed, vertical=vertical, corrected=compatible and not bold)
+            em = font["head"].unitsPerEm
+            widened = bold_strength(em) / em if bold and large else 0
+            changed = _across(font, changed, vertical=vertical, corrected=compatible and not bold, widened=widened)
         if changed == codes:
             return None
         for tag, code in changed.items():
@@ -160,7 +165,7 @@ def answering(
         return _file(font)
 
 
-def _across(font, programs, *, vertical, corrected) -> dict[str, bytes]:
+def _across(font, programs, *, vertical, corrected, widened) -> dict[str, bytes]:
     """Give the font's glyphs programs that move points across ClearType's stripes as Windows does, and return its
     other programs with what those need."""
     data, maxp = font.reader["glyf"], font["maxp"]
@@ -177,6 +182,7 @@ def _across(font, programs, *, vertical, corrected) -> dict[str, bytes]:
         vertical=vertical,
         corrected=corrected,
         variable="fvar" in font,
+        widened=widened,
     )
     if result is None:
         return programs

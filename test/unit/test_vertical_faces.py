@@ -53,9 +53,10 @@ def drawn(fonts, name, text, **settings):
 
 def test_vertical_fonts_are_reproducible(load_script):
     files = load_script("vertical_font.py")["FILES"]
-    assert len(files) == 9
+    assert len(files) == 13
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
+    assert load_script("vertical_axis_font.py")["font_bytes"]() == (FONTS / "vertical-axis.ttf").read_bytes()
 
 
 @pytest.fixture
@@ -514,3 +515,28 @@ def test_only_the_outlines_of_the_text_are_measured(monkeypatch, name):
     asked.clear()
     assert face.leaned_spans[face.cmap[ord("A")]]
     assert sum(1 for _, slant in asked if slant) == 1
+
+
+def paper(name, text, weight=400):
+    """The box of a run's paper, from its reference point."""
+    file = "vertical-axis.ttf" if "Axis" in name else "vertical-low.otf"
+    context = select(FontCollection([FontFace.from_path(FONTS / file)]), name, weight=weight)
+    context.set_background_mode(2)
+    context.set_background_color(0xE0E0E0)
+    context.set_text_alignment(24)
+    context.ext_text_out(40, 40, UnicodeText(text))
+    return tuple(value - 40 for value in box(context.image, below=250))
+
+
+@pytest.mark.parametrize("weight, wide", [(400, 40), (700, 48)])
+def test_the_heights_of_a_variable_font_are_those_of_its_outlines(weight, wide):
+    """Windows does not ask ``VVAR``, by which two bold ideographs are 60 pixels long."""
+    left, _, right, _ = paper("@Pillow WMF Vertical Axis", 2 * IDEOGRAPH, weight)
+    assert (left, right) == (0, wide)
+
+
+@pytest.mark.parametrize("name, down", [("Pillow WMF Vertical Low", (-17, 3)), ("@Pillow WMF Vertical Low", (-15, 5))])
+def test_the_cell_of_postscript_outlines_is_no_lower_than_the_em(name, down):
+    """Windows' paper is as high as the em, not the font's cell, which has 13 pixels."""
+    _, top, _, bottom = paper(name, "A")
+    assert (top, bottom) == down

@@ -201,7 +201,7 @@ def _kind(opcode):
     return 0x68 if 0x68 <= opcode < 0x6C else opcode
 
 
-def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variable):
+def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variable, widened=0):
     """The ``programs`` by table and the ``glyphs``' as they are to run, and how many IDEFs are new.
 
     Each of the ``glyphs`` is a program and how many points it is for.
@@ -213,6 +213,8 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     Letters with GC[0] are not held to have one. In one and the same font Windows corrected letters that place points from
     their advance's end, and not letters that read where it is, whatever flags and tables the font had. GC tells those
     letters apart, but they differ in more than that, and what counts for Windows may be something else in them.
+
+    ``widened`` is by how much of the em simulated bold widens letters before their instructions run, if it does.
     """
     fpgm = programs.get("fpgm", b"")
     programs = {tag: pieces(code) for tag, code in programs.items()}
@@ -251,8 +253,13 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
 
     # The second point after the glyph's own, the end of its advance, starts from a sixteenth, too. FreeType puts it on
     # a whole pixel, and there it stays where the advance is not across.
+    end = SIXTEENTH
+    if widened:
+        # Bold adds a pixel to the whole advance. The wider letter is fitted to it, so the plain one gets its share.
+        end = f"""DUP[] ROUND[00] PUSHB[] 64 ADD[] SWAP[] MPPEM[] PUSHW[] {round(4096 * widened)} MUL[]
+            DUP[] ROLL[] ADD[] PUSHB[] 3 CINDEX[] ROLL[] MUL[] SWAP[] DIV[] SUB[]"""
     ends = f"""PUSH[] GLYPH RS[] IF[] PUSH[] POINTS RS[] PUSH[] 1 ADD[]
-        DUP[] DUP[] GC[1] {SIXTEENTH} SWAP[] GC[0] SUB[] SHPIX[] EIF[]"""
+        DUP[] DUP[] GC[1] {end} SWAP[] GC[0] SUB[] SHPIX[] EIF[]"""
     begin = """PUSH[] POINTS SWAP[] WS[] {}
         PUSH[] LEAST PUSH[] FIRST_LEAST RS[] WS[] PUSH[] CUTIN PUSH[] FIRST_CUTIN RS[] WS[]
         PUSH[] WHOLE 0 WS[] PUSH[] ZONE0 1 WS[] PUSH[] ZONE1 1 WS[] PUSH[] ZONE2 1 WS[]"""

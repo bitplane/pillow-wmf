@@ -40,6 +40,14 @@ def save(image, png: Path) -> None:
     print(f"rendered: {png}", flush=True)
 
 
+def names_font(source: bytes, paths) -> bool:
+    """Whether a metafile names a family of these font files, level or for vertical text."""
+    from emfplus_fonts import font_family
+
+    names = [font_family(path) for path in paths]
+    return any(f"{name}\0".encode(code) in source for name in names for code in ("utf-16-le", "latin-1"))
+
+
 def render_emf_plus_text(cases, fonts, broken=()) -> None:
     from emfplus_fonts import fonts_for, installed_fonts, linked_fonts, required_families, system_links
     from kerning_font import LINKS
@@ -100,8 +108,14 @@ def main(argv=None) -> int:
     if args.emf_plus_text:
         render_emf_plus_text(text, fonts, broken)
         return 0
-    with private_fonts(fonts, broken):
+    refused = []
+    with private_fonts(fonts, broken, refused):
+        for path in refused:
+            print(f"::warning::Windows loads no font from {path.name}: the pictures that name it are left out")
         for fixture, png, size in missing:
+            if names_font(fixture.read_bytes(), refused):
+                print(f"left out: {fixture.name}", flush=True)
+                continue
             enhanced = fixture.suffix.lower() == ".emf"
             if (fixture, png, size) in (*text, *version_2):
                 continue
@@ -120,7 +134,8 @@ def main(argv=None) -> int:
         if args.size:
             command += ["--size", "{}x{}".format(*args.size)]
         subprocess.run(command, check=True)
-    print(f"Updated {len(missing)} of {len(cases)} reference images")
+    updated = sum(png.is_file() for _, png, _ in missing)
+    print(f"Updated {updated} of {len(cases)} reference images")
     return 0
 
 
