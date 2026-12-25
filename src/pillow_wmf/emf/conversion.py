@@ -7,7 +7,7 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY
+from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
 from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
 from . import variable
 from .constants import CommentIdentifier, PublicComment
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from ..wmf.page import Page
 
 SIZED_MODES = (MM_ISOTROPIC, MM_ANISOTROPIC)
-WHITE_BRUSH, BLACK_PEN, SYSTEM_FONT, DEFAULT_PALETTE = 0, 7, 13, 15
+WHITE_BRUSH, BLACK_PEN, DEFAULT_PALETTE = 0, 7, 15
 # Its identifiers, the version and the checksum of the WMF, flags and its size.
 WINDOWS_METAFILE = struct.Struct("<6I")
 
@@ -151,7 +151,7 @@ def _comment(metafile: WindowsMetafile, source: bytes, checksum: int = 0) -> var
 def play_all(playback, recorder: Recorder, font=None) -> None:
     """Play all of the WMF, then undo what it left behind, in the order that Windows does.
 
-    ``font`` is the one in the state of the recorder that is the system font.
+    ``font`` is the one in the state of the recorder that its DC starts with.
     """
     from ..wmf.variable import PolyPolygon
 
@@ -164,7 +164,9 @@ def play_all(playback, recorder: Recorder, font=None) -> None:
         recorder.select_object(recorder.get_stock_object(index))
     recorder.select_palette(recorder.get_stock_object(DEFAULT_PALETTE))
     if recorder._state.text_state.font is not font:
-        recorder.select_object(recorder.get_stock_object(SYSTEM_FONT))
+        recorder.select_object(
+            recorder.get_stock_object(DEVICE_DEFAULT_FONT if recorder.device.printer else SYSTEM_FONT)
+        )
     recorder.ext_select_clip_region(None, RGN_COPY)
     if playback.levels:
         recorder.restore_dc(-len(playback.levels))

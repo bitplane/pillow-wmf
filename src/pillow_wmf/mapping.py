@@ -104,13 +104,14 @@ class ReferenceDevice:
     Without a ``dpi``, physical window extents derive from the millimetre
     size instead, as native EMF playback does for the metafile's reference
     device. The size in micrometres, where a header has it, only enters the
-    shape of a pixel.
+    shape of a pixel. The DC of a ``printer`` starts with its own font.
     """
 
     pixels: tuple[int, int] = (1024, 768)
     millimetres: tuple[int, int] = (271, 203)
     dpi: tuple[int, int] | None = (96, 96)
     micrometres: tuple[int, int] | None = None
+    printer: bool = False
 
     def __post_init__(self):
         if any(value <= 0 for value in (*self.pixels, *self.millimetres, *(self.dpi or ()))):

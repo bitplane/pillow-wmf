@@ -53,7 +53,7 @@ FONTS = FontCollection(
         FontFace.from_path(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"),
     ]
 )
-PRINTER = ReferenceDevice((5100, 6600), (216, 279), (600, 600), (215900, 279400))
+PRINTER = ReferenceDevice((5100, 6600), (216, 279), (600, 600), (215900, 279400), printer=True)
 
 
 def converted(source: bytes, pict, device: str) -> bytes | None:
