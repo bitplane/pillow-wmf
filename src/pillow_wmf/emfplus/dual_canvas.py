@@ -38,7 +38,7 @@ from .dual_bitmaps import (
     rgb_image,
 )
 from .dual_compact import blended, half_transparent, pixel_parts
-from .dual_leftovers import Leftovers
+from .dual_leftovers import WHITE, Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
 from .dual_refusals import refused
@@ -51,7 +51,7 @@ from .outline import BEZIER, KIND, bounds, path_outline
 from .paths import Path
 from .pixels import PixelSource
 from .regions import Region, RegionNode
-from .single import IDENTITY, add, pixels_around
+from .single import IDENTITY, pixels_around
 from .state import State
 
 WHITE_BRUSH = 0
@@ -216,6 +216,15 @@ class Canvas:
         yield
         self.gdi.restore_dc(-1)
 
+    @contextmanager
+    def _saved(self, state: State, box: Box) -> Iterator[None]:
+        """Save the device context for one more clip in a box, unless ``_clip`` has done so."""
+        if whole := state.clip.area.encloses(box):
+            self.gdi.save_dc()
+        yield
+        if whole:
+            self.gdi.restore_dc(-1)
+
     def _limit(self, area: Area, shape: Shape | None, box: Box | None = None) -> None:
         """Clip to an area, by its path if it is that of only one, or by its pixels.
 
@@ -232,9 +241,7 @@ class Canvas:
             return
         points = []
         if isinstance(shape, Figures):
-            points = shape.matrix.transform(shape.outline.points)
-            for across, down in shape.moves:
-                points = [(add(across, x), add(down, y)) for x, y in points]
+            points = shape.points()
         far = box is not None and not self.as_windows and any(abs(edge) > REACH for point in points for edge in point)
         if not isinstance(shape, Figures) or far:
             figures = area_figures(area & Area(box) if far or box is not None and endless(area) else area)
@@ -294,6 +301,10 @@ class Canvas:
         if self._brush is None:
             self._brush, self._made = (colour, self.gdi.create_brush(0, colour, 0)), True
         return self._brush[1]
+
+    def _solid_or_white(self, colour: int, white: int | None = WHITE) -> Handle:
+        """The brush of a colour, for which ``white`` has that of the system until GDI+ makes the first one."""
+        return self.stock(WHITE_BRUSH) if colour == white and not self._made else self._solid(colour)
 
     # Figures
 
@@ -402,6 +413,12 @@ class Canvas:
         self._mix(size, (x, y, width, height), colors, alpha)
 
     # Pixels
+
+    def _shown_rows(self, rows: Rows, state: State, box: Box) -> Rows:
+        """The pixels of an image as they are drawn, which a window has without their opacity if they are copied."""
+        if copied := self._copied(state, box):
+            return [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
+        return rows
 
     @staticmethod
     def _prepared(ink: PatternInk, box: Box) -> bool:

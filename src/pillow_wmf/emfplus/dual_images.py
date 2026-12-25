@@ -14,7 +14,7 @@ from .encodings import PathTypes, Points
 from .image_drawing import draw_image
 from .image_geometry import Extent
 from .objects import ImageAttributes
-from .outline import Outline, path_outline, rectangle
+from .outline import path_outline, rectangle
 from .paths import Path
 from .pixels import PixelSource
 from .regions import Region
@@ -185,8 +185,8 @@ def _part(shape: Shape, back: Matrix) -> Region:
             return Region.empty()
         case RegionNodeType.INFINITE:
             return Region.infinite()
-        case Figures(outline, matrix, moves):
-            return _figures(outline, matrix, moves, back)
+        case Figures():
+            return _figures(shape, back)
         case Tree(region, matrix, moves):
             nodes = [_leaf(node, matrix, moves, back) if node.leaf else (node,) for node in region.nodes]
             return Region(tuple(node for part in nodes for node in part))
@@ -195,11 +195,11 @@ def _part(shape: Shape, back: Matrix) -> Region:
 
 def _leaf(node, matrix: Matrix, moves: tuple[PointF, ...], back: Matrix) -> tuple:
     if node.type == RegionNodeType.PATH:
-        return _figures(path_outline(node.value), matrix, moves, back).nodes
+        return _figures(Figures(path_outline(node.value), matrix, moves), back).nodes
     if node.type != RegionNodeType.RECT:
         return (node,)
     if not matrix.simple:
-        return _figures(rectangle(node.value, closed=False), matrix, moves, back).nodes
+        return _figures(Figures(rectangle(node.value, closed=False), matrix, moves), back).nodes
     rect = mapped_rectangle(node.value, matrix)
     for move in moves:
         rect = moved_rectangle(rect, move)
@@ -209,11 +209,9 @@ def _leaf(node, matrix: Matrix, moves: tuple[PointF, ...], back: Matrix) -> tupl
 def _rectangle(rect: RectF, back: Matrix) -> Region:
     if back.simple:
         return Region.rect(*mapped_rectangle(rect, back))
-    return _figures(rectangle(rect, closed=False), IDENTITY, (), back)
+    return _figures(Figures(rectangle(rect, closed=False), IDENTITY), back)
 
 
-def _figures(outline: Outline, matrix: Matrix, moves: tuple[PointF, ...], back: Matrix) -> Region:
-    points = matrix.transform(outline.points)
-    for across, down in moves:
-        points = [(add(across, x), add(down, y)) for x, y in points]
-    return Region.path(_path(back.transform(points), outline.types, outline.winding))
+def _figures(figures: Figures, back: Matrix) -> Region:
+    outline = figures.outline
+    return Region.path(_path(back.transform(figures.points()), outline.types, outline.winding))

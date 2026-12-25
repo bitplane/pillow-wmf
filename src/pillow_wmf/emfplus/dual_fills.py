@@ -20,7 +20,6 @@ from .dual_bitmaps import DITHER, halftone_bitmap, opaque, pattern_bitmap
 from .dual_canvas import (
     MASKED_BRUSH,
     OPAQUE,
-    WHITE_BRUSH,
     Canvas,
     Copied,
     Paint,
@@ -160,9 +159,7 @@ class Fills(Canvas):
         with self._clip(state, inner if self.as_windows and not even else box):
             if even:
                 with self._scaled(scale):
-                    self.gdi.select_object(
-                        self.stock(WHITE_BRUSH) if colour == white and not self._made else self._solid(colour)
-                    )
+                    self.gdi.select_object(self._solid_or_white(colour, white))
                     draw()
                     self.gdi.select_object(self.brush)
                 return
@@ -191,14 +188,10 @@ class Fills(Canvas):
             return
         scale = finest_scale(box)
         lines = Lines.of(outline, matrix, scale)
-        with self._clip(state, box):
-            if whole := state.clip.area.encloses(box):
-                self.gdi.save_dc()
+        with self._clip(state, box), self._saved(state, box):
             self._clip_lines(lines, scale)
             seen = None if self.as_windows else cut_boxes(lines.boxes(scale), state.clip.area.box)
             self._paint(ink, state, lines.pixels(scale), seen)
-            if whole:
-                self.gdi.restore_dc(-1)
 
     def _paint(self, ink: PatternInk, state: State, box: Box, parts: list[Box] | None = None) -> None:
         """Paint a box of pixels, or only some parts of it."""
@@ -372,14 +365,10 @@ class Fills(Canvas):
         if not pattern_level(color) or not state.clip.area.overlaps(area.box):
             return
         if isinstance(color, PatternInk):
-            with self._clip(state, area.box):
-                if whole := state.clip.area.encloses(area.box):
-                    self.gdi.save_dc()
+            with self._clip(state, area.box), self._saved(state, area.box):
                 with self._clip_path(False):
                     self._polygons(area_figures(area))
                 self._paint(color, state, area.box)
-                if whole:
-                    self.gdi.restore_dc(-1)
             return
         geometry = RegionGeometry(area.boxes)
 
@@ -395,7 +384,7 @@ class Fills(Canvas):
                 self.gdi.delete_object(hatch)
                 return
             if pattern_level(color) == OPAQUE:
-                fill(self.stock(WHITE_BRUSH) if colour == WHITE and not self._made else self._solid(colour))
+                fill(self._solid_or_white(colour))
             elif not self.as_windows:
 
                 def draw():
