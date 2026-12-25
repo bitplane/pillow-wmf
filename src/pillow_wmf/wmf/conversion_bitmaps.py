@@ -5,6 +5,8 @@ from math import ceil
 from operator import ge, lt, xor
 from struct import pack, unpack
 
+from PIL import Image, ImageChops
+
 from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib, encode_dib24, read_dib
 from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..color_adjustment import NEUTRAL
@@ -124,11 +126,30 @@ class Transfers:
                 return
             if all(byte == 255 for byte in kept) and not any(dark):
                 return
-            passes = [(SRCAND, kept), (SRCINVERT, dark)]
-        place = self._pixels_place(left, top, width, height)
+            left, top, width, height, dark, kept = _changed(left, top, width, height, dark, kept)
+            passes = [(SRCAND, kept), (SRCINVERT, dark)] if any(kept) else [(SRCCOPY, dark)]
+        self._write_passes(self._pixels_place(left, top, width, height), passes, width, height)
+
+    def _write_passes(self, place, passes, width, height):
+        """Draw pictures one after the other, with one row or column of them where all are the same."""
+        rows, columns = height, width
+        if all(pixels == pixels[: 3 * width] * height for _, pixels in passes):
+            rows = 1
+        elif all(_repeats(pixels, width) for _, pixels in passes):
+            columns = 1
+            passes = [
+                (rop, b"".join(pixels[at : at + 3] for at in range(0, len(pixels), 3 * width)))
+                for rop, pixels in passes
+            ]
+        stretched = self.dc.state.stretch_mode == HALFTONE
+        if stretched:
+            self.dc.write(fixed.SaveDC())
+            self.dc.write(fixed.SetStretchBltMode(COLORONCOLOR))
         for rop, pixels in passes:
-            picture = encode_dib24(RGBBitmap(width, height, pixels))
-            self._pass(place, rop, picture, src_width=width, src_height=height)
+            picture = _compact(RGBBitmap(columns, rows, pixels[: 3 * columns * rows]))
+            self._pass(place, rop, picture, src_width=columns, src_height=rows)
+        if stretched:
+            self.dc.write(fixed.RestoreDC(-1))
 
     def _blend(self, call, corners, box, dark, light):
         """Draw pixels that mix with what is below: in their final colours where that is known, or else some of them."""
@@ -300,7 +321,8 @@ class Transfers:
             drawing["stretch"] = COLORONCOLOR
             if call.name == "mask_blt" and a["source"] is not None and a["mask"] is not None:
                 call = Call(call.name, tuple((a | self._whole_mask(a)).items()))
-        return encode_dib24(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
+        encode = encode_dib24 if self.dc.as_windows else _compact
+        return encode(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
 
     def _whole_mask(self, a):
         """The mask of a transfer with a row or a column for all of the picture. It has no bits beyond its edges.
@@ -445,7 +467,8 @@ class Transfers:
         context.dib_bit_blt(**box, rop=SRCCOPY, source=a["source"])
         place = {"x": a["src_x"], "y": a["src_y"], "width": across, "height": down, "src_size": None}
         context.mask_blt(**(a | place | {"rop": rop}))
-        return encode_dib24(RGBBitmap(*size, context.image.convert("RGB").tobytes()))
+        encode = encode_dib24 if self.dc.as_windows else _compact
+        return encode(RGBBitmap(*size, context.image.convert("RGB").tobytes()))
 
     def _transfer_pat_blt(self, a):
         if uses_source(a["rop"]):
@@ -540,8 +563,10 @@ class Transfers:
             raise RejectedBitmap("The bitmap ends early")
         header = DIBHeader.read(bitmap.data)
         layout = layout.with_palette(self.dc.state.palette.colors())
-        if layout.depth in (16, 32) or header.compression != Compression.RGB:
-            return encode_dib24(layout.decode()), layout.height
+        kept = layout.depth == 16 and not self.dc.as_windows and not (usage or header.size != 40)
+        if layout.depth in (16, 32) and not kept or header.compression != Compression.RGB:
+            encode = encode_dib24 if self.dc.as_windows else _compact
+            return encode(layout.decode()), layout.height
         given = colors is not None
         colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
         if usage or header.size < 40 or given:
@@ -567,6 +592,36 @@ class Transfers:
             bits += bitmap.data[offset : offset + count]  # The colour profile, or the name of one.
         data = info + colors + bits
         return BitmapData("dib", data + b"\0" * (len(data) & 1)), height
+
+
+def _changed(left, top, width, height, dark, kept):
+    """The part of a picture outside which nothing changes: all is kept there, and nothing is added."""
+    added, stays = (Image.frombytes("RGB", (width, height), pixels) for pixels in (dark, kept))
+    box = ImageChops.lighter(added, ImageChops.invert(stays)).getbbox()
+    parts = (each.crop(box).tobytes() for each in (added, stays))
+    return left + box[0], top + box[1], box[2] - box[0], box[3] - box[1], *parts
+
+
+def _repeats(pixels, width):
+    """Whether each row has one colour."""
+    size = 3 * width
+    return all(pixels[at : at + size] == pixels[at : at + 3] * width for at in range(0, len(pixels), size))
+
+
+def _compact(bitmap):
+    """A bitmap with a table of its colours if it has few of them."""
+    red, green, blue = (bitmap.pixels[channel::3] for channel in range(3))
+    image = Image.frombytes("RGB", (bitmap.width, bitmap.height), bitmap.pixels)
+    found = image.getcolors(256)
+    if found is None:
+        return encode_dib24(bitmap)
+    colors = sorted(color for _, color in found)
+    depth = next(bits for bits in (1, 4, 8) if len(colors) <= 1 << bits)
+    if row_bytes(bitmap.width, depth) * bitmap.height + 4 * len(colors) >= row_bytes(bitmap.width, 24) * bitmap.height:
+        return encode_dib24(bitmap)
+    places = {color: index for index, color in enumerate(colors)}
+    samples = map(places.__getitem__, zip(red, green, blue, strict=True))
+    return encode_dib(bitmap.width, bitmap.height, samples, depth=depth, colors=colors)
 
 
 def _halves(rop):
