@@ -12,6 +12,7 @@ from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf import opengl
 from .emf.color_profile import profile_of
+from .emf.plus_header import plus_header
 from .emf.records import record_type
 from .gdi import UnsupportedOperation
 from .limits import Limits
@@ -37,12 +38,6 @@ NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.
 def _gdi_records(metafile) -> bool:
     """Whether an EMF has records besides its header, comments and end, which GDI could draw."""
     return any(record_type(record) not in NOT_GDI for record in metafile.records)
-
-
-def _file_header(metafile):
-    from . import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
-
-    return emfplus.validation.file_header(metafile)
 
 
 def draw(
@@ -73,7 +68,7 @@ def draw(
         raise ValueError("Specify transparent or background, not both")
     checked_gdiplus_version(gdiplus_version)
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
-    header = _file_header(metafile) if metafile is not None else None
+    header = plus_header(metafile) if metafile is not None else None
     fonts = carried.over(fonts)
     refusals = []
 

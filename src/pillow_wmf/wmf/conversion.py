@@ -16,6 +16,7 @@ from ..constants import (
     MM_TEXT,
 )
 from ..emf.file import Metafile as EnhancedMetafile
+from ..emf.plus_header import plus_header
 from ..emf.records import record_type
 from ..emf.transform import check_device
 from ..gdi import UnsupportedOperation
@@ -107,11 +108,11 @@ def from_emf(
 
 def _with_gdi(metafile, fonts, limits, *, strict):
     """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
-    from .. import emfplus  # It imports this package.
-
-    header = emfplus.validation.file_header(metafile)
+    header = plus_header(metafile)
     if header is None or header.dual:
         return metafile, None
+    from .. import emfplus  # It imports this package.
+
     try:
         return emfplus.dual(metafile, fonts=fonts, limits=limits), None
     except ResourceLimitError:
