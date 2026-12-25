@@ -9,6 +9,7 @@ import gzip
 import hashlib
 import json
 import runpy
+import struct
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from pillow_wmf.emf.recorder import RECORDING_DEVICE
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.objects import BitmapData, EncodedText, FontRequest, RegionGeometry
 from pillow_wmf.playback import Omission
 from pillow_wmf.playing import play
 from pillow_wmf.raster import RasterContext
@@ -51,7 +53,7 @@ FONTS = FontCollection(
         FontFace.from_path(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"),
     ]
 )
-PRINTER = ReferenceDevice((5100, 6600), (216, 279), (600, 600), (215900, 279400))
+PRINTER = ReferenceDevice((5100, 6600), (216, 279), (600, 600), (215900, 279400), printer=True)
 
 
 def converted(source: bytes, pict, device: str) -> bytes | None:
@@ -293,6 +295,124 @@ def test_a_picture_of_broken_pixels_fills_its_frame(page, side):
     pictures = [render(result.to_bytes(), (400, 400), playback="gdi").convert("L") for result in results]
     found, expected = (ImageOps.invert(picture).getbbox() for picture in pictures)
     assert found == pytest.approx(expected, abs=1)
+
+
+def colours(width, height, *, down=False, runs=None):
+    """A bitmap with another colour in each pixel, or an RLE8 one of these runs."""
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height if down else height, 1, 24, 0, 0, 0, 0, 0, 0)
+    if runs is not None:
+        header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 8, 1, len(runs), 0, 0, 4, 0)
+        return BitmapData("dib", header + b"".join(bytes((60 * i, 0, 200, 0)) for i in range(4)) + runs)
+    row = [bytes((20 * x, 30 * y, 90)) for y in range(height) for x in range(width)]
+    padding = bytes(-3 * width % 4)
+    rows = (b"".join(row[at : at + width]) + padding for at in range(0, len(row), width))
+    return BitmapData("dib", header + b"".join(rows))
+
+
+def in_bands(r):
+    whole = colours(9, 8)
+    for start in 0, 3, 6:
+        band = whole.data[40 + 28 * start :] + bytes(28 * start)
+        r.set_dib_to_device(
+            100, 100, 9, 8, 0, 0, start, min(3, 8 - start), 0, BitmapData("dib", whole.data[:40] + band)
+        )
+
+
+def in_strips(r):
+    for strip in range(4):
+        r.set_dib_to_device(33, 33 + 50 * strip, 9, 5, 0, 0, 0, 5, 0, colours(9, 5))
+
+
+def beyond_its_edges(r):
+    r.set_dib_to_device(-30, -30, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+    r.set_dib_to_device(200, 200, 12, 11, -2, -1, 0, 8, 0, colours(9, 8))
+    r.set_dib_to_device(100, 330, 5, 4, 3, 2, 0, 8, 0, colours(9, 8, down=True))
+    r.set_dib_to_device(970, 970, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+def with_gaps(r):
+    r.pat_blt(100, 100, 100, 100, 0x42)
+    r.set_dib_to_device(110, 110, 6, 4, 0, 0, 0, 4, 0, colours(6, 4, runs=bytes((2, 1, 0, 2, 2, 1, 2, 2, 0, 1))))
+
+
+def clipped(r):
+    r.select_clip_region(r.create_region(RegionGeometry(((12, 13, 17, 19), (21, 13, 30, 15)))))
+    r.set_dib_to_device(100, 100, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+    r.pat_blt(150, 0, 850, 1000, 0x42)
+
+
+def in_its_own_viewport(r):
+    r.set_viewport_extent(50, 30)
+    r.set_viewport_origin(20, 10)
+    r.offset_viewport_origin(4, 6)
+    r.pat_blt(0, 0, 1000, 500, 0x42)
+    r.set_dib_to_device(0, 600, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+def in_picture_pixels(r):
+    r.set_map_mode(MM_TEXT)
+    r.pat_blt(10, 12, 30, 5, 0x42)
+    r.set_map_mode(8)
+    r.set_window_extent(10, 10)
+    r.set_viewport_extent(30, 30)
+    r.pat_blt(10, 12, 10, 5, 0x42)
+
+
+def in_millimetres(r):
+    r.set_map_mode(2)
+    r.set_window_origin(-50, 40)
+    r.set_window_extent(3, 3)  # Which fails in this mode.
+    r.pat_blt(0, 0, 100, -50, 0x42)
+    r.set_dib_to_device(0, -70, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+def leftward_bitmap(r):
+    r.set_layout(1)
+    r.set_dib_to_device(100, 100, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        in_bands,
+        in_strips,
+        beyond_its_edges,
+        with_gaps,
+        clipped,
+        in_its_own_viewport,
+        in_picture_pixels,
+        in_millimetres,
+        leftward_bitmap,
+    ),
+)
+def test_what_counts_in_pixels_is_as_large_as_in_the_picture_of_the_wmf(draw):
+    source = drawing(draw, (0, 0, 1000, 1000), 720)  # 100 pixels of the picture, and 133 of the device.
+    result, picture = (render(x.to_bytes(), (100, 100), playback="gdi") for x in (from_wmf(source), source))
+    assert picture.convert("L").getextrema()[0] < 255
+    assert ImageChops.difference(result, picture).getbbox() is None
+
+
+@pytest.mark.parametrize("page", (in_its_own_viewport, in_picture_pixels, in_millimetres))
+def test_text_is_as_large_as_in_the_picture_of_the_wmf(page):
+    def draw(r):
+        r.save_dc()
+        page(r)
+        r.restore_dc(-1)
+        r.pat_blt(0, 0, 1000, 1000, 0xFF0062)  # White.
+        r.save_dc()
+        page(r)
+        r.pat_blt(-9999, -9999, 19999, 19999, 0xFF0062)
+        r.select_object(r.create_font(FontRequest(-20 if page is not in_millimetres else -70)))
+        r.text_out(20, 5, EncodedText(b"Hp"))
+
+    source = drawing(draw, (0, 0, 1000, 1000), 720)
+    assert_same_box(from_wmf(source, fonts=FONTS), source, (100, 100))
+
+
+def test_a_bitmap_keeps_its_pixels_as_windows_has_it():
+    source = drawing(in_strips, (0, 0, 1000, 1000), 720)
+    names = [type(record).__name__ for record in from_wmf(source, as_windows=True).records]
+    assert names.count("SetDIBitsToDevice") == 4 and "StretchDIBits" not in names
 
 
 def test_a_frame_that_playback_takes_as_whole_pixels_is_written_so():
