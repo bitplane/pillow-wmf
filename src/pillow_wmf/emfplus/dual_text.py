@@ -315,8 +315,7 @@ class Texts(Strokes):
             return
 
         def filled(scale):
-            lines = Lines.of(outline, matrix, scale)
-            return lines.pixels(scale), lambda: self._filled(lines)
+            return [Lines.of(outline, matrix, scale)]
 
         around = pixels_around(box)
         if isinstance(paint, PatternInk):

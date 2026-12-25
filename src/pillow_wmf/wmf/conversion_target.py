@@ -22,6 +22,7 @@ from ..constants import (
     PS_INSIDEFRAME,
     PS_NULL,
     PS_SOLID,
+    R2_NOP,
     RGN_AND,
     RGN_DIFF,
     WINDING,
@@ -98,6 +99,8 @@ PEN_RECORDS = (
 )
 EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
 FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.Arc}) + (fixed.PaintRegion,)
+# Those with a pen or a brush that change nothing else, so that one in the mode R2_NOP does nothing.
+ROP2_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo}) + (fixed.PaintRegion, fixed.FillRegion)
 TRANSFER_RECORDS = fixed.PatBlt, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitmaps.StretchDib
 
 
@@ -247,6 +250,8 @@ class Target(RasterContext):
         try:
             if isinstance(record, self.unwritten):
                 return False
+            if not self.as_windows and self._state.rop2 == R2_NOP and isinstance(record, ROP2_RECORDS):
+                return False
             record.to_bytes()
             if isinstance(record, PEN_RECORDS) and not self.as_windows:
                 self._fit_pen(self._pen)
@@ -279,6 +284,8 @@ class Target(RasterContext):
 
     def _made(self, result, prepared, record):
         self._objects[result] = prepared
+        if prepared is None and not self.as_windows:
+            return
         self.slots.make(result, record)
 
     def _fit_pen(self, handle):
@@ -533,6 +540,8 @@ class Target(RasterContext):
     def _apply_select_object(self, call, prepared, result):
         super()._apply_select_object(call, prepared, result)
         handle = call.kwargs["handle"]
+        if not self.as_windows and self.is_null_object(handle):
+            return  # What was selected before stays, as GDI couldn't make this one.
         slot = self._slot_of(handle)
         if slot is not None:
             self.write(fixed.SelectObject(slot))
@@ -728,9 +737,9 @@ class Target(RasterContext):
     def _starts_or_goes_too_far(self, *points):
         return not self.as_windows and not reached(self._start_place(), *points)
 
-    def started(self):
+    def started(self, start=None):
         """Move the WMF's position to where the EMF's is, unless it is there."""
-        start = self._start_place()
+        start = start or self._start_place()
         if start != self.position:
             self._move(*start)
         return start

@@ -619,20 +619,29 @@ class _Run:
         if not self.opaque:
             return None
         if self.vertical_advances and self.escapement % 3600:
-            start, _, rises = self.rounded_pens
-            return paired_background(
-                [self._reach(glyph) for glyph in self.glyphs],
-                self.pens.exact[:-1],
-                self.rises[:-1],
-                start,
-                self.baseline + rounded(rises[0]),
-                self.font.background_cell,
-                self.x,
-                self.y,
-                self.escapement,
-                filtered=self.filtered,
-            )
+            return self._paired_background()
         return self._past_far_edge(self.box)
+
+    def _paired_background(self):
+        """The whole pixels about the cells of a turned run with paired advances, bounded in font space."""
+        (start, _, rises), offsets, lifts = self.rounded_pens, self.pens.exact[:-1], self.rises[:-1]
+        x, y, baseline = self.x, self.y, self.baseline + rounded(rises[0])
+        inks, (above, below) = [self._reach(glyph) for glyph in self.glyphs], self.font.background_cell
+        left = min(start + dx + ink[0] - Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
+        right = max(start + dx + ink[1] + Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
+        top, bottom = baseline + min(lifts) - above, baseline + max(lifts) + below
+        sine, cosine = text_rotation(self.escapement)
+        turn = cosine, -sine, sine, cosine
+        xs, ys = zip(
+            *(_fixed_corner(px, py, x, y, turn, (x, y)) for px, py in _corners(left, top, right, bottom)), strict=True
+        )
+        upright = bool(self.escapement % 1800)
+        return _corners(
+            floor(min(xs)) - self.filtered,
+            floor(min(ys)),
+            ceil(max(xs)) + (not upright) + self.filtered,
+            ceil(max(ys)) + upright,
+        )
 
     def _past_far_edge(self, box):
         """The box of an outline run turned by right angles, or a vector run reflected too, which also covers its far
@@ -644,14 +653,12 @@ class _Run:
         xs, ys = zip(*box, strict=True)
         # A recording DC counts another pixel beside the start of PostScript outlines.
         further = 1 + (self.measured and self.quarters in (1, 2) and getattr(self.font.primary, "postscript", False))
-        left, top, right, bottom = min(xs), min(ys), max(xs) + further * (axis == 0), max(ys) + further * (axis == 1)
-        return (left, top), (right, top), (right, bottom), (left, bottom)
+        return _corners(min(xs), min(ys), max(xs) + further * (axis == 0), max(ys) + further * (axis == 1))
 
     @property
     def box(self):
         """The corners of the run's cell on the device."""
-        left, top, right, bottom = self.cell
-        corners = (left, top), (right, top), (right, bottom), (left, bottom)
+        corners = _corners(*self.cell)
         if self.font.opaque_cell is None or not (self.escapement % 900 or self.placement is not None):
             return tuple(self._project(px, py) for px, py in corners)
         # A turned or transformed vector run's opaque box keeps 28.4 corners.
@@ -715,12 +722,9 @@ class _Run:
             return ceil(Fraction(rounded(total * scale * 16), 16))
         if self.spaced:
             return ceil(self.pens.spaced[-1])
-        if self.raster:
-            # Spacing a raster run in 16.16 fixed point leaves a fraction that the
-            # opaque cell rounds up.
-            return -(-total // 65536)
-        if self.whole_advances:
-            # A face that goes by whole pixels keeps the letters' own length.
+        if self.raster or self.whole_advances:
+            # Spacing a raster run in 16.16 fixed point leaves a fraction that the opaque cell rounds up. An outline
+            # face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
         if self.measured and not self.device_run:
             # A recording DC bounds the run by its rounded logical extent, in 28.4.
@@ -1162,7 +1166,7 @@ class _TurnedRun(_SlantedRun):
         (x, y), (sx, sy) = self.origins[0], self.placed[0][0]
         xs, ys = zip(*((dx - sx, dy - sy) for dx, dy in self.placed[1]), strict=True)
         left, right, top, bottom = x + (min(xs) >> 4), x - (-max(xs) >> 4), y + (min(ys) >> 4), y - (-max(ys) >> 4)
-        return self._past_far_edge(((left, top), (right, top), (right, bottom), (left, bottom)))
+        return self._past_far_edge(_corners(left, top, right, bottom))
 
 
 def _fixed_steps(offsets):
@@ -1205,10 +1209,14 @@ def _horizontal_script_offsets(characters, glyphs, offsets):
     return placed
 
 
-def _fixed_corner(px, py, x, y, placement, reference=None):
+def _corners(left, top, right, bottom):
+    return (left, top), (right, top), (right, bottom), (left, bottom)
+
+
+def _fixed_corner(px, py, x, y, placement, reference):
     """A point placed about the reference point through ``placement``, each term rounded to 28.4."""
     m11, m12, m21, m22 = placement
-    rx, ry = reference or (x, y)
+    rx, ry = reference
 
     def contribution(distance, coefficient):
         return fixed(float32(float32(distance) * coefficient))
@@ -1219,7 +1227,7 @@ def _fixed_corner(px, py, x, y, placement, reference=None):
     )
 
 
-def _escaped_corner(px, py, x, y, baseline, escapement, transform=None, reference=None):
+def _escaped_corner(px, py, x, y, baseline, escapement, transform, reference):
     """A corner of a turned vector run's box.
 
     The baseline's offset from the reference point, the corner's offset
@@ -1228,7 +1236,7 @@ def _escaped_corner(px, py, x, y, baseline, escapement, transform=None, referenc
     through its world-to-device transform and floors it to 28.4.
     """
     sine, cosine = text_rotation(escapement)
-    rx, ry = reference or (x, y)
+    rx, ry = reference
     m11, m12, m21, m22 = transform or (1, 0, 0, 1)
 
     def turned(dx, dy):
@@ -1258,36 +1266,3 @@ def _vector_run_axis(escapement, placement):
     if not m11 and not m22:
         return 1
     return None
-
-
-def paired_background(inks, offsets, vertical_offsets, origin_x, baseline, cell, x, y, escapement, *, filtered=False):
-    """Bound positioned glyph cells in font space, then realize their corners.
-
-    ``inks`` are where the glyphs start and end from their origins. A box of ``filtered`` ClearType text is a pixel
-    wider on both sides.
-    """
-    left = min(origin_x + dx + ink[0] - Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
-    right = max(origin_x + dx + ink[1] + Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
-    top = baseline + min(vertical_offsets) - cell[0]
-    bottom = baseline + max(vertical_offsets) + cell[1]
-    sine, cosine = text_rotation(escapement)
-
-    def contribution(distance, coefficient):
-        return fixed(float32(float32(distance) * coefficient))
-
-    corners = tuple(
-        (
-            Fraction(x * 16 + contribution(px - x, cosine) + contribution(py - y, sine), 16),
-            Fraction(y * 16 + contribution(py - y, cosine) - contribution(px - x, sine), 16),
-        )
-        for px, py in ((left, top), (right, top), (right, bottom), (left, bottom))
-    )
-    left, top = (min(p[i] for p in corners) // 1 for i in range(2))
-    right, bottom = (ceil(max(p[i] for p in corners)) for i in range(2))
-    if escapement % 1800:
-        bottom += 1
-    else:
-        right += 1
-    if filtered:
-        left, right = left - 1, right + 1
-    return ((left, top), (right, top), (right, bottom), (left, bottom))

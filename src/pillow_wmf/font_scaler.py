@@ -268,6 +268,14 @@ def whole_em(size, units_per_em) -> int:
     return floor(per_unit * units_per_em + Fraction(1, 2))
 
 
+def without_traces(matrix):
+    """A matrix without the entries that vanish in the font driver's 16.16.
+
+    A quarter turn that is not quite exact still lies along the axes then.
+    """
+    return tuple(value if fix(value) else 0 for value in matrix)
+
+
 def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
     """The notional-to-device matrix GDI's font driver realizes for a requested one.
 

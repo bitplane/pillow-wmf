@@ -85,6 +85,18 @@ def _aligned(linear: Linear) -> bool:
     return not (m12 or m21) or not (m11 or m22)
 
 
+def _level(em: Em) -> bool:
+    """Whether an em only scales the letters, without a turn or a reflection."""
+    xx, xy, yx, yy = em
+    return xx > 0 and yy > 0 and not xy and not yx
+
+
+def _off_axes(em: Em) -> bool:
+    """Whether an em's axes are not the device's."""
+    xx, xy, yx, yy = em
+    return bool((xx or yy) and (xy or yx))
+
+
 def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
     """The em that DirectWrite rasterises for a size and a transform, and its whole pixels if its axes are equal.
 
@@ -315,13 +327,11 @@ class GlyphSource(OutlineFont):
 
     def _placed_first(self) -> bool:
         """Whether PostScript letters are turned or slanted before they get bolder."""
-        xx, xy, yx, yy = self.em
-        return self.postscript and (self.oblique or not (xx > 0 and yy > 0 and not xy and not yx))
+        return self.postscript and (self.oblique or not _level(self.em))
 
     def _turned_oddly(self) -> bool:
         """Whether the em's axes are not the device's."""
-        xx, xy, yx, yy = self.em
-        return bool((xx or yy) and (xy or yx))
+        return _off_axes(self.em)
 
     def _grows_by_axes(self) -> bool:
         """Whether each axis of the em says how much bolder letters get: PostScript ones in ClearType."""
@@ -418,15 +428,15 @@ class GlyphSource(OutlineFont):
         its samples, from the top. GDI+ counts these only to the begin of the last one.
         """
         # A simulated italic counts as turned too, but not that of ordinary letters.
-        xx, xy, yx, yy = self._leaned() if self.upright else self.em
-        smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
+        em = self._leaned() if self.upright else self.em
+        smeared = self._smeared() and _level(em)
         contours = self._sample_contours(index, SIXTHS, 1, bold=self.embolden and not smeared)
         if not contours:
             return []
         (left, right), (top, bottom) = _extent(contours)
         left, right = (left + 31) // 64, (right + 32) // 64
         bottom, top = (31 - bottom) // 64, (32 - top) // 64
-        if (xx or yy) and (xy or yx):
+        if _off_axes(em):
             charge_painting((right - left + 1) * (top - bottom + 1))
             rows = defaultdict(list)
             for column, row in self._covered(index, contours):

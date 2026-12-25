@@ -426,6 +426,8 @@ def far(first, second):
         "emf-malformed-text",  # Playback ends at a font of the wrong size.
         "emf-transfer-refused-blends",  # Operations that need a brush without one, or that don't read their picture.
         "emf-transfer-refused-sources",
+        "emf-rare-objects",  # Pens that can't be made, and texts in a given order.
+        "emf-syllable-orders-unit",  # Boxes for letters, which they are only without advances.
     ],
 )
 def test_a_sheet_is_the_same_as_a_wmf(fonts, name):
@@ -735,3 +737,29 @@ def test_a_point_too_far_for_gdi_takes_numbers_of_the_one_before(make, record):
     )
     assert len(drawn(metafile).getcolors()) > 1
     assert far(drawn(metafile), drawn(wmf.from_emf(metafile, embed=False))) < 0.05
+
+
+def test_a_pen_that_cannot_be_made_leaves_the_one_before(make):
+    failed = emf_bitmaps.ExtCreatePen(2, 0, 0, 0, 0, 0, 1, 1, RED, 0, ()), fixed.SelectObject(2)
+    metafile = make(*pen(0x200, 12), *failed, fixed.MoveToEx(40, 30), fixed.LineTo(90, 30))
+    picture = drawn(metafile)
+    assert picture.getpixel((60, 30)) == (255, 0, 0)
+    assert drawn(wmf.from_emf(metafile, embed=False)) == picture
+
+
+@pytest.mark.parametrize("as_windows", (False, True))
+def test_what_draws_nothing_is_left_out(make, as_windows):
+    """Files have such records for readers that don't know a later one."""
+    shapes = fixed.Rectangle(*BOX), variable.Polygon16((0, 0, 199, 149), ((1, 1), (90, 20), (30, 90)))
+    found = wmf.from_emf(make(fixed.SetROP2(11), *shapes, fixed.SetROP2(13)), embed=False, as_windows=as_windows)
+    names = {kind.__name__ for kind in kinds(found)}
+    assert bool(names & {"Rectangle", "Polygon"}) == as_windows
+    assert len(drawn(found).getcolors()) == 1
+
+
+def test_a_bitmap_that_changes_nothing_is_left_out(make, script):
+    box = 0, 0, 100, 100
+    metafile = make(script["blit"]("BitBlt", *box, 0xAA0029, 0, 0), script["blit"]("BitBlt", *box, 0x550009, 0, 0))
+    found = wmf.from_emf(metafile, embed=False)
+    assert sum("Blt" in kind.__name__ and "Mode" not in kind.__name__ for kind in kinds(found)) == 1
+    assert drawn(found).tobytes() == drawn(metafile).tobytes()
