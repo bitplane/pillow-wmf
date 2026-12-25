@@ -2,7 +2,7 @@
 
 import struct
 
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size
+from ..binary import DamagedEndError, FormatError, Limits, Reader, ResourceLimitError, check_size
 from ..constants import MM_ISOTROPIC
 from ..emf import Metafile as EnhancedMetafile
 from ..emf import loader as emf_loader
@@ -10,6 +10,7 @@ from ..placement import Placement as Placement
 from .constants import RecordType
 from .embedded import enhanced_metafile, first_chunk
 from .file import Header, Metafile
+from .fixed import Eof
 from .page import PREFIX_BYTES, MetafilePict, Page, find_page, records
 from .player import play
 from .records import decode_record
@@ -88,6 +89,16 @@ def read(data: bytes, limits: Limits | None = None) -> Metafile:
             raise FormatError("Truncated placeable WMF header")
         data = data[PLACEABLE_SIZE:]
     return Metafile.from_bytes(data, limits=limits, stop_at_invalid_size=True)
+
+
+def mended(data: bytes, limits: Limits | None = None) -> bytes:
+    """The file, or if its end is missing or damaged, what is ahead of that with an end of its own."""
+    try:
+        read(data, limits)
+    except DamagedEndError as error:
+        start = PLACEABLE_SIZE if data.startswith(PLACEABLE_KEY) else 0
+        return data[: start + error.offset] + Eof().to_bytes()
+    return data
 
 
 def picture(data: bytes, limits: Limits | None = None) -> tuple[Metafile, EnhancedMetafile | None]:
