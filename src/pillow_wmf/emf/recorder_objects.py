@@ -49,10 +49,13 @@ from .recorder_regions import Regions
 from .recorder_state import NULL_BRUSH, NULL_PEN, RecordedObject
 
 
-def _dib_brush(slot: int, usage: int, block: tuple[bytes, bytes], marker: bytes):
-    """The record of a brush of a DIB."""
-    values = {"object_index": slot, "usage": usage}
-    return offset_record(bitmaps.CreateDIBPatternBrushPt, values, block, lead=marker)
+def _dib_brush(
+    usage: int, block, marker: bytes = BRUSH_MARKER, *, cls=bitmaps.CreateDIBPatternBrushPt
+) -> RecordedObject:
+    """A brush that is recorded with its bitmap."""
+    return RecordedObject(
+        "brush", lambda slot: offset_record(cls, {"object_index": slot, "usage": usage}, block, lead=marker)
+    )
 
 
 class Objects(Regions):
@@ -194,7 +197,7 @@ class Objects(Regions):
         if pattern is None:
             # One of 24 bits with DIB_PAL_INDICES doesn't draw either.
             block = dib_header(1, 1, 24, image_size=4), bytes(4)
-            return RecordedObject("brush", lambda slot: _dib_brush(slot, 2, block, BRUSH_MARKER))
+            return _dib_brush(2, block)
         size = pattern.width, pattern.height
         data = Image.frombytes("RGB", size, pattern.rows(0, pattern.height)).tobytes("raw", "BGRX")
         return self._device_brush(Bitmap16Layout(*size, 32, 4 * size[0], data, 0, device=32, complete=True))
@@ -202,11 +205,8 @@ class Objects(Regions):
     @staticmethod
     def _device_brush(layout) -> RecordedObject:
         """A brush of a bitmap in a device format; a 32-bit one is recorded as a bit-field DIB pattern."""
-        cls, usage = (bitmaps.CreateMonoBrush, 2) if layout.device == 1 else (bitmaps.CreateDIBPatternBrushPt, 0)
         block = device_pattern(layout)
-        return RecordedObject(
-            "brush", lambda slot: offset_record(cls, {"object_index": slot, "usage": usage}, block, lead=BRUSH_MARKER)
-        )
+        return _dib_brush(2, block, cls=bitmaps.CreateMonoBrush) if layout.device == 1 else _dib_brush(0, block)
 
     def _record_create_dib_pattern_brush(self, a, state, records):
         if a["style"] == BS_PATTERN:
@@ -223,9 +223,7 @@ class Objects(Regions):
         if self._as_windows and usage == DIB_PAL_INDICES and info_depth(block[0]) in (16, 32):
             self._created(state, RecordedObject("brush"))  # Windows keeps no such brush.
             return
-        marker = pattern_marker(a["bitmap"], usage)
-
-        self._created(state, RecordedObject("brush", lambda slot: _dib_brush(slot, usage, block, marker)))
+        self._created(state, _dib_brush(usage, block, pattern_marker(a["bitmap"], usage)))
 
     def _entries(self, palette) -> tuple:
         """The entries as GDI writes them, without flags; but an explicit one, which draws black, has to stay one."""
