@@ -20,6 +20,7 @@ from .constants import (
     ETO_RTLREADING,
     GM_ADVANCED,
     OPAQUE,
+    TA_CENTER,
 )
 from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
@@ -425,4 +426,33 @@ class TextPreparation(LanguagePackText):
                 )
             else:
                 box = (math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys)))
-        return characters, advances, box, layout.position, layout.fixed_position, layout.borrowed
+        position, fixed_position = layout.position, layout.fixed_position
+        plain = not args.get("advances") and not has_complex(
+            characters, self._resolve_font(self._current_font()), False
+        )
+        if as_windows and position is not None and layout.extents and plain:
+            position, fixed_position = self._recorded_end(args, position, fixed_position, layout.extents[-1])
+        return characters, advances, box, position, fixed_position, layout.borrowed
+
+    def _recorded_end(self, args, end, fixed_end, length):
+        """Where a recording DC leaves the current position.
+
+        Plain outline text along an axis moves it by the whole width that is
+        reported, to a logical point. Other text ends where it does when drawn.
+        """
+        request, text_state = self._current_font(), self.state.text_state
+        face = self._resolve_font(request)
+        if (
+            not face.outline
+            or face.turned is not None
+            or request.escapement % 900
+            or (request.escapement - request.orientation) % 3600
+            or text_state.character_extra
+            or any(text_state.justification)
+            or self.alignment.horizontal == TA_CENTER
+        ):
+            return end, fixed_end
+        start = list(self._reference_point(args, True)[0])
+        axis = request.escapement // 900 % 2
+        start[axis] += math.copysign(length, end[axis] - start[axis])
+        return tuple(start), None
