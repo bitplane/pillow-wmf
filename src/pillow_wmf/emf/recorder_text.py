@@ -61,7 +61,8 @@ class Texts(RecorderBase):
     def _text_record(self, state, x, y, units, options, rectangle, advances, bounds):
         data = b"".join(ord(unit).to_bytes(2, "little") for unit in units)
         data += bytes(-len(data) % 4)
-        dx_offset = 0x4C + len(data)
+        # A font of no size, or of one past any range, gives no advances.
+        dx_offset = 0x4C + len(data) if advances or not units else 0
         data += b"".join(struct.pack("<i", value) for value in advances)
         return text.ExtTextOutW(
             bounds or EMPTY_BOX,

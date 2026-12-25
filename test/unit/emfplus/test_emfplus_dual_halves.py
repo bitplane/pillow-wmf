@@ -7,15 +7,24 @@ import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import emf, render
-from pillow_wmf.constants import R2_XORPEN
+from pillow_wmf.constants import PS_DASH, PS_INSIDEFRAME, R2_XORPEN, SRCCOPY
+from pillow_wmf.emf.bitmaps import SetDIBitsToDevice, StretchBlt
+from pillow_wmf.emf.dib import DIB_PAL_INDICES
 from pillow_wmf.emf.fixed import Rectangle
 from pillow_wmf.emf.variable import Comment, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
-from pillow_wmf.emfplus.constants import CompositingMode, MetafileType, PixelFormat, RecordType, WrapMode
+from pillow_wmf.emfplus.brushes import SolidBrush
+from pillow_wmf.emfplus.constants import CompositingMode, MetafileType, PixelFormat, RecordType, UnitType, WrapMode
+from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.encodings import ClipRects
+from pillow_wmf.emfplus.fixed import Restore, Save
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import ImageAttributes
+from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
-from pillow_wmf.gdi import UnsupportedOperation
+from pillow_wmf.emfplus.system import SetTSClip, SetTSGraphics
+from pillow_wmf.emfplus.writer import Writer
+from pillow_wmf.gdi import BitmapData, UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 
 SIDE = 161
@@ -212,3 +221,127 @@ def test_a_colour_beside_an_image_may_be_above_its_alpha(place, color):
     attributes = ImageAttributes(WrapMode.CLAMP, color)
     recorder.draw_image(PIXELS, place, (-10, -10, 40, 40), attributes=attributes)
     assert apart(recorder) < 1
+
+
+def by_gdi(*steps, change=lambda record: record):
+    """A metafile without EMF+ records."""
+    recorder = emf.Recorder(device=WHOLE["device"])
+    for step in steps:
+        step(recorder)
+    file = recorder.metafile(frame=WHOLE["frame"])
+    return MetafileImage(MetafileType.EMF, replace(file, records=tuple(map(change, file.records))).to_bytes())
+
+
+def bitmap(width, height, depth=32):
+    row = b"".join(
+        (0x0010 << 8 * (x % 2) | 0x408000 * (x % 3)).to_bytes(4, "little")[: depth // 8] for x in range(width)
+    )
+    row += bytes(-len(row) % 4)
+    return BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, *[0] * 6) + row * abs(height))
+
+
+def shapes(dc):
+    dc.select_object(dc.create_brush(0, 0x3060C0, 0))
+    dc.ellipse(10, 10, 90, 70)
+    dc.select_object(dc.create_brush(2, 0x207000, 4))
+    dc.rectangle(60, 50, 140, 140)
+
+
+def pen(style, width, extent=160):
+    def draw(dc):
+        dc.set_map_mode(8)
+        dc.set_window_extent(extent, extent)
+        dc.set_viewport_extent(160, 160)
+        dc.select_object(dc.create_pen(style, width, 0x0000C0))
+        size = extent // 16
+        dc.rectangle(size, size, 14 * size, 9 * size)
+        dc.move_to(size, 11 * size)
+        dc.line_to(14 * size, 14 * size)
+
+    return draw
+
+
+def patterned(depth):
+    def draw(dc):
+        dc.select_object(dc.create_dib_pattern_brush(5, DIB_PAL_INDICES, bitmap(8, 8, depth)))
+        dc.rectangle(20, 20, 120, 120)
+
+    return draw
+
+
+def patterned_pen(dc):
+    header = struct.pack("<IiiHHIIiiII", 40, 8, 8, 1, 1, *[0] * 6) + bytes((0, 0, 0, 0, 255, 255, 255, 0))
+    dots = BitmapData("dib", header + bytes((0xF0, 0, 0, 0)) * 4 + bytes((0x0F, 0, 0, 0)) * 4)
+    dc.select_object(dc.ext_create_pen(0x10000, 20, 0, brush_style=3, bitmap=dots))
+    dc.rectangle(20, 20, 120, 120)
+
+
+def enlarged(dc):
+    dc.stretch_dib(10, 10, 130, 120, 0, 0, 9, 7, SRCCOPY, 0, bitmap(9, 7))
+
+
+def transferred(dc):
+    dc.dib_stretch_blt(10, 10, 100, 90, 0, 0, 9, 7, SRCCOPY, bitmap(9, 7))
+
+
+def device_lines(dc):
+    dc.set_dib_to_device(10, 10, 60, 50, 0, 0, 0, 50, 0, bitmap(60, 50))
+
+
+def sized(width, height):
+    """Give the bitmaps of records another size."""
+
+    def change(record):
+        if not isinstance(record, StretchBlt | SetDIBitsToDevice):
+            return record
+        start = record.data.index(struct.pack("<I", 40))
+        size = struct.pack("<ii", width, height)
+        return replace(record, data=record.data[: start + 4] + size + record.data[start + 12 :])
+
+    return change
+
+
+def elsewhere(record):
+    return replace(record, bounds=(500, 500, 520, 520)) if isinstance(record, Polygon16) else record
+
+
+PLAYED = {
+    "shapes": by_gdi(shapes),
+    "further than its frame": by_gdi(shapes, lambda dc: dc.rectangle(-500, 100, 1000, 120)),
+    "wide dashes": by_gdi(pen(PS_DASH, 5)),
+    "dashes of a wide unit": by_gdi(pen(PS_DASH, 1, 32)),
+    "inside the frame": by_gdi(pen(PS_INSIDEFRAME, 9)),
+    "a brush of 16 bits": by_gdi(shapes, patterned(16)),
+    "a brush of 32 bits": by_gdi(shapes, patterned(32)),
+    "a pen of a pattern": by_gdi(shapes, patterned_pen),
+    "bounds elsewhere": by_gdi(shapes, lambda dc: dc.polygon(((20, 90), (120, 20), (70, 130))), change=elsewhere),
+    "a large bitmap": by_gdi(enlarged),
+    "a bitmap without columns": by_gdi(shapes, transferred, change=sized(0, 7)),
+    "a bitmap without rows": by_gdi(shapes, transferred, change=sized(9, 0)),
+    "lines without a height": by_gdi(shapes, device_lines, change=sized(60, 0)),
+}
+
+
+@pytest.mark.parametrize("place", (UPRIGHT, TURNED), ids=("upright", "turned"))
+@pytest.mark.parametrize("image", PLAYED.values(), ids=PLAYED)
+def test_the_records_of_gdi_in_a_metafile_look_as_gdi_plus_plays_them(image, place):
+    assert apart(showing(image, place)) < 1
+
+
+@pytest.mark.parametrize("width", (0.7, 1.3, 3.0))
+@pytest.mark.parametrize("unit", (UnitType.PIXEL, UnitType.POINT, UnitType.MILLIMETER))
+def test_a_line_that_gdi_plus_widens_to_nothing_is_none_for_gdi(unit, width):
+    def draw(recorder):
+        recorder.draw_rectangle(Pen(width, SolidBrush(RED), unit), (20, 20, 90, 70))
+
+    assert apart(showing(metafile(draw), UPRIGHT)) < 0.1
+
+
+def test_the_state_of_a_terminal_server_is_in_pixels_of_its_metafile():
+    writer = Writer()
+    writer.add(Save(0), SetTSGraphics(0, 0, 0, 0, (0, 0), 4, 0, 0, (0.5, 0.0, 0.0, 0.5, 40.0, 30.0)))
+    writer.add(FillRects(BLUE, ((0, 0, 100, 80),), color_brush=True), Restore(0))
+    writer.add(SetTSClip(ClipRects.integers([(20, 100, 100, 40)])))
+    writer.add(FillRects(RED, ((0, 0, 160, 160),), color_brush=True))
+    file = writer.metafile(bounds=(0, 0, 159, 159), frame=WHOLE["frame"], device=WHOLE["device"])
+    assert apart(showing(MetafileImage(MetafileType.EMF_PLUS_ONLY, file.to_bytes()), UPRIGHT)) < 0.1

@@ -18,7 +18,7 @@ from pillow_wmf.constants import BS_DIBPATTERN, BS_PATTERN, SRCCOPY
 from pillow_wmf.emf.bitmaps import ExtCreatePen, MaskBlt, StretchDIBits
 from pillow_wmf.emf.constants import CommentIdentifier, PublicComment
 from pillow_wmf.emf.variable import Comment
-from pillow_wmf.emfplus import Recoloring, Recorder
+from pillow_wmf.emfplus import Recoloring, Recorder, dual
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import MetafileType, UnitType
 from pillow_wmf.emfplus.drawing import DrawImagePoints
@@ -178,7 +178,7 @@ def test_blends_and_gradients_of_gdi_keep_their_colors_as_on_windows(name):
 def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
     windows = emf.Metafile.from_bytes((RECORDINGS / f"{name}-remap.emf").read_bytes())
     drawing = next(record for record in records(windows) if isinstance(record, DrawImagePoints))
-    recorder = Recorder(frame=windows.header.frame, dual=True)
+    recorder = Recorder(frame=windows.header.frame)
     recorder.draw_image(
         fixture(f"{name}-unit.emf"),
         tuple(drawing.points.coordinates),
@@ -186,7 +186,8 @@ def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
         recolor=CHANGES["remap"],
     )
     recorder.fill_rectangles(0xFFFF0000, [(100.0, 100.0, 10.0, 10.0)])
-    ours, theirs = (picture(file.to_bytes(), playback="gdi") for file in (recorder.metafile(), windows))
+    made = dual(recorder.metafile(), as_windows=True)
+    ours, theirs = (picture(file.to_bytes(), playback="gdi") for file in (made, windows))
     assert ours.tobytes() == theirs.tobytes()
 
 

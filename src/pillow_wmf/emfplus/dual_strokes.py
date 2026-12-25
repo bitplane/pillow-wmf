@@ -9,7 +9,7 @@ from ..emf.recorder import NULL_BRUSH
 from . import aliased
 from .areas import UNLIMITED, Area, Box
 from .brushes import HatchBrush
-from .constants import LineCap, LineJoin
+from .constants import PER_INCH, LineCap, LineJoin
 from .dashes import dashed
 from .dual_bitmaps import color_bitmap, multiplied, on_paper, opaque, over_paper
 from .dual_canvas import OPAQUE, SRCINVERT, Paint, gdi_color, pattern_level
@@ -18,7 +18,7 @@ from .dual_lines import SCALE, Lines, area_figures, finest_scale, shut_figure
 from .dual_refusals import NoRecords
 from .inks import PatternInk, SolidInk
 from .outline import DASH, KIND, Outline, bounds, polyline
-from .penstyle import PenStyle
+from .penstyle import HAIRLINE, PenStyle
 from .scan import flattened
 from .single import IDENTITY, Matrix, device_length, pixels_around, rounded
 from .state import State
@@ -312,6 +312,8 @@ class Strokes(Fills):
 
     def _thin(self, style: PenStyle, matrix: Matrix, state: State) -> bool:
         """Whether a line is about a pixel wide in every direction, as all of it is if it is narrower in one."""
+        if style.unit in PER_INCH:
+            return False  # GDI+ widens such a line to nothing.
         major, minor = self._widths(style, matrix, state)
         return minor < LEAST_WIDTH or major < 2
 
@@ -321,6 +323,8 @@ class Strokes(Fills):
             return self._width(style, state) * (_across(matrix) if style.world else 1.0)
         major, minor = self._widths(style, matrix, state)
         width = (major + minor) / 2
+        if not style.world and width <= HAIRLINE:
+            return min(width, 1.0)  # It has that many pixels in a picture of any size.
         return min(width, 1.0) if minor < LEAST_WIDTH else width  # Up to a pixel, wider only in a larger picture.
 
     @staticmethod

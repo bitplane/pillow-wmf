@@ -453,14 +453,11 @@ class _Conversion:
                 metafile = DualMetafile(
                     record, image, player.state, player.graphics, player.limits, as_windows=self.as_windows
                 )
-                records = self.fallback.draw_metafile(metafile)
+                records = self._turned_records(record, image, metafile) or self.fallback.draw_metafile(metafile)
         except UnsupportedOperation:
             if self.as_windows:
                 raise
-            box = (player.state.clip.area & Area(self.fallback.surface)).box
-            if box[0] < box[2] and box[1] < box[3]:
-                rows = metafile_rows(record, image, player, box)
-                self.writer.gdi(*self.fallback.draw_rows(rows, player.state, box))
+            self.writer.gdi(*self._drawn_records(record, image, self.fallback.surface))
             return
         self.writer.gdi(*records)
         if not metafile.shown:
@@ -472,6 +469,31 @@ class _Conversion:
             fixed.MultiplyWorldTransform(matrix=matrix, append=False),
             fixed.SetWorldTransform(matrix=astuple(player.state.coordinates.world)),
         )
+
+    def _turned_records(
+        self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage, metafile: DualMetafile
+    ) -> tuple:
+        """The pixels of a metafile that GDI+ gives to GDI turned. What GDI draws so isn't what it draws upright.
+
+        There are none for other metafiles, where nothing shows, or if they cannot be drawn here. ``as_windows`` the
+        metafile is drawn upright on a bitmap.
+        """
+        if self.as_windows or not metafile.shown or metafile.emf_plus or metafile.where.world is None:
+            return ()
+        try:
+            return self._drawn_records(record, image, metafile.box)
+        except UnsupportedOperation:
+            return ()
+
+    def _drawn_records(
+        self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage, limits: Box
+    ) -> tuple:
+        """The GDI records of the pixels that a metafile draws within these limits."""
+        state = self.player.state
+        box = (state.clip.area & Area(self.fallback.surface) & Area(limits)).box
+        if box[0] >= box[2] or box[1] >= box[3]:
+            return ()
+        return self.fallback.draw_rows(metafile_rows(record, image, self.player, box), state, box)
 
     def _record_clip(self) -> None:
         """Clip to a path, and undo that, which has no effect on what follows."""

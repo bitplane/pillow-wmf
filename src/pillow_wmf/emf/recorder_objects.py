@@ -113,7 +113,7 @@ class Objects(Regions):
                 return
             color = DIB_PAL_INDICES  # The bits as they are.
             info, bits = device_pattern(monochrome_layout(pattern))
-            if self.replaying:
+            if self.marks_pens:
                 info = BRUSH_MARKER + info[4:]
         elif a["bitmap"] is not None:
             if brush_style == BS_DIBPATTERN:
