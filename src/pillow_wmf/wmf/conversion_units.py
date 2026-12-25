@@ -66,6 +66,11 @@ class Units:
         (left, top), (right, bottom) = self.unit(left, top), self.unit(right, bottom)
         return min(left, right), min(top, bottom), max(left, right), max(top, bottom)
 
+    def near(self, edge, place):
+        """The unit nearest to a 28.4 place that still rounds to a pixel."""
+        first = edge * self.fineness - self.fineness // 2
+        return max(first, min(first + self.fineness - 1, place * self.fineness >> 4))
+
     @property
     def per_pixel(self):
         """How many units of the WMF a pixel is across and upright."""

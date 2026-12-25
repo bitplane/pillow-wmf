@@ -111,9 +111,9 @@ def _placeable(origin, extent, fineness, device):
 
 
 def _fineness(*sizes):
-    """How many units a pixel has, so that numbers twice as large as these many pixels still have 16 bits."""
+    """How many units a pixel has, so that as many pixels as these still have 16 bits."""
     reach = max(map(abs, sizes))
     fineness = FINEST
-    while fineness > 1 and 2 * reach * fineness > 0x7FFF:
+    while fineness > 1 and reach * fineness > 0x7FFF:
         fineness //= 2
     return fineness

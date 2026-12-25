@@ -134,6 +134,7 @@ class Target(RasterContext):
         self._shown = {}  # The records of the pen and the font that the WMF has selected.
         self._drawing = None  # The name of the call.
         self._flat = False  # The figure is a line.
+        self._clip_edges = {}, {}  # Where the edges of clips are in 28.4, by the pixels they became.
         self._outlined = False  # The WMF can't have the pen that the last record needs, so it takes its outlines.
         self.position = None  # The current position that the records so far give the WMF.
 
@@ -683,7 +684,16 @@ class Target(RasterContext):
             left, top, right, bottom = figure.box.advanced
             across, down = (max(axis) for axis in zip(*pen.vertices, strict=True))
             edges = -(across - left >> 4), -(down - top >> 4), (right + across >> 4) + 1, (bottom + down >> 4) + 1
-        return dict(zip(("left", "top", "right", "bottom"), self.units.box(*edges), strict=True))
+        if self.units.fineness == 1:
+            box = self.units.box(*edges)
+        else:
+            meant = figure.box.advanced
+            if meant is None:
+                corners = self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"])))
+                (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
+                meant = left, top, right, bottom
+            box = [self.units.near(edge, place) for edge, place in zip(edges, meant, strict=True)]
+        return dict(zip(("left", "top", "right", "bottom"), box, strict=True))
 
     @property
     def _clockwise(self):
@@ -873,20 +883,26 @@ class Target(RasterContext):
             ]
         return records
 
+    def note_clip_edges(self, points):
+        """Remember where the corners of a clip are in 28.4, as it only keeps their pixels."""
+        for edges, places in zip(self._clip_edges, zip(*points, strict=True), strict=True):
+            edges.update((place + 8 >> 4, place) for place in places)
+
     def _clip_record(self, record, box):
-        if (
-            self.units.page is not None
-            or self.units.ahead is not None
-            and not self.as_windows
-            or self.units.fineness > 1
-        ):
-            # The farthest edges have no numbers in units this small.
+        # The farthest edges have no numbers in units this small.
+        if self.units.fineness > 1:
+            places = (edges.get(edge, 16 * edge) for edge, edges in zip(box, self._clip_edges * 2, strict=True))
+            box = [self.units.near(edge, place) for edge, place in zip(box, places, strict=True)]
+            box = (max(-0x8000, min(0x7FFF, edge)) for edge in box)
+        elif self.units.page is not None or self.units.ahead is not None and not self.as_windows:
             box = (max(-30000, min(30000, edge)) for edge in self.units.box(*box))
         left, top, right, bottom = ((edge + 0x8000 & 0xFFFF) - 0x8000 for edge in box)
         return record(left=left, top=top, right=right, bottom=bottom)
 
     def _apply_intersect_clip_rect(self, call, prepared, result):
-        clip = self._state.clip
+        clip, a = self._state.clip, call.kwargs
+        if self.units.fineness > 1 and not self.mapping.rotated:
+            self.note_clip_edges(self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"]))))
         RasterContext._apply_intersect_clip_rect(self, call, prepared, result)
         if self._state.clip is not clip:
             self.write_clip()
@@ -905,6 +921,9 @@ class Target(RasterContext):
 
     def _apply_select_clip_path(self, call, prepared, result):
         clip = self._state.clip
+        if self.units.fineness > 1 and self._completed_path():
+            for figure in self._state.path_figures(close=True):
+                self.note_clip_edges(figure.flattened().vertices)
         super()._apply_select_clip_path(call, prepared, result)
         if self._state.clip is not clip:
             self.write_clip()

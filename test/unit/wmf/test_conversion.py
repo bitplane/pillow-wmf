@@ -215,6 +215,40 @@ def test_a_curve_stays_round_when_it_is_enlarged(script):
     assert sum(map(int.__ne__, drawing, original)) < 1500  # Of about 290,000, and 7,495 for a circle of whole pixels.
 
 
+def enlarged(script, *records, box=(0, 0, 24, 24), **options):
+    """How many of 230,400 pixels differ from a picture of 24 pixels with these records, 20 times as large."""
+    metafile = Metafile.from_bytes(script["emf"](*records, box=box, **options))
+    assert drawn(metafile, (24, 24)) == drawn(wmf.from_emf(metafile, embed=False), (24, 24))
+    drawing, original = (
+        drawn(each, (480, 480)).tobytes()[::3] for each in (wmf.from_emf(metafile, embed=False), metafile)
+    )
+    return sum(map(int.__ne__, drawing, original))
+
+
+HALVES = fixed.SetMapMode(8), fixed.SetWindowExtEx(48, 48), fixed.SetViewportExtEx(24, 24)
+
+
+def test_a_box_keeps_its_place_between_pixels_when_it_is_enlarged(script):
+    no_pen = fixed.SelectObject(0x80000008)
+    assert (
+        enlarged(script, *HALVES, *script["brush"](), no_pen, fixed.Rectangle(9, 11, 33, 31)) < 9000
+    )  # And 16,679 for whole pixels.
+
+
+@pytest.mark.parametrize("kind", ["rectangle", "path", "region"])
+def test_a_clip_keeps_its_place_between_pixels_when_it_is_enlarged(script, kind):
+    box, options = (9, 11, 33, 31), {}
+    if kind == "rectangle":
+        clip = (fixed.IntersectClipRect(*box),)
+    elif kind == "path":
+        clip = fixed.BeginPath(), fixed.Rectangle(*box), fixed.EndPath(), fixed.SelectClipPath(5)
+    else:  # It has the pixels of the EMF's device, which are smaller here.
+        clip = (variable.ExtSelectClipRgn(5, script["region"]((27, 33, 105, 96))),)
+        options = {"device": script["PRINTER"], "box": (0, 0, 150, 150)}
+    after = *script["brush"](), fixed.Rectangle(-10, -10, 60, 60)
+    assert enlarged(script, *HALVES, *clip, *after, **options) < 700  # And up to 8,600 for clips of whole pixels.
+
+
 @pytest.mark.parametrize("left, top", [(12000, 11000), (-20000, 300), (31000, -32000)])
 def test_a_picture_far_from_the_origin_is_as_fine_as_one_near_it(script, left, top):
     near, far = (wmf.from_emf(tiny(script, *corner), embed=False) for corner in ((0, 0), (left, top)))

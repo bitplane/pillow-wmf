@@ -13,6 +13,7 @@ from ..emf import bitmaps as emf_bitmaps
 from ..emf import fixed as emf_fixed
 from ..emf import variable as emf_variable
 from ..emf.dib import DIB_PAL_COLORS, has_two_bits
+from ..emf.objects import region_rectangles
 from ..emf.player import HANDLERS, EmbeddedPlayback, Playback, culling_box, embedded_metafile, record_type
 from ..emf.text import SmallTextOut
 from ..gdi import UnsupportedOperation
@@ -54,6 +55,19 @@ class _Records:
         if handler is not None:
             return handler(self, index, record.kind, record) is not False
         return super().play_record(index, record)
+
+    def clip_region(self, index, kind, record):
+        across, skewed, turned, down, x, y = self.transform.fit
+        if record.region and self.backend.units.fineness > 1 and not (skewed or turned):
+            try:
+                rectangles = region_rectangles(record.region, transformed=True)
+            except FormatError:
+                return
+            corners = (corner for box in rectangles for corner in (box[:2], box[2:]))
+            self.backend.note_clip_edges(
+                [(round(16 * (h * across + x)), round(16 * (v * down + y))) for h, v in corners]
+            )
+        super().clip_region(index, kind, record)
 
     def create_object(self, index, kind, record):
         if not self.backend.as_windows:
@@ -253,6 +267,7 @@ OWN_HANDLERS = {
     emf_fixed.DeleteObject: Converter.free_object,
     **{record: Converter.create_object for record, handler in HANDLERS.items() if handler is Playback.create_object},
     emf_fixed.ExtFloodFill: Converter.flood_fill,
+    emf_variable.ExtSelectClipRgn: Converter.clip_region,
     emf_fixed.ResizePalette: Converter.change_palette,
     emf_variable.SetPaletteEntries: Converter.change_palette,
     emf_bitmaps.SetDIBitsToDevice: Converter.device_lines,
