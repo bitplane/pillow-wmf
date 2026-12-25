@@ -16,7 +16,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
 from pillow_wmf.bitmap_font import BitmapFontFace
@@ -406,6 +406,55 @@ def test_letters_that_no_font_of_a_wmf_has_are_drawn_as_outlines(make, script, f
         assert near(found, metafile, fonts)
 
 
+def far(first, second):
+    """The share of pixels that differ much from all those round the same place in the other picture, in percent."""
+    first, second = first.convert("L"), second.convert("L")
+    over = ImageChops.subtract(second, first.filter(ImageFilter.MaxFilter(3)))
+    under = ImageChops.subtract(first.filter(ImageFilter.MinFilter(3)), second)
+    histogram = ImageChops.lighter(over, under).histogram()
+    return 100 * sum(histogram[65:]) / sum(histogram)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "emf-text-transform-styles-unit",  # A font of no height under transforms that only turn or mirror.
+        "emf-text-record-scales-unit",
+        "emf-vertical-outlines",  # Letters of two bytes, or numbers of glyphs, with advances that the EMF hasn't.
+        "emf-vertical-boxes",
+        "emf-extreme-reflected",  # GDI cuts mirrored letters off, or leaves them out.
+        "emf-extreme-fonts",
+        "emf-malformed-text",  # Playback ends at a font of the wrong size.
+        "emf-transfer-refused-blends",  # Operations that need a brush without one, or that don't read their picture.
+        "emf-transfer-refused-sources",
+    ],
+)
+def test_a_sheet_is_the_same_as_a_wmf(fonts, name):
+    (path,) = (ROOT / "test").rglob(f"{name}.emf")
+    metafile = Metafile.from_bytes(path.read_bytes())
+    found = wmf.from_emf(metafile, embed=False, omissions=[], fonts=fonts)
+    assert far(*(render(each.to_bytes(), (128, 128), fonts=fonts) for each in (metafile, found))) < 0.05
+
+
+def test_a_stock_font_stays_upright_where_a_quarter_turn_leaves_it_so(make, script, fonts):
+    turned = fixed.SelectObject(0x8000000D), fixed.SetWorldTransform(0.0, 1.0, -1.0, 0.0, 90.0, 0.0)
+    found = wmf.from_emf(make(*turned, script["words"]("AB", mode=1)), embed=False, fonts=fonts)
+    texts = [record for record in found.records if isinstance(record, wmf_variable.CreateFontIndirect)]
+    assert texts[-1].font.escapement == 0
+
+
+def test_text_of_an_oem_font_is_written_for_one_of_ansi(make, script, fonts):
+    found = wmf.from_emf(make(*script["font"](charset=255), script["words"]("A\xc4\u20ac")), fonts=fonts)
+    made = [record.font.charset for record in found.records if isinstance(record, wmf_variable.CreateFontIndirect)]
+    (text,) = (record.text for record in found.records if isinstance(record, wmf_variable.ExtTextOut))
+    assert (made[-1], text) == (0, b"A\xc4\x80")
+
+
+def test_a_character_that_only_looks_alike_is_reported(make, script, fonts):
+    with pytest.raises(UnsupportedOperation, match="ufb03"):
+        wmf.from_emf(make(*script["font"](), script["words"]("A\ufb03B")), fonts=fonts)
+
+
 def test_letters_turned_against_their_line_are_drawn_as_outlines(make, script, fonts):
     metafile = make(*script["font"](escapement=300, orientation=0), script["words"]("ABC", y=80))
     assert near(wmf.from_emf(metafile, embed=False, fonts=fonts), metafile, fonts)
@@ -464,7 +513,7 @@ def test_text_turns_with_the_transform(make, script):
 @pytest.mark.parametrize(
     ("name", "reason"),
     [
-        ("text-surrogates", "code page"),
+        ("text-surrogates", "The font has no"),
     ],
 )
 def test_what_a_wmf_cannot_hold_is_reported(script, name, reason):

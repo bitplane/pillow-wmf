@@ -12,6 +12,7 @@ from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..color_adjustment import NEUTRAL
 from ..constants import (
     BLACKONWHITE,
+    BS_NULL,
     COLORONCOLOR,
     HALFTONE,
     RGN_AND,
@@ -22,7 +23,7 @@ from ..emf.dib import DIB_PAL_COLORS, DIB_PAL_INDICES, info_header
 from ..gdi import Call
 from ..mapping import Mapping, rounded
 from ..objects import BitmapData
-from ..paint import uses_source
+from ..paint import uses_brush, uses_source
 from ..palette import colorref
 from ..raster import RasterContext
 from ..surface import Surface
@@ -59,10 +60,13 @@ class Transfers:
             if not self.dc.as_windows:
                 self._stamp(call, self._transfer_corners(a))
             return
+        both = _both(a.get("rop", 0))
+        drawing = both if a.get("mask") else both[:1]
+        if not self.dc.as_windows and self.dc.state.brush.style == BS_NULL and any(map(uses_brush, drawing)):
+            return
         if not self.dc.as_windows and self._needs_picture(call):
             self._stamp(call, self._transfer_corners(a))
             return
-        both = a.get("rop", 0) & 0xFFFFFF, a.get("rop", 0) >> 8 & 0xFF0000
         if self.dc.as_windows and name == "mask_blt" and self._masks(a) and not any(map(uses_source, both)):
             a = a | {"source": None}
             call = Call(name, tuple(a.items()))
@@ -81,6 +85,8 @@ class Transfers:
         if name == "plg_blt" or name == "mask_blt" and (a["mask"] or self.dc.mapping.rotated):
             if self.dc.mapping.rotated or name == "plg_blt" or not self.dc.places.unscaled:
                 return True
+            if a["source"] is not None and not any(map(uses_source, _both(a["rop"]))):
+                return True  # A source that isn't read can be refused, or smaller than the mask.
             left, top, right, bottom = _around(self._transfer_corners(a))
             page = self.dc._bounds
             # A mask without a picture starts elsewhere where the page cuts it off.
@@ -636,6 +642,11 @@ def _with_colors(layout, colors):
     table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors)
     header = dib_header(layout.width, signed, layout.depth, colors=len(colors))
     return BitmapData("dib", header + table + bytes(layout.data[layout.offset : layout.offset + size]))
+
+
+def _both(rop):
+    """The operations of a MaskBlt where its mask is set and where it isn't."""
+    return rop & 0xFFFFFF, rop >> 8 & 0xFF0000
 
 
 def _around(corners):

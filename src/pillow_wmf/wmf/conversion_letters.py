@@ -25,16 +25,19 @@ from ..constants import (
     WINDING,
 )
 from ..face_metrics import character_glyph
+from ..font_scaler import driver_matrix
 from ..gdi import UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import UnicodeText
 from ..palette import colorref
 from ..raster import RasterContext
+from ..text import DEFAULT_FONT
 from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS
 from ..text_layout import TextLayout
 from ..text_preparation import text_path_figures
 from . import fixed, variable
 from .conversion_objects import NULL_PEN
+from .conversion_reach import area_within
 
 SHIFTJIS_CHARSET = 128
 # The ideographs of all are in the code page of the first, so that texts beside each other get one font.
@@ -129,7 +132,7 @@ class Letters:
         return [(left - (right - x) * share, top - (bottom - y) * share) for left, top in line]
 
     def prepared(self, run, form, options):
-        """A run with its outlines, or None if it needs them and a letter has none.
+        """A run with its outlines, or None if it needs them and the font has none.
 
         One in a font that isn't that of the text gets the place of its baseline instead, as it may be higher.
         """
@@ -141,12 +144,15 @@ class Letters:
             for left, top, glyph in layout.glyphs[:1] if layout else ():
                 return replace(run, place=place(left - glyph.bearing[0], top - glyph.bearing[1]), based=True)
             return run
-        if layout is None or not all(glyph.index for _, _, glyph in layout.glyphs):
+        if layout is None:
             return None
         figures = text_path_figures(replace(layout, background=None), None, 0)
         if figures is None or not all(figure.closed for figure in figures):
             return None  # Of a raster font, or the strokes of a vector font.
         outlines = _polygons([place(x / 16, y / 16) for x, y in figure.vertices] for figure in figures)
+        missing = "".join(letter for letter in run.text if not _has(face, letter))
+        if missing and not all(glyph.index for _, _, glyph in layout.glyphs):
+            self.dc.lose(f"The font has no {ascii(missing)}, which another may have")
         return replace(run, outlines=outlines)
 
     def _enlarged(self, run, form, options):
@@ -184,13 +190,10 @@ class Letters:
         Its letters are where they are in the ``layout`` that the EMF has, but have no hints.
         """
         dc = self.dc
-        try:
-            _, _, em = dc._text_preparation().device_em()
-        except UnsupportedOperation:
-            return None
+        em = self._em(dc)
         if em is None or layout is None:
             return None
-        zoom = ceil(OUTLINE_EM / max(1, hypot(*em[1])))
+        zoom = ceil(OUTLINE_EM / max(1, hypot(*em[1::2])))
         mapping = dc.mapping
         state = dc.state.snapshot()
         extent = tuple(size * zoom for size in mapping.viewport_extent)
@@ -201,7 +204,10 @@ class Letters:
             viewport_origin=(0, 0),
             world=(*mapping.world[:4], 0.0, 0.0),
         )
-        state.text_state = replace(state.text_state, alignment=state.text_state.alignment & ~TA_UPDATECP)
+        font = state.text_state.font
+        if not font or not font.height:  # The default height is the same whatever the page does.
+            font = replace(font or dc.fonts.default_font or DEFAULT_FONT, height=-dc._text_preparation().em_height())
+        state.text_state = replace(state.text_state, alignment=state.text_state.alignment & ~TA_UPDATECP, font=font)
         context = RasterContext.measuring(state, fonts=dc.fonts)
         context._font_xform = dc._font_xform and tuple(scale * zoom for scale in dc._font_xform)
         options = a["options"] & ~(ETO_OPAQUE | ETO_CLIPPED)
@@ -209,7 +215,8 @@ class Letters:
             large, _ = context.prepare_text(a | {"x": 0, "y": 0, "options": options, "rectangle": None})
         except UnsupportedOperation:
             return None
-        if len(large.glyphs) != len(layout.glyphs):
+        shape = _between(self._em(context), em)
+        if len(large.glyphs) != len(layout.glyphs) or shape is None:
             return None
         origin = tuple(Fraction(value, 16) for value in mapping.fixed_point(a["x"], a["y"]))
         start = tuple(Fraction(value, 16) for value in state.mapping.fixed_point(0, 0))
@@ -218,21 +225,40 @@ class Letters:
             return tuple(to + (value - by) / zoom for to, value, by in zip(origin, point, start, strict=True))
 
         shifts = [
-            tuple(ours - theirs for ours, theirs in zip(_pen(own), place(_pen(glyph)), strict=True))
+            tuple(ours - theirs for ours, theirs in zip(pen(own), place(pen(glyph)), strict=True))
             for own, glyph in zip(layout.glyphs, large.glyphs, strict=True)
         ]
         moved = any(abs(value) > DRIFT for shift in shifts for value in shift)
         polygons = []
-        for glyph, shift in zip(large.glyphs, shifts, strict=True):
+        for glyph, shift, own in zip(large.glyphs, shifts, layout.glyphs, strict=True):
             figures = text_path_figures(TextLayout(glyphs=(glyph,)), None, 0)
             if figures is None or not all(figure.closed for figure in figures):
                 return None
-            across, down = shift if moved else (0, 0)
+            start_x, start_y = pen(glyph)
+            left, top = place((start_x, start_y))
+            if moved:
+                left, top = left + shift[0], top + shift[1]
+            box = _cutting(own)
             for figure in figures:
-                points = (place((Fraction(x, 16), Fraction(y, 16))) for x, y in figure.vertices)
-                polygons.append([(x + across, y + down) for x, y in points])
+                points = ((Fraction(x, 16) - start_x, Fraction(y, 16) - start_y) for x, y in figure.vertices)
+                points = [(left + x * shape[0] + y * shape[1], top + x * shape[2] + y * shape[3]) for x, y in points]
+                polygons.append((area_within(points, *box) or [(left, top)]) if box else points)
         polygons += layout.decorations  # The others are too thin for a pixel.
         return _polygons(map(dc.units.exact, polygon) for polygon in polygons)
+
+    @staticmethod
+    def _em(dc):
+        """The matrix that takes an em of the font a DC has to the pixels that its letters are drawn with, or None."""
+        try:
+            _, face, em = dc._text_preparation().device_em()
+        except UnsupportedOperation:
+            return None
+        if em is None:
+            return None
+        units = face.units_per_em
+        across, up, _ = em
+        matrix, _, _ = driver_matrix([Fraction(value) / units for value in (across[0], up[0], across[1], up[1])], units)
+        return [Fraction(value) * units for value in matrix]
 
     def draw(self, runs, form, options, box):
         """Draw prepared runs, with the bytes and the advances of those that have a charset."""
@@ -313,10 +339,30 @@ def _has(face, letter):
     return face is None or character_glyph(face, letter, None) != 0
 
 
-def _pen(placed):
+def pen(placed):
     """Where the pen is for a glyph of a layout."""
     left, top, glyph = placed
     return left - glyph.bearing[0], top - glyph.bearing[1]
+
+
+def _cutting(placed):
+    """The corners of the box that GDI shows a glyph in, if that cuts it."""
+    left, top, glyph = placed
+    if glyph.clip is None:
+        return None
+    low, high = glyph.clip[:2], glyph.clip[2:]
+    ends = left + glyph.size[0], top + glyph.size[1]
+    return (low, high) if low[0] > left or low[1] > top or high[0] < ends[0] or high[1] < ends[1] else None
+
+
+def _between(first, second):
+    """The matrix that takes what the first one makes of something to what the second makes of it, or None."""
+    a, b, c, d = first or (0, 0, 0, 0)
+    area = a * d - b * c
+    if not area:
+        return None
+    inverse = d / area, -b / area, -c / area, a / area
+    return [second[row] * inverse[at] + second[row + 1] * inverse[at + 2] for row in (0, 2) for at in (0, 1)]
 
 
 def _polygons(figures):

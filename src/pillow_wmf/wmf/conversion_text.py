@@ -7,6 +7,7 @@ from itertools import accumulate, pairwise
 from math import hypot
 from unicodedata import normalize
 
+from ..bitmap_font import OEM_CHARSET
 from ..clip import PolygonRegion
 from ..constants import (
     ETO_CLIPPED,
@@ -27,7 +28,7 @@ from ..raster import RasterContext
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
-from .conversion_letters import DRIFT, Letters, codepage, whole_point
+from .conversion_letters import DRIFT, Letters, codepage, pen, whole_point
 from .conversion_reach import LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
 
@@ -108,14 +109,17 @@ class Texts:
                 return
         for reason in lost:
             self.dc.lose(reason)
-        self.dc.show_font(form)
         page = self._page()
+        if form.charset == OEM_CHARSET and isinstance(text, UnicodeText) and not text.text.isascii():
+            face = self.letters.face()
+            if face is not None and not face.outline:
+                page = 437
+            else:  # The code page of OEM text is up to who plays the file, more than that of others.
+                form = replace(form, charset=0)
+        self.dc.show_font(form)
         lacked = self._lacked(text, page)
-        if not lacked:
-            data, steps = self._encoded(text, steps, page)
         if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
             page, lacked = codepage(charset), ()
-            data, steps = self._encoded(text, steps, page)
             form = replace(form, charset=charset)
             self.dc.show_font(form)
         if not steps:
@@ -125,11 +129,11 @@ class Texts:
             if lacked or spaced or rotated or self._strays(a, layout, form):
                 steps = measured
         with self._ground(a, options, rectangle) as (options, box):
-            runs = ()
+            runs, apart = (), ()
             if lacked:
                 runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
                 apart = {place for run in runs for place in range(run.start, run.end)}
-                data, steps = self._encoded(text, steps, page, apart)
+            data, steps = self._encoded(text, steps, page, apart)
             left, top = self.dc.places.at(x, y)
             advances = self._spaced(x, y, steps, along, options)
             self.dc.write(variable.ExtTextOut(left, top, data, options, box, advances))
@@ -209,7 +213,7 @@ class Texts:
         if not isinstance(text, UnicodeText):
             return ()
         if page is not None:
-            return [place for place, character in enumerate(text.text) if _character(character, page) is None]
+            return [place for place, character in enumerate(text.text) if _exact(character, page) is None]
         face = self.letters.face()
         if face is None or self.dc.fonts.symbolic(face):
             return ()
@@ -265,19 +269,23 @@ class Texts:
         """Whether the letters of a line without advances lie elsewhere with the WMF's font, which rounds them anew."""
         if layout is None or max(abs(form.height), abs(form.width)) > 0x7FFF:
             return False
+        x, y = self.dc.places.at(a["x"], a["y"])
+        a = a | {"x": x, "y": y, "options": 0}
         page = self.dc.units.page or Mapping(
             window_extent=(self.dc.units.fineness,) * 2, viewport_extent=(1, 1), device=self.dc.units.device
         )
         state = self.dc.state.snapshot()
         state.mapping = replace(page, graphics_mode=GM_COMPATIBLE)
         context = RasterContext.measuring(state, fonts=self.dc.fonts)
+        context.set_text_character_extra(0)
         context.select_object(context.create_font(form))
-        x, y = self.dc.places.at(a["x"], a["y"])
-        placed, _ = context.prepare_text(a | {"x": x, "y": y, "options": 0, "rectangle": None})
+        placed, _ = context.prepare_text(a | {"rectangle": None})
         if len(placed.glyphs) != len(layout.glyphs):
             return True
-        pairs = zip(placed.glyphs, layout.glyphs, strict=True)
-        return any(abs(ours[0] - theirs[0]) > DRIFT for ours, theirs in pairs)
+        return any(
+            abs(pen(ours)[0] - pen(theirs)[0]) > DRIFT
+            for ours, theirs in zip(placed.glyphs, layout.glyphs, strict=True)
+        )
 
     def _spaced(self, x, y, steps, along, options):
         """The advances of a line, or of a part of it that starts here."""
@@ -333,14 +341,18 @@ def _square(corners):
     return x0 == x1 and y1 == y2 or y0 == y1 and x1 == x2
 
 
+def _exact(character, page):
+    """A character in a code page, or None."""
+    try:
+        return character.encode(f"cp{page}")
+    except UnicodeEncodeError:
+        return None
+
+
 def _character(character, page):
     """A character in a code page, or one that stands for the same, or None."""
     code = ord(character)
     if page is None:
         return bytes((code & 0xFF if code >> 8 in (0, 0xF0) else 0,))
-    for form in (character, normalize("NFKD", character)[:1]):
-        try:
-            return form.encode(f"cp{page}")
-        except UnicodeEncodeError:
-            pass
-    return None
+    data = _exact(character, page)
+    return _exact(normalize("NFKD", character)[:1], page) if data is None else data
