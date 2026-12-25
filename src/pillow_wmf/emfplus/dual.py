@@ -285,7 +285,8 @@ class _Conversion:
             as_windows,
         )
         self.program = Program(self.fallback)
-        self.player.state = State(Coordinates(device=Device.of(header)), clip=Clipping.within(UNLIMITED))
+        clip = Clipping.within(UNLIMITED, None if as_windows else self.fallback.surface)
+        self.player.state = State(Coordinates(device=Device.of(header)), clip=clip)
         self.writer = Writer(dual=True)
         self.places = ObjectPlaces()
         self.effect: system.SerializableObject | None = None  # Until the drawing that it is for.

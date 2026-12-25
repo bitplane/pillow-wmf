@@ -356,7 +356,7 @@ class Fills(Canvas):
         # In a metafile that is drawn as an image, Windows fills as far as the device goes.
         far = (0, 0, *self.gdi.device.pixels) if self.as_windows and self.within else self.surface
         try:
-            area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(far)
+            area = region_area(region, state.coordinates.matrix, far) & Area(far)
         except UnknownNode:
             return
         self._fill_area(area, color, state)

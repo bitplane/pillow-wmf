@@ -52,7 +52,7 @@ from ..raster import RasterContext
 from ..wmf.bitmaps import StretchDib
 from ..world import MWT_LEFTMULTIPLY
 from . import dib_scaling
-from .areas import UNLIMITED, Area, Box
+from .areas import Area, Box
 from .clipping import Clipping, Shape
 from .constants import MetafileType, UnitType
 from .coordinates import Coordinates, Device
@@ -711,7 +711,8 @@ class DualMetafile:
             if self.emf_plus:
                 # They are drawn as if the metafile began at the origin. In the files of Windows they are within the
                 # clip, wherever that goes there, though GDI has that already.
-                clip = self.clip if self.as_windows else Clipping.within(UNLIMITED)
+                around = self.outer and self.outer.transform.fit
+                clip = self.clip if self.as_windows else self.clip.nested(records.transform.fit, around)
                 within = Drawings(
                     self.metafile, self.graphics, self.limits, clip, Coordinates(), records, surface=self.surface
                 )
