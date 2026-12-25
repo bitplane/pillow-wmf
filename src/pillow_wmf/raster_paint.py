@@ -1,7 +1,7 @@
 """Pixel painting against a surface and explicitly supplied drawing state."""
 
 from bisect import bisect_right
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from functools import cache, cached_property, lru_cache, partial, reduce
 from itertools import chain, islice, pairwise, repeat, starmap
@@ -13,7 +13,7 @@ from PIL import Image, ImageChops, ImageMath
 from .bitmap import DIBLayout
 from .blit import BlitAxis, SampleReducer, StretchAxis, clipped_samples
 from .budget import charge_painting, recall
-from .clip import PAINTED_END_WORK
+from .clip import PAINTED_END_WORK, RegionMask
 from .constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -1118,6 +1118,11 @@ class RasterPainter:
         shape = self.widen_shape
         miter = miter or shape.join == JOIN_MITER
         return widened_box(box, self.state.stroke_reach(miter=miter)) is not None
+
+    def stroke_region(self, paths: Iterable[DevicePath], *, miter=False) -> RegionMask:
+        """The pixels that a stroke covers."""
+        spans = self._stroke_spans(tuple(paths), miter=miter)
+        return RegionMask.from_rectangles(tuple((start, y, end, y + 1) for y, start, end in spans))
 
     def _stroke_spans(self, paths: tuple[DevicePath, ...], *, miter=False) -> list[tuple[int, int, int]]:
         """The row runs that a stroke covers, in the order of their rows and columns."""

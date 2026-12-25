@@ -17,12 +17,12 @@ class FineClips:
         self.dc = dc
         self.found = OrderedDict()
 
-    def add(self, before, after, contours, mode):
-        """Note what a clip becomes by a figure with corners in units of the WMF."""
+    def add(self, before, after, contours, mode, fill_mode=None):
+        """Note what a clip becomes by a figure with corners in units of the WMF, filled as the DC does or otherwise."""
         fineness = self.dc.units.fineness
         # A row is as the figure is near its middle.
         places = [[(16 * x, 16 * y * ROWS // fineness - 4) for x, y in contour] for contour in contours]
-        region = outline_region(places, self.dc.state.polygon_fill_mode)
+        region = outline_region(places, fill_mode or self.dc.state.polygon_fill_mode)
         if region is not None:
             self._change(before, after, region, mode)
 
