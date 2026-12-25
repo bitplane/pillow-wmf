@@ -98,6 +98,7 @@ import turned_transfer_fixtures
 import upright_cell_fixtures
 import usage_feature_fixtures
 import vertical_face_cases
+import vertical_question_fixtures
 import vertical_text_cases
 from emf_drawing import EXTENTS, Drawing
 from emfplus_fixtures import with_windows
@@ -472,6 +473,7 @@ def drawings():
     yield from fitted_text_cases.emf_cases()
     yield from large_arc_fixtures.cases()
     yield from bold_letter_fixtures.cases()
+    yield from vertical_question_fixtures.cases()
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
     yield from moves_fixtures.cases()
