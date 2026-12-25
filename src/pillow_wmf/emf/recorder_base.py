@@ -13,6 +13,7 @@ from ..limits import DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_GEOMETRY_POINTS, DEF
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, enlarged, rounded
 from ..numeric import float32, trunc_div
 from ..objects import PlayedSource
+from ..options import check_options
 from ..raster import RasterContext
 from ..raster_state import STATE_CALLS, TEXT_CALLS
 from ..text import FontCollection
@@ -100,6 +101,7 @@ class RecorderBase(TraceContext):
         as_windows: bool = False,
         page_width: int | None = None,
     ):
+        check_options(device=device, fonts=fonts)
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
         self.replaying = False  # While GDI+ plays a metafile on it, record by record.

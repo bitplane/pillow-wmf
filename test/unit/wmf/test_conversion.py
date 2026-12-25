@@ -582,7 +582,7 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
 
 
 def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
-    def refuses(metafile, *, fonts):
+    def refuses(metafile, **options):
         raise UnsupportedOperation("No GDI records for this")
 
     monkeypatch.setattr(emfplus, "dual", refuses)

@@ -28,6 +28,7 @@ from ..gdi import InvalidOperation, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS, Limits
 from ..mapping import ReferenceDevice
 from ..numeric import float32
+from ..options import check_options
 from ..playback import PlaybackError
 from ..text import FontCollection
 from . import drawing, fixed
@@ -314,8 +315,9 @@ class Recorder:
         dual: bool = False,
         as_windows: bool = False,
         fonts: FontCollection | None = None,
-        limits: Limits = DEFAULT_LIMITS,
+        limits: Limits | None = None,
     ):
+        check_options(device=device, fonts=fonts, limits=limits)
         if version not in (VERSION_1, VERSION_1_1):
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
         if as_windows and version != VERSION_1_1:
@@ -335,7 +337,7 @@ class Recorder:
         self._saved: list[_Saved] = []
         self._token = 0  # The last one given
         self._drawn: Box | None = None  # The right and bottom edges are not in it.
-        self.limits = limits
+        self.limits = limits if limits is not None else DEFAULT_LIMITS
         self.fonts = fonts
         self.text = TextEngine(fonts if fonts is not None else FontCollection())
         self._gdi: GdiRecorder | None = None

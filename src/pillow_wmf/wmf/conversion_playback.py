@@ -217,11 +217,11 @@ class Converter(_Records, Playback):
     Windows also writes records that it leaves out of a picture for their bounds.
     """
 
-    def __init__(self, metafile, target, *, strict):
+    def __init__(self, metafile, target, *, strict, limits=None):
         header = metafile.header
         left, top, right, bottom = header.frame
         upright = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
-        super().__init__(replace(metafile, header=replace(header, frame=upright)), target, strict=strict)
+        super().__init__(replace(metafile, header=replace(header, frame=upright)), target, strict=strict, limits=limits)
         scales = [float32(scale) for scale in device_scales(header.device, header.millimetres, target.units.screen)]
         # The frame keeps its place on the device, in the size it has in millimetres.
         self.transform.fit = self.transform.device = (

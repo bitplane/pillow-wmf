@@ -19,8 +19,11 @@ from ..emf.file import Metafile as EnhancedMetafile
 from ..emf.records import record_type
 from ..emf.transform import check_device
 from ..gdi import UnsupportedOperation
+from ..limits import Limits
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
+from ..options import check_metafile, check_options
 from ..playback import Omission
+from ..text import FontCollection
 from .conversion_playback import Converter
 from .conversion_target import Target
 from .conversion_units import FINEST, frame_edges
@@ -34,7 +37,8 @@ def from_emf(
     mode: int = MM_ANISOTROPIC,
     device: ReferenceDevice = REFERENCE_DEVICE,
     embed: bool = True,
-    fonts=None,
+    fonts: FontCollection | None = None,
+    limits: Limits | None = None,
     as_windows: bool = False,
     omissions: list | None = None,
 ) -> Metafile:
@@ -46,7 +50,8 @@ def from_emf(
 
     With ``embed`` its first comments hold the EMF itself, which Windows and this library then read instead of the
     converted records, so one with EMF+ records alone has GDI records added there too. Give the ``fonts`` that the
-    picture is to be drawn with, as some text is recorded with the places of its letters.
+    picture is to be drawn with, as some text is recorded with the places of its letters. The ``limits`` are those that
+    hold for drawing it.
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
@@ -54,10 +59,12 @@ def from_emf(
     picture draws before, on white paper. With ``as_windows`` the file is the one that Windows writes, without a word
     about what it loses.
     """
+    check_metafile(metafile, EnhancedMetafile)
+    check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
     if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
         raise ValueError(f"Unknown mapping mode: {mode}")
     check_device(metafile.header)
-    source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, strict=omissions is None)
+    source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, limits, strict=omissions is None)
     fractions = not as_windows and mode >= MM_ISOTROPIC
     edges = frame_edges(metafile.header, device)
     fineness = _fineness(edges[2] - edges[0], edges[3] - edges[1]) if fractions else 1
@@ -66,10 +73,17 @@ def from_emf(
         moved = fractions and (fineness > _fineness(*edges) or max(map(abs, edges)) > 0x7FFF)
         origin = tuple(floor(min(pair)) for pair in (edges[::2], edges[1::2])) if moved else (0, 0)
         target = Target(
-            mode, device, metafile.header, as_windows=as_windows, fonts=fonts, fineness=fineness, origin=origin
+            mode,
+            device,
+            metafile.header,
+            as_windows=as_windows,
+            fonts=fonts,
+            limits=limits,
+            fineness=fineness,
+            origin=origin,
         )
         target.extend_limits(source.byte_count)
-        converter = Converter(source, target, strict=omissions is None and not as_windows)
+        converter = Converter(source, target, strict=omissions is None and not as_windows, limits=limits)
         converter.plus_only &= refused is None  # Which says it already.
         found = converter.run()
         if fineness == 1 or not target.too_far:
@@ -91,7 +105,7 @@ def from_emf(
     return replace(found, placeable=_placeable(*frame[1:], fineness, device))
 
 
-def _with_gdi(metafile, fonts, *, strict):
+def _with_gdi(metafile, fonts, limits, *, strict):
     """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
     from .. import emfplus  # It imports this package.
 
@@ -99,7 +113,7 @@ def _with_gdi(metafile, fonts, *, strict):
     if header is None or header.dual:
         return metafile, None
     try:
-        return emfplus.dual(metafile, fonts=fonts), None
+        return emfplus.dual(metafile, fonts=fonts, limits=limits), None
     except ResourceLimitError:
         raise
     except (UnsupportedOperation, ValueError) as error:

@@ -26,6 +26,7 @@ from ..emf.transform import check_device
 from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
 from ..mapping import ReferenceDevice
+from ..options import check_metafile, check_options
 from ..system_fonts import SystemFontCollection
 from ..text import FontCollection
 from . import aliased, drawing, fixed, system
@@ -516,6 +517,8 @@ def dual(
 
     Raises ``UnsupportedOperation`` for a drawing whose GDI records are not known.
     """
+    check_metafile(metafile, Metafile)
+    check_options(fonts=fonts, limits=limits)
     flat = frozenset()
     while True:
         try:

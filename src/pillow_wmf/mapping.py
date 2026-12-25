@@ -8,6 +8,7 @@ from itertools import chain, repeat, starmap
 from math import floor, hypot, isfinite
 from typing import Self
 
+from .arguments import group, integer, located
 from .constants import (
     GM_ADVANCED,
     GM_COMPATIBLE,
@@ -93,6 +94,9 @@ UNITS_PER_INCH = {
 IDENTITY_TRANSFORM = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
 
+SIZE = group(*[integer(32, signed=True)] * 2)
+
+
 @dataclass(frozen=True)
 class ReferenceDevice:
     """Device capabilities behind the physical mapping modes.
@@ -114,6 +118,11 @@ class ReferenceDevice:
     printer: bool = False
 
     def __post_init__(self):
+        for name in ("pixels", "millimetres"):
+            try:
+                SIZE(getattr(self, name))
+            except (TypeError, ValueError) as error:
+                raise located(error, name) from None
         if any(value <= 0 for value in (*self.pixels, *self.millimetres, *(self.dpi or ()))):
             raise ValueError("Device capabilities must be positive")
 

@@ -107,11 +107,12 @@ TRANSFER_RECORDS = fixed.PatBlt, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitma
 class Target(RasterContext):
     """The DC that the EMF plays into. It follows the DC's state, and drawing writes records."""
 
-    def __init__(self, mode, device, header, *, as_windows, fonts, fineness, origin=(0, 0)):
+    def __init__(self, mode, device, header, *, as_windows, fonts, limits, fineness, origin=(0, 0)):
+        limits = DEFAULT_LIMITS if limits is None else limits
         self._start(
             Surface(1, 1, (255, 255, 255)),
-            DEFAULT_LIMITS,
-            GeometryBudget.within(DEFAULT_LIMITS, *device.pixels),
+            limits,
+            GeometryBudget.within(limits, *device.pixels),
             fonts,
             False,
         )
