@@ -694,7 +694,7 @@ def test_text_looks_the_same_in_both_halves(draw, as_text):
     metafile, texts, _ = drawn(draw)
     assert bool(texts) == as_text
     images = [image.filter(ImageFilter.BoxBlur(6)) for image in halves(metafile)]
-    assert min(images[0].getdata()) < 230
+    assert min(images[0].get_flattened_data()) < 230
     assert ImageChops.difference(*images).getextrema()[1] < 45
 
 
