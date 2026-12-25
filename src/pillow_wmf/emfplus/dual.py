@@ -417,6 +417,30 @@ class _Written:
         return UnicodeText(self.characters[first:last])
 
 
+def follow(gdi: Recorder, record: EmfRecord) -> None:
+    """Change the state of a recorder as a record does that is not written with one of its methods.
+
+    The bounds of what is drawn after it depend on that where the program's state stays.
+    """
+    kind = emf_record_type(record)
+    if kind not in PLACING and kind != EmfRecordType.EXTSELECTCLIPRGN:
+        return
+    before, mode = len(gdi.records), gdi.mapping.graphics_mode
+    gdi.set_graphics_mode(GM_ADVANCED)
+    with suppress(ValueError):  # Of what GDI refuses, too.
+        if kind in PLACING:
+            arguments = {name: value for name, value in vars(record).items() if name != "trailing"}
+            getattr(gdi, PLACING[kind])(*arguments.values())
+        elif not record.region:
+            gdi.ext_select_clip_region(None, record.mode)
+        else:
+            region = gdi.create_region(RegionGeometry(region_rectangles(record.region)))
+            gdi.ext_select_clip_region(region, record.mode)
+            gdi.delete_object(region)
+    gdi.set_graphics_mode(mode)
+    del gdi.records[before:]
+
+
 class Fallback:
     """Draws EMF+ records on a ``Recorder`` as GDI+ does, keeping its brushes from one to the next.
 
@@ -554,34 +578,12 @@ class Fallback:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
             undone = self.left.undone(self.as_windows)
-            for record in undone:
-                self.follow(record)
+            if self.as_windows:
+                for record in undone:
+                    follow(self.gdi, record)
             self.gdi.records += undone
             self.saves += 1
             self.started = True
-
-    def follow(self, record: EmfRecord) -> None:
-        """Change the state of the device context as a record does that is not written with a method.
-
-        The bounds of what is drawn after it depend on that where the program's state stays.
-        """
-        kind, gdi = emf_record_type(record), self.gdi
-        if not self.as_windows or kind not in PLACING and kind != EmfRecordType.EXTSELECTCLIPRGN:
-            return
-        before, mode = len(gdi.records), gdi.mapping.graphics_mode
-        gdi.set_graphics_mode(GM_ADVANCED)
-        with suppress(ValueError):  # Of what GDI refuses, too.
-            if kind in PLACING:
-                arguments = {name: value for name, value in vars(record).items() if name != "trailing"}
-                getattr(gdi, PLACING[kind])(*arguments.values())
-            elif not record.region:
-                gdi.ext_select_clip_region(None, record.mode)
-            else:
-                region = gdi.create_region(RegionGeometry(region_rectangles(record.region)))
-                gdi.ext_select_clip_region(region, record.mode)
-                gdi.delete_object(region)
-        gdi.set_graphics_mode(mode)
-        del gdi.records[before:]
 
     @property
     def kept(self) -> Leftovers:
@@ -1956,7 +1958,8 @@ class _Program:
         if isinstance(record, EmfUnknownRecord):
             return record
         self.fallback.left = self.fallback.left.after(kind, record)
-        self.fallback.follow(record)
+        if self.fallback.as_windows:
+            follow(self.fallback.gdi, record)
         if kind == EmfRecordType.SAVEDC:
             self.saved.append((self.fallback.pen, self.fallback.brush))
         elif kind == EmfRecordType.RESTOREDC:
