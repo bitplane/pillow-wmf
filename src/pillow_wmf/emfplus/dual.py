@@ -487,6 +487,10 @@ def follow(gdi: Recorder, record: EmfRecord) -> None:
     del gdi.records[before:]
 
 
+# What a font was asked for, and its handle.
+MadeFont = tuple[tuple[FontRequest, float | None], Handle]
+
+
 class Fallback:
     """Draws EMF+ records on a ``Recorder`` as GDI+ does, keeping its brushes from one to the next.
 
@@ -518,7 +522,7 @@ class Fallback:
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
         self._stock: dict[int, Handle] = {}
-        self._font: tuple[tuple[FontRequest, float | None], Handle] | None = None
+        self._font: MadeFont | None = None
         # Around the texts, whose letters can go beyond the bounds that are recorded for them.
         self._texts: Box | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
@@ -606,11 +610,16 @@ class Fallback:
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
+        fonts: list[MadeFont | None] = []
         for record in records:
             self.started = player.started
             if isinstance(record, fixed.GetDC):
                 self.lend()
                 player.started = False
+                continue
+            if self.as_windows:
+                self._keep_font(len(player.saved), fonts)
+            if isinstance(record, (fixed.Restore, fixed.EndContainer)):
                 continue
             if isinstance(record, DrawnBitmap):
                 self._drawn_bitmap(record)
@@ -627,9 +636,20 @@ class Fallback:
                     continue
             self.draw(record, player.state, player.objects)
             player.started, self.clipped = self.started, None
+        self._keep_font(0, fonts)
         made, saves = self._font, self.saves
         self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within = before
         return saves, made and made[1]
+
+    def _keep_font(self, depth: int, outer: list[MadeFont | None]) -> None:
+        """Go to the font of the state at this depth: each saved state has its own, which Windows deletes with it."""
+        while len(outer) < depth:
+            outer.append(self._font)
+            self._font = None
+        while len(outer) > depth:
+            if self._font is not None:
+                self.gdi.delete_object(self._font[1])
+            self._font = outer.pop()
 
     # The device context
 
@@ -1884,8 +1904,10 @@ class Fallback:
         gdi.set_background_mode(1)
         gdi.set_text_color(color)
         gdi.set_text_alignment(TA_BASELINE)
-        # Windows makes a font again for another size, even one that comes to the same request.
-        asked = request, text.size if self.as_windows else None
+        asked = request, None
+        if self.as_windows:
+            # Windows makes one again for another size, even if it comes to the same request, but not for another hint.
+            asked = replace(request, quality=0), text.size
         if self._font is None or self._font[0] != asked:
             if self._font is not None:
                 gdi.delete_object(self._font[1])
