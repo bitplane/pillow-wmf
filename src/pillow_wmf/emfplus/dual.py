@@ -35,6 +35,7 @@ from ..constants import HALFTONE as HALFTONE_MODE
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Header as EmfHeader
+from ..emf.fixed import RestoreDC
 from ..emf.player import calls_of
 from ..emf.recorder import BLACK_PEN, NULL_BRUSH, NULL_PEN, Recorder
 from ..emf.records import Record as EmfRecord
@@ -2029,7 +2030,9 @@ class _Conversion:
         if box is not None:
             self.writer.gdi(*self.fallback.finish(box))
         # Without bounds, GDI+ only notices after the last comment that the device context has to be restored.
-        return self._file(self.fallback.lend())
+        # Closing the metafile undoes the saves that the program left.
+        saves = len(self.program.saved)
+        return self._file(self.fallback.lend() + ((RestoreDC(-saves),) if saves else ()))
 
     def _records(self) -> tuple[tuple, tuple[int, int, int, int] | None]:
         """The records without those of the end, which have the bounds of the drawing if there is one."""
