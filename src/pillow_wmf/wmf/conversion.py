@@ -25,7 +25,7 @@ from ..text import FontCollection
 from .conversion_playback import Converter
 from .conversion_sparing import spared
 from .conversion_target import Target
-from .conversion_units import FINEST, frame_edges
+from .conversion_units import FINEST, Units, frame_edges
 from .embedded import comments
 from .file import Metafile, PlaceableHeader
 
@@ -54,22 +54,26 @@ def from_emf(
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
-    refuses is such a loss. A bitmap that AlphaBlend mixes with what is below gets the colours that it has on what the
-    picture draws before, on white paper. With ``as_windows`` the file is the one that Windows writes, without a word
-    about what it loses.
+    refuses is such a loss. Each omission names a record of ``metafile`` itself, also then. A bitmap that AlphaBlend
+    mixes with what is below gets the colours that it has on what the picture draws before, on white paper. With
+    ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
     """
     check_metafile(metafile, EnhancedMetafile)
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
     mode = mapping_mode(mode)
     check_device(metafile.header)
-    source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, limits, strict=omissions is None)
     fractions = not as_windows and mode >= MM_ISOTROPIC
     edges = frame_edges(metafile.header, device)
     fineness = _fineness(edges[2] - edges[0], edges[3] - edges[1]) if fractions else 1
+    origin = _origin(edges, fineness) if fractions else (0, 0)
+    # A frame that is too large is refused before anything is played.
+    Units(mode, device, metafile.header, as_windows=as_windows, fineness=fineness, origin=origin).frame(
+        metafile.header, as_windows=as_windows
+    )
+    strict = omissions is None and not as_windows
+    dual, refused = (None, []) if as_windows else _with_gdi(metafile, fonts, limits, strict=strict)
+    source = metafile if dual is None else dual.metafile
     while True:
-        # A picture far from the origin has numbers too large for units this small, so it is moved there.
-        moved = fractions and (fineness > _fineness(*edges) or max(map(abs, edges)) > 0x7FFF)
-        origin = tuple(floor(min(pair)) for pair in (edges[::2], edges[1::2])) if moved else (0, 0)
         target = Target(
             mode,
             device,
@@ -81,43 +85,53 @@ def from_emf(
             origin=origin,
         )
         target.extend_limits(source.byte_count)
-        converter = Converter(source, target, strict=omissions is None and not as_windows, limits=limits)
-        converter.plus_only &= refused is None  # Which says it already.
+        converter = Converter(source, target, strict=strict, limits=limits)
+        if dual is not None:
+            converter.omissions = dual.playing(strict=strict)
+        converter.plus_only &= not refused  # Which says it already.
         found = converter.run()
         if fineness == 1 or not target.too_far:
             break
         fineness //= 2  # Something lies farther out than the picture does.
-    if target.lost and omissions is None and not as_windows:
-        index, _, reason = target.lost
-        raise UnsupportedOperation(f"Record {index}: {reason}")
+        origin = _origin(edges, fineness)
+    if target.lost and strict:
+        raise target.lost
     if omissions is not None:
-        omissions.extend((refused,) if refused else ())
+        omissions.extend(refused)
         omissions.extend(found)
     frame = target.units.frame(metafile.header, as_windows=as_windows)
     # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
     start = frame[1:] if mode == MM_ISOTROPIC and not as_windows else frame
-    records = [*start, *(target.records if as_windows else spared(target.records))]
+    records = [*start, *(target.records if as_windows else spared(target.whole_records()))]
     found = comments(source.to_bytes(), records) if embed else Metafile.build(records)
     if as_windows or mode < MM_ISOTROPIC:
         return found
     return replace(found, placeable=_placeable(*frame[1:], fineness, device))
 
 
+def _origin(edges, fineness):
+    """Where the WMF counts from: near a picture that is so far away that its numbers are too large otherwise."""
+    if fineness <= _fineness(*edges) and max(map(abs, edges)) <= 0x7FFF:
+        return 0, 0
+    return tuple(floor(min(pair)) for pair in (edges[::2], edges[1::2]))
+
+
 def _with_gdi(metafile, fonts, limits, *, strict):
-    """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
+    """The EMF with GDI records for what its EMF+ ones draw, or None if it has some, and what is lost by that."""
     if has_fallback(metafile):
-        return metafile, None
-    from .. import emfplus  # It imports this package.
+        return None, []
+    from ..emfplus.dual import with_origins  # It imports this package.
 
     try:
-        return emfplus.dual(metafile, fonts=fonts, limits=limits), None
+        made = with_origins(metafile, fonts=fonts, limits=limits, strict=strict)
     except ResourceLimitError:
         raise
     except (UnsupportedOperation, ValueError) as error:
         if strict:
             raise
         reason = f"The EMF+ records are left out, for there are no GDI records for them: {error}"
-        return metafile, Omission(0, record_type(metafile.records[0]), reason)
+        return None, [Omission(0, record_type(metafile.records[0]), reason)]
+    return made, made.omissions()
 
 
 def _placeable(origin, extent, fineness, device):
@@ -126,7 +140,7 @@ def _placeable(origin, extent, fineness, device):
     It has one inch for both directions, though a pixel of the device may be higher than wide.
     """
     across, down = (Fraction(*pair) for pair in zip(device.pixels, device.millimetres, strict=True))
-    left, top, width, height = origin.x, origin.y, extent.x, max(1, round(extent.y * across / down))
+    left, top, width, height = origin.x, origin.y, max(1, extent.x), max(1, round(extent.y * across / down))
     inch = fineness * across * Fraction(127, 5)
     # The records set the window themselves, so a box that is too large for the header can have coarser units.
     scale = min(1, 0x7FFF / Fraction(height), 0xFFFF / inch)

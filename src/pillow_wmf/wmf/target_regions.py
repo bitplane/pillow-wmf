@@ -3,6 +3,9 @@
 from collections import deque
 from dataclasses import replace
 from fractions import Fraction
+from functools import partial
+from math import ceil
+from operator import add, sub
 
 from ..clip import MOST_ROWS, ClipRegion, PolygonRegion, RegionMask, outline_region
 from ..constants import ALTERNATE, BS_SOLID, R2_COPYPEN, R2_NOP, RGN_AND, RGN_COPY, RGN_DIFF
@@ -12,6 +15,7 @@ from ..raster import RasterContext
 from . import fixed, variable
 from .adapters import region_record
 from .bindings import RECORDS
+from .conversion_clip import RaggedClip
 from .conversion_objects import NULL_PEN
 from .conversion_reach import LEAST, MANY, MOST, low_word
 from .conversion_units import LARGEST_CLIP
@@ -20,6 +24,8 @@ from .target_objects import Objects
 
 LARGEST_UNIT = 32000
 RAGGED = 1000  # Rectangles that a clip leaves out. Other readers take the longer for each the more there are.
+MANY_GAPS = 100  # Rectangles that a clip leaves out, from which on only those near to what is drawn are written.
+MARGIN = 8  # Pixels around a drawing. Where the WMF is shown smaller, it can cover more than its own.
 DSTINVERT = 0x550009
 
 
@@ -34,17 +40,30 @@ class Regions(Objects):
     def write_clip(self, clip=None):
         """Write a whole clip, or the one there is, as rectangles: a WMF has no other region that it could combine."""
         clip = self._state.clip if clip is None else clip
+        if not self.as_windows:
+            region = clip.within(LARGEST_CLIP)
+            fine = self.fine_clips and self.fine_clips.of(clip)
+            records = partial(self._clip_records, region, self._clip_edges, fine)
+            if _count(region) > MANY_GAPS:
+                self.write(fixed.SelectClipRegion(0))
+                self.records.append(clip := RaggedClip(records))
+                self._change_clip(clip)
+                return
+        else:
+            records = partial(self._clip_records_as_windows, clip)
         self.write(fixed.SelectClipRegion(0))
-        for record in self._clip_records(clip):
+        for record in records():
             self.write(record)
 
     def ragged_clip(self):
         """The clip on the page if it is written as very many rectangles of pixels, which are better left out, or None."""
         clip = self._state.clip
         region = clip.within(LARGEST_CLIP)
-        if self.as_windows or sum(len(edges) // 2 + 1 for *_, edges in region.bands or ()) <= RAGGED:
+        if self.as_windows or _count(region) <= RAGGED:
             return None
-        if self.fine_clips is not None and self.fine_clips.gaps(clip, region, self.clip_units(region.bounds)):
+        if self.fine_clips is not None and self.fine_clips.gaps(
+            self.fine_clips.of(clip), region, self.clip_units(region.bounds)
+        ):
             return None
         return clip.within(self._bounds)
 
@@ -52,45 +71,51 @@ class Regions(Objects):
         """The clip that Windows writes: in a metafile within the EMF, without the clip it was started in."""
         return replace(clip, meta=None) if any(clip.meta is outer for outer in self._outer_clips) else clip
 
-    def _clip_records(self, clip):
-        if self.as_windows:
-            clip = self._own_clip(clip)
-            if self.units.ahead is not None and clip.whole_box(LARGEST_CLIP) is not None:
-                # Its rows and columns can become fewer on the device of the WMF.
-                boxes = (self.units.box(*box) for box in clip.within(LARGEST_CLIP).rectangles())
-                clip = ClipRegion(RegionMask.from_rectangles(tuple(boxes)))
-            box = clip.whole_box(LARGEST_CLIP)
-            if box is None:
-                return [fixed.IntersectClipRect(0, 0, 0, 0)]
-            # The far edges of a clip that lies beyond the numbers of a WMF come before the near ones then.
-            box = *map(max, box[:2], LARGEST_CLIP[:2]), *map(min, box[2:], LARGEST_CLIP[2:])
-            (left, right), (top, bottom) = sorted(box[::2]), sorted(box[1::2])
-            region = clip.offset(0, 0, (left, top, right, bottom)).within((left, top, right, bottom))
-        else:
-            region = clip.within(LARGEST_CLIP)
-            left, top, right, bottom = box = region.bounds
-            if self.fine_clips is not None:
-                gaps = self.fine_clips.gaps(clip, region, self.clip_units(box))
-                if gaps is not None:
-                    whole = fixed.IntersectClipRect(
-                        **dict(zip(("left", "top", "right", "bottom"), self.clip_units(box), strict=True))
-                    )
-                    return [whole, *(fixed.ExcludeClipRect(left=a, top=b, right=c, bottom=d) for a, b, c, d in gaps)]
-        records = [self._clip_record(fixed.IntersectClipRect, box)]
-        if not self.as_windows and not region.bands:
-            return records
-        bands = [
-            (band_top, band_bottom, (left, *endpoints, right)) for band_top, band_bottom, endpoints in region.bands
-        ]
+    def _clip_records_as_windows(self, clip):
+        clip = self._own_clip(clip)
+        if self.units.ahead is not None and clip.whole_box(LARGEST_CLIP) is not None:
+            # Its rows and columns can become fewer on the device of the WMF.
+            boxes = (self.units.box(*box) for box in clip.within(LARGEST_CLIP).rectangles())
+            clip = ClipRegion(RegionMask.from_rectangles(tuple(boxes)))
+        box = clip.whole_box(LARGEST_CLIP)
+        if box is None:
+            return [fixed.IntersectClipRect(0, 0, 0, 0)]
+        # The far edges of a clip that lies beyond the numbers of a WMF come before the near ones then.
+        box = *map(max, box[:2], LARGEST_CLIP[:2]), *map(min, box[2:], LARGEST_CLIP[2:])
+        (left, right), (top, bottom) = sorted(box[::2]), sorted(box[1::2])
+        region = clip.offset(0, 0, (left, top, right, bottom)).within((left, top, right, bottom))
+        gaps = (self._clip_box(gap) for gap in self._gaps(region, (left, top, right, bottom)))
+        return [fixed.IntersectClipRect(**self._clip_box(box)), *(fixed.ExcludeClipRect(**gap) for gap in gaps)]
+
+    def _clip_records(self, region, places, fine, near=None):
+        """The rectangles of a clip with these pixels, or those that touch the box ``near``, which is in units.
+
+        ``places`` are those of its edges, and ``fine`` is what ``fine_clips`` knew of it.
+        """
+        box = self._clip_box(region.bounds, places)
+        if near is not None:
+            around = [ceil(MARGIN * size) for size in self.units.per_pixel]
+            near = *map(sub, near[:2], around), *map(add, near[2:], around)
+        gaps = self.fine_clips and self.fine_clips.gaps(fine, region, tuple(box.values()), near)
+        if gaps is None:
+            gaps = self._gaps(region, region.bounds) if region.bands else ()
+            gaps = [tuple(self._clip_box(gap, places).values()) for gap in gaps]
+            if near is not None:
+                left, top, right, bottom = near
+                gaps = [gap for gap in gaps if gap[0] < right and left < gap[2] and gap[1] < bottom and top < gap[3]]
+        gaps = (dict(zip(box, gap, strict=True)) for gap in gaps)
+        return [fixed.IntersectClipRect(**box), *(fixed.ExcludeClipRect(**gap) for gap in gaps)]
+
+    def _gaps(self, region, box):
+        """The rectangles of pixels that a box has without a region."""
+        left, top, right, bottom = box
+        bands = [(first, last, (left, *endpoints, right)) for first, last, endpoints in region.bands]
         rows = (top, *(row for band in region.bands for row in band[:2]), bottom)
         gaps = [(start, end, (left, right)) for start, end in zip(rows[::2], rows[1::2], strict=True) if start < end]
-        for band_top, band_bottom, edges in sorted((*bands, *gaps), reverse=self.units.page is not None):
-            records += [
-                self._clip_record(fixed.ExcludeClipRect, (start, band_top, end, band_bottom))
-                for start, end in zip(edges[::2], edges[1::2], strict=True)
-                if start < end
-            ]
-        return records
+        for first, last, edges in sorted((*bands, *gaps), reverse=self.units.page is not None):
+            for start, end in zip(edges[::2], edges[1::2], strict=True):
+                if start < end:
+                    yield start, first, end, last
 
     def note_clip_edges(self, points, *, path=False):
         """Remember where the corners of a clip are in 28.4, as it only keeps their pixels.
@@ -98,22 +123,23 @@ class Regions(Objects):
         A box has the nearest pixels, but a path those whose middles are in it, and these are at whole numbers.
         """
         rounding = 15 if path else 8
-        for edges, places in zip(self._clip_edges, zip(*points, strict=True), strict=True):
-            edges.update((place + rounding >> 4, place) for place in places)
+        self._clip_edges = tuple(
+            edges | {place + rounding >> 4: place for place in places}
+            for edges, places in zip(self._clip_edges, zip(*points, strict=True), strict=True)
+        )
 
-    def clip_units(self, box):
+    def clip_units(self, box, places=None):
         """The box of a clip in units, near to where its corners were, that still rounds to its pixels."""
-        places = (edges.get(edge, 16 * edge) for edge, edges in zip(box, self._clip_edges * 2, strict=True))
+        places = (edges.get(edge, 16 * edge) for edge, edges in zip(box, (places or self._clip_edges) * 2, strict=True))
         box = (self.units.near(edge, place) for edge, place in zip(box, places, strict=True))
         return tuple(max(-0x8000, min(0x7FFF, edge)) for edge in box)  # The farthest have no numbers this small.
 
-    def _clip_record(self, record, box):
+    def _clip_box(self, box, places=None):
         if self.units.fineness > 1:
-            box = self.clip_units(box)
+            box = self.clip_units(box, places)
         elif self.units.page is not None or self.units.ahead is not None and not self.as_windows:
             box = (max(-30000, min(30000, edge)) for edge in self.units.box(*box))
-        left, top, right, bottom = map(low_word, box)
-        return record(left=left, top=top, right=right, bottom=bottom)
+        return dict(zip(("left", "top", "right", "bottom"), map(low_word, box), strict=True))
 
     def _apply_intersect_clip_rect(self, call, prepared, result):
         clip, a = self._state.clip, call.kwargs
@@ -290,6 +316,11 @@ class Regions(Objects):
         self._draw_region("fill_region", drawn, slot)
         self.write(fixed.RestoreDC(-1))
         self.slots.delete("filling")
+
+
+def _count(region):
+    """About how many rectangles a WMF has for a clip."""
+    return sum(len(edges) // 2 + 1 for *_, edges in region.bands or ())
 
 
 def _row(box):

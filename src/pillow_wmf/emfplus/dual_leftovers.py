@@ -64,7 +64,6 @@ class Leftovers:
     path: bool = False
     brush_origin: tuple[int, int] = ORIGIN
     adjusted: bool = False  # The colours of bitmaps.
-    confined: bool = False  # To a meta region, which only the program itself can undo.
     saved: "tuple[Leftovers, ...]" = ()
 
     def after(self, kind: RecordType, record: Record) -> "Leftovers":
@@ -100,7 +99,7 @@ class Leftovers:
             case RecordType.SELECTCLIPPATH:
                 return replace(self, clipped=True, path=False)
             case RecordType.SETMETARGN:
-                return replace(self, clipped=False, confined=self.confined or self.clipped)
+                return replace(self, clipped=False)  # Which only `as_windows` leaves in the file.
             case RecordType.SETLAYOUT:
                 mirrored = record.layout & LAYOUT_RTL
                 return replace(self, layout=record.layout, mode=MM_ANISOTROPIC if mirrored else self.mode)

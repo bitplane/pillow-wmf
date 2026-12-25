@@ -41,7 +41,8 @@ class _Records:
 
     def omit(self, reason):
         self.omissions.note(*self.playing, reason)
-        self.backend.lost = self.backend.lost or (*self.playing, reason)  # An error here would fail the drawing call.
+        # Raising it here would fail the drawing call.
+        self.backend.lost = self.backend.lost or self.omissions.error(*self.playing, reason)
 
     def nested(self, metafile, backend, **options):
         return EmbeddedConverter(metafile, backend, **options)
@@ -239,6 +240,8 @@ class Converter(_Records, Playback):
         self.playing = -1, 1
         self.set_transform(-1, 1)
         target = self.backend
+        if not target.as_windows:
+            target.start_position()
         if not target.as_windows and (box := target.show_page(self.metafile.header)) is not None:
             self.cull = culling_box(box, self.metafile.header)
             target.ground = EnhancedGround(self.metafile, self.transform.fit, target._bounds, target)

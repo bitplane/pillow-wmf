@@ -41,7 +41,6 @@ REFUSALS = {
         "Units.frame",
         "A WMF has no window as large as the frame of this EMF: {} x {}",
     ): NO_RECORD,
-    ("wmf/conversion.py", "from_emf", "Record {}: {}"): WRAPPED,
     ("text_realization.py", "TextRealization._selected", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_realization.py",
@@ -106,11 +105,6 @@ REFUSALS = {
         "_Conversion._play",
         "an EMF+ record {} that GDI+ refuses",
     ): "structural: a damaged record, which GDI+ does not play",
-    (
-        "emfplus/dual.py",
-        "_Conversion._play",
-        "a drawing after a program has clipped to a meta region",
-    ): "caller choice: recording as_windows, whose GDI records stay within the region; no record undoes it",
     (
         "emfplus/dual_fills.py",
         "Fills._paint",
@@ -201,7 +195,7 @@ REFUSALS = {
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,
     ("gdi.py", "GDI.prepare", "Staged execution"): ABSTRACT,
-    ("playback.py", "Omissions.omit", "Record {}: {}"): "caller choice: strict=True",
+    ("playback.py", "Omissions.error", "Record {}: {}"): "caller choice: strict=True",
     ("raster.py", "RasterContext._prepare_ext_text_out", "ext_text_out: {}"): WRAPPED,
     ("raster.py", "RasterContext._prepare_text_out", "text_out: {}"): WRAPPED,
     ("face_metrics.py", "character_glyph", "Missing glyph for U+{}"): MISSING_GLYPH,

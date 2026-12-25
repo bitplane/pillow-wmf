@@ -71,8 +71,9 @@ def from_wmf(
     large as in its own picture.
 
     What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
-    list of ``omissions``, goes into that and is left out. With ``as_windows``
-    the file is the one that Windows writes, without a word about what it loses.
+    list of ``omissions``, goes into that and is left out. Each of them names a
+    record of ``metafile``. With ``as_windows`` the file is the one that Windows
+    writes, without a word about what it loses.
     That is what ``SetWinMetaFileBits`` makes: it has no use for the page or the
     place of the placeable box, takes only extents above zero in the modes 7 and
     8, or else the size of the device, and leaves out calls that fail.

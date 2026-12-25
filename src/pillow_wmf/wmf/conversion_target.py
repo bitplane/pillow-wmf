@@ -9,7 +9,7 @@ from ..transfer import TRANSFER_CALLS
 from . import fixed, variable
 from .bindings import RECORDS
 from .conversion_bitmaps import Transfers
-from .conversion_clip import ROWS, FineClips
+from .conversion_clip import ROWS, FineClips, RaggedClip
 from .conversion_objects import Slots
 from .conversion_text import Texts
 from .conversion_units import Units
@@ -56,7 +56,7 @@ class Target(Figures, Regions):
         self._outer_stretch = self._outer_origin = None  # Of the transform that the last of them starts in.
         self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
         self.lose = None  # Set by the player.
-        self.lost = None  # The first thing that it was told.
+        self.lost = None  # The error for the first thing that it was told.
         self.too_far = False  # Some number was too large for a WMF.
         self._page_box = None  # The pixels of the picture.
         self.ground = None  # What it shows so far.
@@ -66,6 +66,8 @@ class Target(Figures, Regions):
             device=self.units.screen, graphics_mode=GM_ADVANCED, surface_width=self.units.screen.pixels[0]
         )
         self.records = []
+        # The clip of many rectangles that the records have now, if any, and the width of the pen, after saved ones.
+        self._levels = [(None, 0)]
         self.slots = Slots(self.write)
         self.transfers = Transfers(self)
         self.texts = Texts(self)
@@ -108,6 +110,14 @@ class Target(Figures, Regions):
                 return
             size = 0xFFFFFFFF if call.name in ("set_text_color", "set_background_color", "set_mapper_flags") else 0xFFFF
             self.write(record(value & size))
+
+    def whole_records(self):
+        """The records with the rectangles of all clips."""
+        for record in self.records:
+            if isinstance(record, RaggedClip):
+                yield from record.records()
+            else:
+                yield record
 
     # Saved DCs
 

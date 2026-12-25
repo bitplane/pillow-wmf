@@ -84,6 +84,9 @@ def gdi_records(file):
 def test_recordings_of_windows_come_out_the_same(name):
     data = recorded(name)
     file = Metafile.from_bytes(data)
+    if file.header.empty:  # Windows doesn't play these.
+        assert not kinds(replayed(file, frame=None)[0])
+        return
     recorder = recorder_like(file, as_windows=True)
     assert not play(file, recorder)
     ours = recorder.to_bytes()

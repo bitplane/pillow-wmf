@@ -7,41 +7,43 @@ Only anti-aliasing shows that.
 """
 
 from collections.abc import Iterable, Iterator
-from itertools import groupby, pairwise
+from itertools import groupby
 
 from ..binary import ResourceLimitError
 from ..budget import charge_painting
 from ..geometry import Point, Polygon
 from ..limits import DEFAULT_MAX_GEOMETRY_POINTS
+from .areas import Area
 from .scan import Span
 
 
 class _Tracer:
-    """Follows the boundaries of pixels that are given as ordered spans."""
+    """Follows the boundaries of pixels that are given as ordered (top, bottom, spans)."""
 
-    def __init__(self, spans: Iterable[Span]):
-        self.rows: list[tuple[int, list[int]]] = []
+    def __init__(self, bands: Iterable[tuple[int, int, Iterable[tuple[int, int]]]]):
+        # Rows that are alike are one, as a boundary passes them without a corner.
+        self.rows: list[tuple[int, int, list[int]]] = []
         count = 0
-        for y, row in groupby(spans, lambda span: span[0]):
+        for top, bottom, spans in bands:
             edges: list[int] = []
-            for _, start, end in row:
+            for start, end in spans:
                 if edges and edges[-1] == start:
                     edges[-1] = end
                 else:
                     edges += start, end
+            if self.rows and self.rows[-1][1] == top and self.rows[-1][2] == edges:
+                self.rows[-1] = self.rows[-1][0], bottom, edges
+                continue
             count += len(edges)
             if count > DEFAULT_MAX_GEOMETRY_POINTS:
                 raise ResourceLimitError("Too many pixels in the outline of an inset pen")
-            self.rows.append((y, edges))
-        self.seen = [bytearray(len(edges)) for _, edges in self.rows]
+            self.rows.append((top, bottom, edges))
+        self.seen = [bytearray(len(edges)) for *_, edges in self.rows]
 
     @property
     def rectangle(self) -> bool:
         """Whether the pixels are one rectangle."""
-        first = self.rows[0]
-        return len(first[1]) == 2 and all(
-            below == y + 1 and edges == first[1] for (y, _), (below, edges) in pairwise(self.rows)
-        )
+        return len(self.rows) == 1 and len(self.rows[0][2]) == 2
 
     def outlines(self) -> Iterator[Polygon]:
         """The boundaries in the order of their first edges. Holes turn the same way as what is around them."""
@@ -52,8 +54,8 @@ class _Tracer:
 
     def _joined(self, row: int, other: int) -> list[int] | None:
         """The edges of a row above or below, if there is one without a gap."""
-        if 0 <= other < len(self.rows) and abs(self.rows[row][0] - self.rows[other][0]) == 1:
-            return self.rows[other][1]
+        if 0 <= other < len(self.rows) and self.rows[min(row, other)][1] == self.rows[max(row, other)][0]:
+            return self.rows[other][2]
         return None
 
     def _outline(self, first: int, start: int) -> Polygon:
@@ -61,17 +63,17 @@ class _Tracer:
         side = start & 1
         row, index = first, start
         self.seen[row][index] = 1
-        points = [(self.rows[row][1][index], self.rows[row][0])]
+        points = [(self.rows[row][2][index], self.rows[row][0])]
 
         def across(to: int, level: int) -> None:
-            x = self.rows[row][1][index]
+            x = self.rows[row][2][index]
             if x != to:
                 points.extend(((x, level), (to, level)))
 
         while True:
             step = 1
             while (below := self._joined(row, row + 1)) is not None:
-                edges = self.rows[row][1]
+                edges = self.rows[row][2]
                 x, last = edges[index], len(below) - side - 1
                 # The first edge further right, which belongs to the same side or to the other.
                 found = side
@@ -93,17 +95,17 @@ class _Tracer:
                         step = -1
                         break
                     found -= 1
-                across(below[found], self.rows[row][0] + 1)
+                across(below[found], self.rows[row][1])
                 row, index = row + 1, found
                 self.seen[row][index] = 1
-            edges, y = self.rows[row][1], self.rows[row][0] + 1
+            _, y, edges = self.rows[row]
             points += (edges[index], y), (edges[index + step], y)
             index += step
             self.seen[row][index] = 1
 
             step = -1
             while row > first and (above := self._joined(row, row - 1)) is not None:
-                edges = self.rows[row][1]
+                edges = self.rows[row][2]
                 x, last = edges[index], len(above) - side - 1
                 # The last edge further left.
                 found = last
@@ -127,7 +129,7 @@ class _Tracer:
                 across(above[found], self.rows[row][0])
                 row, index = row - 1, found
                 self.seen[row][index] = 1
-            edges, y = self.rows[row][1], self.rows[row][0]
+            y, _, edges = self.rows[row]
             points.append((edges[index], y))
             if row == first and index - 1 == start:
                 return points
@@ -215,13 +217,17 @@ def _turned(figures: list[Polygon]) -> list[Polygon]:
     return [figure[::-1] if turn else figure for figure, turn in zip(figures, hole, strict=True)]
 
 
-def pixel_outlines(spans: Iterable[Span], *, winding: bool = True) -> list[Polygon]:
+def pixel_outlines(pixels: Area | Iterable[Span], *, winding: bool = True) -> list[Polygon]:
     """The figures in whole pixels, whose holes turn the other way for the winding rule."""
-    tracer = _Tracer(spans)
+    if isinstance(pixels, Area):
+        tracer = _Tracer(pixels.bands_from(pixels.box[1]))
+    else:
+        rows = groupby(pixels, lambda span: span[0])
+        tracer = _Tracer((y, y + 1, [(start, end) for _, start, end in row]) for y, row in rows)
     if not tracer.rows:
         return []
     if tracer.rectangle:
-        (top, (left, right)), bottom = tracer.rows[0], tracer.rows[-1][0] + 1
+        top, bottom, (left, right) = tracer.rows[0]
         return [[(left, top), (right, top), (right, bottom), (left, bottom)]]
     figures = [_joined(_cut(outline)) for outline in tracer.outlines()]
     return _turned(figures) if winding else figures

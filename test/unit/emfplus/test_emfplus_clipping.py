@@ -503,3 +503,32 @@ def test_a_path_that_reaches_far_is_cut_like_one_nearby():
         area = Clipping.within(UNLIMITED).set_path(path, REPLACE, IDENTITY).area
     assert len(area.bands) == 2
     assert area & TARGET == Clipping.within(TARGET).set_path(path, REPLACE, IDENTITY).area
+
+
+@pytest.mark.parametrize("mode", CombineMode)
+def test_paths_end_around_the_picture_where_a_clip_has_no_limits(mode):
+    """Only the rows that can be seen are worked out, and the picture has the pixels that the whole path gives it."""
+    far = 3e6
+    slanted = Path.create([(-far, -far), (far, 9 - far), (12, far)], TRIANGLE)
+
+    def clips(start):
+        clipping = start.set_rectangle((4.0, 4.0, 15.0, 9.0), REPLACE, IDENTITY).set_path(slanted, mode, IDENTITY)
+        moved = clipping.offset(-8.0, 2.0, IDENTITY)
+        return clipping, moved, moved.contain().set_region(Region.path(slanted), mode, Matrix(dx=3.0))
+
+    with GeometryBudget(100, painting=10**6).activate():
+        endless = clips(Clipping.within(UNLIMITED, WINDOW))
+    for clipping, target in zip(endless, clips(Clipping.within(TARGET)), strict=True):
+        assert clipping.area & TARGET == target.area
+
+
+def test_a_nested_picture_sees_what_shows_of_it():
+    """An enlarged one has fewer pixels of its own than are drawn, a turned one others."""
+    around = Clipping.within(UNLIMITED, (0, 0, 60000, 40000))
+    assert around.nested((2.0, 0.0, 0.0, 4.0, 100.0, -80.0)).picture == (-50, 20, 29950, 10020)
+    assert around.nested((0.0, 1.0, -1.0, 0.0, 10.0, 0.0)).picture == (0, -59990, 40000, 10)
+    # The pixels of the picture in between are those of the outer one, taken away and back.
+    assert around.nested((2.0, 0.0, 0.0, 2.0, 0.0, 0.0), (0.5, 0.0, 0.0, 0.5, 0.0, 0.0)).picture == (0, 0, 15000, 10000)
+    for lost in ((0.0, 0.0, 0.0, 1.0, 0.0, 0.0), (1e-30, 0.0, 0.0, 1.0, 0.0, 0.0)):
+        assert around.nested(lost).window == UNLIMITED.box
+    assert Clipping.within(UNLIMITED).nested((2.0, 0.0, 0.0, 2.0, 0.0, 0.0)).window == UNLIMITED.box

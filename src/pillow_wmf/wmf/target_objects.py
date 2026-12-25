@@ -13,6 +13,7 @@ from ..constants import (
     BS_NULL,
     BS_PATTERN,
     BS_SOLID,
+    DEFAULT_PALETTE,
     PS_GEOMETRIC,
     PS_INSIDEFRAME,
     PS_NULL,
@@ -111,7 +112,36 @@ class Objects(RasterContext):
                 self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
             return False
         self.records.append(record)
+        if not self.as_windows:
+            self._follow_clip(record)
         return True
+
+    def _follow_clip(self, record):
+        """Tell the clip of many rectangles that the WMF has, if any, what is drawn under it."""
+        kind = type(record)
+        clip, pen_width = self._levels[-1]
+        if kind is fixed.SaveDC:
+            self._levels.append((clip, pen_width))
+        elif kind is fixed.RestoreDC:
+            self._leave_levels(len(self._levels) + record.saved_dc)
+        elif kind is fixed.SelectClipRegion:
+            self._change_clip(None)
+        elif kind is fixed.SelectObject:
+            self._levels[-1] = clip, self.slots.pen_widths.get(record.object_index, pen_width)
+        elif clip is not None and isinstance(record, DRAWING_RECORDS):
+            clip.draw(record, self.records[-2] if len(self.records) > 1 else None, pen_width)
+
+    def _change_clip(self, clip):
+        _, pen_width = self._levels[-1]
+        self._leave_levels(len(self._levels) - 1)
+        self._levels.append((clip, pen_width))
+
+    def _leave_levels(self, count):
+        """Go back to so many of the saved DCs. The clips of the others are over if these don't have them too."""
+        left, self._levels[count:] = self._levels[count:], ()
+        for clip, _ in left:
+            if clip is not None and all(clip is not each for each, _ in self._levels):
+                clip.close()
 
     # Objects
 
@@ -142,8 +172,10 @@ class Objects(RasterContext):
         """Draw with what the WMF has selected, whatever the pen and the brush of the EMF are."""
         kept = self._pen, self._brush, self._own_objects
         self._pen, self._brush, self._own_objects = None, None, True
-        yield
-        self._pen, self._brush, self._own_objects = kept
+        try:
+            yield
+        finally:
+            self._pen, self._brush, self._own_objects = kept
 
     def _fit_brush(self, *, opaque):
         """Select a brush whose pattern starts where that of the EMF does now. A WMF can't set its origin."""
@@ -379,7 +411,7 @@ class Objects(RasterContext):
         """The slot of a stock object, which the file has to make as any other."""
         if index in self.slots:
             return self.slots[index]
-        if index == 15 and fixed.SelectPalette not in self.unwritten:
+        if index == DEFAULT_PALETTE and fixed.SelectPalette not in self.unwritten:
             record = self._default_palette_record()
         else:
             stretch = self._outer_stretch if self.unwritten else self.places.stretch if self.as_windows else (1, 1)
@@ -431,7 +463,7 @@ class Objects(RasterContext):
             return False
         before, self._palette = self._palette, key
         if key is None:
-            slot = self.slots.make(15, self._default_palette_record())
+            slot = self.slots.make(DEFAULT_PALETTE, self._default_palette_record())
         elif key in self.slots:
             slot = self.slots[key]
         else:
@@ -483,8 +515,10 @@ class Objects(RasterContext):
         """Draw without the pen that is selected."""
         selected, self._pen, self._penless = self._pen, None, True
         self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
-        yield
-        slot = self._slot_of(selected) if selected is not None else None
-        self.write(fixed.SelectObject(self._stock_slot(BLACK_PEN) if slot is None else slot))
-        self._pen, self._penless = selected, False
-        self._shown = self._shown | {"pen": self._first.get(selected)}
+        try:
+            yield
+        finally:
+            slot = self._slot_of(selected) if selected is not None else None
+            self.write(fixed.SelectObject(self._stock_slot(BLACK_PEN) if slot is None else slot))
+            self._pen, self._penless = selected, False
+            self._shown = self._shown | {"pen": self._first.get(selected)}

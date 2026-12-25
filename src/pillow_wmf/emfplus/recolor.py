@@ -19,7 +19,18 @@ from .. import emf, wmf
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..bitmap import DIBLayout, bitfield_color, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import read_bitmap16
-from ..constants import BS_DIBPATTERN, BS_HATCHED, BS_PATTERN, BS_SOLID, PS_INSIDEFRAME, PS_SOLID, SRCCOPY, STOCK_OBJECT
+from ..constants import (
+    BS_DIBPATTERN,
+    BS_HATCHED,
+    BS_PATTERN,
+    BS_SOLID,
+    PS_INSIDEFRAME,
+    PS_SOLID,
+    SRCCOPY,
+    STOCK_BRUSH_COLORS,
+    STOCK_OBJECT,
+    WHITE_PEN,
+)
 from ..dib_header import INFO_SIZE, Compression, DIBHeader, dib_header, row_bytes, with_fields
 from ..emf import bitmaps, variable
 from ..emf import fixed as gdi
@@ -57,7 +68,7 @@ from .brushes import BlendColors, Brush
 from .constants import MetafileType, UnitType
 from .dib import read_dib as read_record_dib
 from .dib import read_wmf_dib
-from .gdi_records import DEFAULT_PALETTE, GdiRecords
+from .gdi_records import STOCK_PALETTE, GdiRecords
 from .image_files import image_size, recorded_image
 from .image_geometry import units_to_pixels
 from .images import PLACEABLE_HEADER_SIZE, Bitmap, Image, MetafileImage
@@ -77,9 +88,6 @@ PIXELS = UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL
 ALPHA_STAYS = 0.0, 0.0, 0.0, 1.0, 0.0  # A row or a column of a matrix.
 KINDS = "bitmaps", "brushes", "pens", "texts"
 FORMAT = EMF_SIGNATURE, VERSION  # Of a metafile in a comment.
-# The colours of stock brushes, as COLORREFs. The last one is the brush that a program can colour.
-STOCK_BRUSHES = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 18: 0xFFFFFF}
-WHITE_PEN = 6
 BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
 # GDI+ leaves the bitmaps of these as they are, as it does those of SetDibToDev and the colours of gradients.
 KEPT = bitmaps.AlphaBlend, bitmaps.TransparentBlt, bitmaps.MaskBlt, bitmaps.PlgBlt, bitmaps.SetDIBitsToDevice
@@ -850,8 +858,8 @@ class _Metafiles:
         """
         selected = {record.object_index & ~STOCK_OBJECT for record in records if _selects_stock(record)}
         first, made, places = max(handles, emf.file.object_capacity(records), 1), [], {}
-        for number in sorted(selected & {*STOCK_BRUSHES, WHITE_PEN}):
-            old, kind = (0xFFFFFF, "pens") if number == WHITE_PEN else (STOCK_BRUSHES[number], "brushes")
+        for number in sorted(selected & {*STOCK_BRUSH_COLORS, WHITE_PEN}):
+            old, kind = (0xFFFFFF, "pens") if number == WHITE_PEN else (STOCK_BRUSH_COLORS[number], "brushes")
             if (new := self.color(old, kind)) != old:
                 places[number | STOCK_OBJECT] = slot = first + len(places)
                 made.append(
@@ -860,7 +868,7 @@ class _Metafiles:
                     else gdi.CreateBrushIndirect(slot, BS_SOLID, new, 0)
                 )
         if self.renewed and self.indexed:
-            places[DEFAULT_PALETTE] = slot = first + len(places)
+            places[STOCK_PALETTE] = slot = first + len(places)
             made.append(variable.CreatePalette(slot, self.entries((*color, 0) for color in DEFAULT_COLORS)))
             if not self.around.renewed:
                 made.append(gdi.SelectPalette(slot))

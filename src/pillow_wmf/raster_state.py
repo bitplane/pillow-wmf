@@ -14,6 +14,7 @@ from .constants import (
     AD_CLOCKWISE,
     AD_COUNTERCLOCKWISE,
     ALTERNATE,
+    BLACK_PEN,
     BLACKONWHITE,
     BS_DIBPATTERN,
     BS_DIBPATTERNPT,
@@ -22,6 +23,7 @@ from .constants import (
     BS_PATTERN,
     BS_SOLID,
     COLORONCOLOR,
+    DC_PEN,
     GM_ADVANCED,
     GM_COMPATIBLE,
     HALFTONE,
@@ -30,6 +32,7 @@ from .constants import (
     MM_ANISOTROPIC,
     MM_ISOTROPIC,
     MM_TEXT,
+    NULL_PEN,
     OPAQUE,
     PS_ALTERNATE,
     PS_DASH,
@@ -40,6 +43,7 @@ from .constants import (
     PS_USERSTYLE,
     R2_COPYPEN,
     TA_UPDATECP,
+    WHITE_PEN,
     WHITEONBLACK,
     WINDING,
 )
@@ -80,12 +84,11 @@ class Pen:
         return bool(self.pattern) or self.style in range(PS_DASH, PS_DASHDOTDOT + 1)
 
 
-# WHITE_PEN, BLACK_PEN (a new DC has it selected), NULL_PEN and DC_PEN.
 STOCK_PENS = {
-    6: Pen((255, 255, 255), 0),
-    7: Pen((0, 0, 0), 0),
-    8: Pen((0, 0, 0), 0, PS_NULL),
-    19: Pen((0, 0, 0), 0),
+    WHITE_PEN: Pen((255, 255, 255), 0),
+    BLACK_PEN: Pen((0, 0, 0), 0),  # A new DC has it selected.
+    NULL_PEN: Pen((0, 0, 0), 0, PS_NULL),
+    DC_PEN: Pen((0, 0, 0), 0),
 }
 
 
@@ -462,7 +465,7 @@ class DrawingState:
     """
 
     mapping: Mapping
-    pen: Pen = STOCK_PENS[7]
+    pen: Pen = STOCK_PENS[BLACK_PEN]
     brush: Brush = field(default_factory=lambda: Brush((255, 255, 255)))
     current: CurrentPosition = CurrentPosition()
     # Whether a call changed the transform and none has used it since: until
