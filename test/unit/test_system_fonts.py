@@ -20,8 +20,9 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.font import FontFace
-from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, Ranking, catalogue, font_paths
-from pillow_wmf.text import STOCK_FONTS, TEXT_CHARSETS, _drawn_substitutions, keeps_family
+from pillow_wmf.font_requests import STOCK_FONTS, drawn_substitutions
+from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, FontFiles, Ranking, catalogue, font_files
+from pillow_wmf.text import TEXT_CHARSETS, keeps_family
 from pillow_wmf.text_encoding import decode_codepage
 from pillow_wmf.wingdings import FALLBACK_FAMILY
 
@@ -41,18 +42,18 @@ def test_host_catalogue_is_shared_but_render_state_is_not(monkeypatch, installed
     path = installed("Liberation Sans")
     discoveries = []
     scans = []
-    original = system_fonts.catalogue
+    original = system_fonts._file_faces
 
     def discover():
         discoveries.append(True)
-        return [path]
+        return FontFiles([path])
 
-    def scan(paths):
-        scans.append(paths)
-        return original(paths)
+    def scan(path):
+        scans.append(path)
+        return original(path)
 
-    monkeypatch.setattr(system_fonts, "font_paths", discover)
-    monkeypatch.setattr(system_fonts, "catalogue", scan)
+    monkeypatch.setattr(system_fonts, "font_files", discover)
+    monkeypatch.setattr(system_fonts, "_file_faces", scan)
     first, second = SystemFontCollection(), SystemFontCollection()
     assert first.inventory is second.inventory
     assert len(discoveries) == len(scans) == 1
@@ -84,7 +85,7 @@ def test_explicit_inventory_refresh_sees_replaced_files(installed):
 
 def test_a_new_collection_notices_a_replaced_file(monkeypatch, installed):
     path = installed("Original")
-    monkeypatch.setattr("pillow_wmf.system_fonts.font_paths", lambda: [path])
+    monkeypatch.setattr("pillow_wmf.system_fonts.font_files", lambda: FontFiles([path]))
     first = SystemFontCollection()
     (entry,) = first.inventory
     assert entry.family == "Original" and 65 in entry.coverage
@@ -105,7 +106,7 @@ def test_a_new_collection_notices_a_replaced_file(monkeypatch, installed):
 
 def test_host_refresh_rediscovers_added_and_removed_files(monkeypatch, installed):
     paths = [installed("First")]
-    monkeypatch.setattr("pillow_wmf.system_fonts.font_paths", lambda: paths.copy())
+    monkeypatch.setattr("pillow_wmf.system_fonts.font_files", lambda: FontFiles(paths))
     old = SystemFontCollection()
     assert old.inventory[0].family == "First"
     paths[:] = [installed("Second")]
@@ -150,16 +151,16 @@ def test_directory_discovery_without_fontconfig(monkeypatch, platform, expected)
     monkeypatch.setenv("WINDIR", "/windows")
     monkeypatch.setenv("LOCALAPPDATA", "/local")
     monkeypatch.setenv("XDG_DATA_HOME", "/xdg")
-    assert font_paths() == [Path("/fonts/a.TTF"), Path("/fonts/b.ttc"), Path("/fonts/c.otf"), Path("/fonts/d.otc")]
+    assert font_files().paths == tuple(map(Path, ("/fonts/a.TTF", "/fonts/b.ttc", "/fonts/c.otf", "/fonts/d.otc")))
     assert visited == expected
     # A user without a home folder has the shared fonts. Only the desktop's own variable replaces one.
     visited.clear()
     monkeypatch.setattr(Path, "home", no_home)
-    assert len(font_paths()) == 4
+    assert len(font_files().paths) == 4
     assert visited == [root for root in expected if not root.startswith("/user")]
     visited.clear()
     monkeypatch.delenv("XDG_DATA_HOME")
-    font_paths()
+    font_files()
     assert visited == [root for root in expected if not root.startswith(("/user", "/xdg"))]
 
 
@@ -189,7 +190,7 @@ def test_fontconfig_failure_uses_directory_scan(monkeypatch, error):
 
     monkeypatch.setattr("pillow_wmf.system_fonts.subprocess.run", fail)
     monkeypatch.setattr(Path, "rglob", lambda *args: iter([Path("/fallback.ttf")]))
-    assert font_paths() == [Path("/fallback.ttf")]
+    assert font_files().paths == (Path("/fallback.ttf"),)
 
 
 @pytest.fixture
@@ -219,7 +220,7 @@ def test_discovery_is_lazy_and_explicit_collection_never_discovers(monkeypatch, 
     def forbidden():
         raise AssertionError("host discovery")
 
-    monkeypatch.setattr("pillow_wmf.system_fonts.font_paths", forbidden)
+    monkeypatch.setattr("pillow_wmf.system_fonts.font_files", forbidden)
     SystemFontCollection()
     fonts = FontCollection([face])
     assert fonts.resolve(request(face.family)) is face
@@ -670,18 +671,69 @@ def test_fontconfig_inventory_is_deduplicated(monkeypatch):
     from subprocess import CompletedProcess
 
     monkeypatch.setattr(
-        "pillow_wmf.system_fonts.subprocess.run", lambda *a, **k: CompletedProcess(a, 0, "/b.ttf\n/a.ttf\n/b.ttf\n")
+        "pillow_wmf.system_fonts.subprocess.run",
+        lambda *a, **k: CompletedProcess(
+            a, 0, b"/b.ttf\x1fFalse\x1fB\x1e/a.ttf\x1fFalse\x1fA\x1e/b.ttf\x1fFalse\x1fC\x1e"
+        ),
     )
-    assert font_paths() == [Path("/a.ttf"), Path("/b.ttf")]
+    assert font_files().paths == (Path("/a.ttf"), Path("/b.ttf"))
+
+
+@pytest.fixture
+def listed(monkeypatch):
+    """Has Fontconfig list files with their families, and gives the names of those that are read after that."""
+    from subprocess import CompletedProcess
+
+    from pillow_wmf import system_fonts
+
+    def make(*rows):
+        listing = "".join("\x1f".join((str(path), *said)) + "\x1e" for path, *said in rows)
+        read, original = [], system_fonts._file_faces
+        monkeypatch.setattr(system_fonts, "_file_faces", lambda path: read.append(path.stem) or original(path))
+        monkeypatch.setattr(
+            system_fonts.subprocess, "run", lambda *a, **k: CompletedProcess(a, 0, listing.encode(), b"")
+        )
+        return read
+
+    return make
+
+
+def test_a_host_reads_only_the_files_with_a_family_that_is_asked_for(installed, listed):
+    names = "Liberation Sans", "Arial", "Other", "Third"
+    paths = {name: installed(name, keep=None if name == "Third" else {65}) for name in names}
+    read = listed(*((path, "False", name) for name, path in paths.items()))
+    fonts = SystemFontCollection()
+    assert fonts.resolve(request("Other")).family == "Other"
+    assert fonts.resolve(request("Symbol", charset=2)).family == "Symbol"
+    face = fonts.resolve(request())
+    # These are what it asked for and the usual stand-ins for that.
+    assert face.family == "Arial" and {name.partition("-")[0] for name in read} == {"Other", "Arial", "Liberation Sans"}
+    # The rest has the letters that none of these does.
+    (found,) = fonts.fallback_faces(request(), face, "B")
+    assert found.family == "Third" and len(read) == 4
+    assert SystemFontCollection().inventory == fonts.inventory and len(read) == 4
+
+
+@pytest.mark.parametrize("said", [("False", "Li beration  sans"), ("True", "Liberation"), ("False",), ("",)])
+def test_a_family_that_fontconfig_calls_otherwise_is_found(installed, listed, said):
+    listed((installed("Liberation Sans"), *said), (installed("Other"), "False", "Other"))
+    fonts = SystemFontCollection()
+    assert fonts.resolve(request("Liberation Sans")).family == "Liberation Sans"
+    assert not fonts.substitutions and "inventory" not in vars(fonts)
+
+
+def test_a_family_with_other_letters_is_looked_for_in_all_files(installed, listed):
+    listed((installed("Ünique"), "False", "?nique"))
+    assert [entry.family for entry in SystemFontCollection()._family("ünique")] == ["Ünique"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="fake fc-list is a POSIX shell script")
 def test_fontconfig_paths_are_os_file_names_not_utf8_text(monkeypatch, tmp_path):
     fake = tmp_path / "fc-list"
-    fake.write_bytes(b"#!/bin/sh\nprintf '/fonts/caf\\351.ttf\\n/fonts/b.ttf\\n\\n'\n")
+    fake.write_bytes(b"#!/bin/sh\nprintf '/fonts/caf\\351.ttf\\037False\\036/fonts/b.ttf\\037False\\036'\n")
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
-    paths = font_paths()
+    paths = font_files().paths
     assert [os.fsencode(path) for path in paths] == [b"/fonts/b.ttf", b"/fonts/caf\xe9.ttf"]
 
 
@@ -738,16 +790,16 @@ def test_equal_requests_choose_a_face_once_and_each_picture_hears_of_it(monkeypa
     fonts = SystemFontCollection(paths=[installed("Liberation Sans")])
     face = fonts.resolve(request("Missing"))
     monkeypatch.setattr(fonts, "_choose_installed", None)
-    token = _drawn_substitutions.set([])
+    token = drawn_substitutions.set([])
     try:
         assert fonts.resolve(request("Missing", underline=1)) is face
         assert (
-            _drawn_substitutions.get()
+            drawn_substitutions.get()
             == fonts.substitutions
             == [FontSubstitution("Missing", "Liberation Sans", "family")]
         )
     finally:
-        _drawn_substitutions.reset(token)
+        drawn_substitutions.reset(token)
 
 
 @pytest.fixture
@@ -778,7 +830,7 @@ def test_raster_modules_are_discovered_and_drawn(monkeypatch, raster_module, ins
     from pillow_wmf.bitmap_font import BitmapFontFace
 
     raster = raster_module("Pillow WMF Raster")
-    monkeypatch.setattr(system_fonts, "font_paths", lambda: [raster, installed("Liberation Sans")])
+    monkeypatch.setattr(system_fonts, "font_files", lambda: FontFiles([raster, installed("Liberation Sans")]))
     collection = SystemFontCollection()
     (entry,) = [entry for entry in collection.inventory if entry.raster]
     assert (entry.family, entry.category, 0x41 in entry.coverage, 0xC0 in entry.coverage) == (

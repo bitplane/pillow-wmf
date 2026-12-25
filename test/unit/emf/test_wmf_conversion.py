@@ -34,7 +34,7 @@ from pillow_wmf.objects import BitmapData, EncodedText, FontRequest, RegionGeome
 from pillow_wmf.playback import Omission
 from pillow_wmf.playing import play
 from pillow_wmf.raster import RasterContext
-from pillow_wmf.render import render
+from pillow_wmf.rendering import render
 from pillow_wmf.text import FontCollection
 from pillow_wmf.wmf import FormatError, Recorder, loader
 from pillow_wmf.wmf import Metafile as WindowsMetafile

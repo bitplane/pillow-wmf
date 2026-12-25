@@ -46,7 +46,6 @@ from .stroke import (
     cosmetic_line,
     cosmetic_span,
     dash_is_foreground,
-    stroke_reach,
     widened_box,
 )
 from .surface import ZEROS, Surface
@@ -252,6 +251,7 @@ def _within(glyph, left, top, box):
 
 
 BATCHED_PIXELS = 1 << 22  # The most pixels of one band that ``spans`` changes at once.
+FEW_PIXELS = 128  # Up to so many are painted sooner one by one than a mask is made.
 MASKED_PIXELS = 128  # Copying a colour through a mask of up to this many pixels for each run is faster than run by run.
 
 
@@ -803,6 +803,12 @@ class RasterPainter:
 
     def _paint_pieces(self, pieces, operation, color) -> None:
         """Paint visible runs. Starting to paint takes longer than most of them, so they share a mask if it is small."""
+        if operation == R2_COPYPEN and sum(end - start for _, start, end in pieces) <= FEW_PIXELS:
+            pixels = self._pixels
+            for y, start, end in pieces:
+                for x in range(start, end):
+                    pixels[x, y] = color
+            return
         table = operation != R2_COPYPEN and _rop2_table(operation, tuple(channel & 255 for channel in color))
         rows = max(1, BATCHED_PIXELS // self._width)
         bands: dict[int, list[tuple[int, int, int]]] = {}
@@ -869,16 +875,11 @@ class RasterPainter:
             for path, _ in drawn:
                 self.pen_spans(self._stroke_spans((path,), miter=miter))
             return
-        fragments = chain.from_iterable(starmap(self._cosmetic_fragments, drawn))
-        shown = self.state.clip.rectangle_within((0, 0, self._width, self._height))
-        if shown and not self.state.pen.styled and self.state.rop2 == R2_COPYPEN:
-            left, top, right, bottom = shown
-            color, pixels = self.state.palette.colorref(self.state.pen.color), self._pixels
-            for (x, y), _ in fragments:
-                if left <= x < right and top <= y < bottom:
-                    pixels[x, y] = color
+        if not self.state.pen.styled:
+            self._plain_pixels(chain.from_iterable(starmap(self._cosmetic_pixels, drawn)))
             return
-        beneath = self.state.pen.styled and self._opaque_gaps
+        fragments = chain.from_iterable(starmap(self._cosmetic_fragments, drawn))
+        beneath = self._opaque_gaps
         marks: dict[Point, int] = {}
         for pixel, mark in fragments:
             if not mark:
@@ -890,6 +891,19 @@ class RasterPainter:
         for pixel, times in marks.items():
             for _ in range(times):
                 self.pixel(*pixel, self.state.pen.color)
+
+    def _plain_pixels(self, pixels) -> None:
+        """Paint pixels in the colour of the pen, each as often as it comes."""
+        shown = self.state.clip.rectangle_within((0, 0, self._width, self._height))
+        if not shown or self.state.rop2 != R2_COPYPEN:
+            for pixel in pixels:
+                self.pixel(*pixel, self.state.pen.color)
+            return
+        left, top, right, bottom = shown
+        color, canvas = self.state.palette.colorref(self.state.pen.color), self._pixels
+        for pixel in pixels:
+            if left <= pixel[0] < right and top <= pixel[1] < bottom:
+                canvas[pixel] = color
 
     def shown(self, runs):
         """What the clip shows of row runs on the surface: rows, starts, ends, and masks if there are gaps between.
@@ -1021,11 +1035,11 @@ class RasterPainter:
         """Whether the gaps of a style get the background colour. Those of an ExtCreatePen pen never do."""
         return self.state.opaque_background and not self.state.pen.cosmetic
 
-    def _cosmetic_fragments(self, path, position):
-        """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""
+    def _cosmetic_lines(self, path, position):
+        """The lines of a one-pixel stroke that can show, each with its ``cosmetic_span`` and where that starts along
+        the pen's style, which the figure starts at ``position``."""
         if self.state.pen.style == PS_NULL:
             return
-        opaque_gaps = self._opaque_gaps
         # The style counts from the first emitted GIQ pixel, not from the
         # floor of the figure's fractional geometric starting point.
         # Advance through unclipped spans so clipping never resets style.
@@ -1042,18 +1056,29 @@ class RasterPainter:
             ):
                 continue  # Wholly off the surface, and no style to advance.
             span = cosmetic_span(start, end)
+            if span:
+                charge_painting(RUN_WORK * min(len(span), self._width + self._height))
+                yield start, end, span, position
+                position += len(span)
+        self.state.dash = (self.state.pen, position)
+
+    def _cosmetic_pixels(self, path, position):
+        """The pixels of a one-pixel line without a style."""
+        lines = self._cosmetic_lines(path, position)
+        return chain.from_iterable(
+            cosmetic_line(start, end, self._width, self._height, span=span) for start, end, span, _ in lines
+        )
+
+    def _cosmetic_fragments(self, path, position):
+        """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""
+        opaque_gaps = self._opaque_gaps
+        for start, end, span, first in self._cosmetic_lines(path, position):
             major = 1 if abs(end[1] - start[1]) > abs(end[0] - start[0]) else 0
-            if not span:
-                continue
-            charge_painting(RUN_WORK * min(len(span), self._width + self._height))
             for pixel in cosmetic_line(start, end, self._width, self._height, span=span):
-                phase = position + span.step * (pixel[major] - span.start)
-                if self._cosmetic_mark(phase):
+                if self._cosmetic_mark(first + span.step * (pixel[major] - span.start)):
                     yield pixel, True
                 elif opaque_gaps:
                     yield pixel, False
-            position += len(span)
-        self.state.dash = (self.state.pen, position)
 
     def _cosmetic_mark(self, phase: int) -> bool:
         pen = self.state.pen
@@ -1090,9 +1115,7 @@ class RasterPainter:
             return True
         shape = self.widen_shape
         miter = miter or shape.join == JOIN_MITER
-        miter_limit = shape.miter_limit if miter else None
-        reach = stroke_reach(shape.width, self.state.mapping, square=shape.cap == CAP_SQUARE, miter_limit=miter_limit)
-        return widened_box(box, reach) is not None
+        return widened_box(box, self.state.stroke_reach(miter=miter)) is not None
 
     def _stroke_spans(self, paths: tuple[DevicePath, ...], *, miter=False) -> list[tuple[int, int, int]]:
         """The row runs that a stroke covers, in the order of their rows and columns."""
@@ -1109,13 +1132,6 @@ class RasterPainter:
         self._widen_visible(paths, outlines, miter=miter)
         return outlines.runs()
 
-    @cached_property
-    def _dash_reach(self):
-        """How far a dash can mark pixels beyond its line, for its width, caps and miters."""
-        reach = max(abs(value) for vertex in self.realized_pen.vertices for value in vertex)
-        limit = self.state.miter_limit
-        return reach * (limit if 2 < limit < float("inf") else 2) + 64
-
     def _surface_box(self, miter=False) -> Box:
         """Beyond this box nothing that a stroke or fill of a figure marks reaches the surface.
 
@@ -1130,10 +1146,9 @@ class RasterPainter:
             (JOIN_ROUND, CAP_ROUND),
             (JOIN_ROUND, CAP_FLAT),
         ):
-            across = down = self._dash_reach
+            across = down = self.widen_shape.dash_reach
         else:
-            vertices = self.realized_pen.vertices
-            across, down = (max(abs(vertex[axis]) for vertex in vertices) + 64 for axis in (0, 1))
+            across, down = self.widen_shape.reach
         return -across, -down, 16 * self._width + across, 16 * self._height + down
 
     def _near_surface(self, path: DevicePath, *, miter=False) -> DevicePath:
@@ -1153,7 +1168,7 @@ class RasterPainter:
 
     @cached_property
     def _dash_box(self) -> Box:
-        reach = self._dash_reach
+        reach = self.widen_shape.dash_reach
         return -reach, -reach, 16 * self._width + reach, 16 * self._height + reach
 
     def _dashes(self, segments, closed, visible=None):
@@ -1169,17 +1184,7 @@ class RasterPainter:
 
     @cached_property
     def widen_shape(self) -> PenShape:
-        """The pen as the native widener sees it: round caps and joins unless extended."""
-        pen, mapping = self.state.pen, self.state.mapping
-        return PenShape(
-            self.realized_pen,
-            tuple(map(float, mapping.linear_scale)),
-            pen.cap if pen.geometric else CAP_ROUND,
-            pen.join if pen.geometric else JOIN_ROUND,
-            self.state.miter_limit,
-            tuple(map(float, mapping.device_world[:4])) if mapping.rotated else None,
-            pen.width,
-        )
+        return self.state.pen_shape()
 
     def widened_outlines(self, paths: tuple[DevicePath, ...]) -> Iterator[Polygon]:
         """WidenPath's closed outlines, as the native widener builds them."""
@@ -1201,7 +1206,7 @@ class RasterPainter:
             for points, _, count in widen_dashes(self.widen_shape, dashes, box, picture):
                 outlines.add(points, count)
             return
-        shape = replace(self.widen_shape, join=JOIN_MITER) if miter else self.widen_shape
+        shape = self.widen_shape.mitred if miter else self.widen_shape
         for points, _ in widen(shape, paths, self._surface_box(miter), picture):
             outlines.add(points)
 
@@ -1237,7 +1242,7 @@ class RasterPainter:
             # repeated pixels). Only their styles need a solid outline for
             # the fill to leave out.
             outline = self._stroke_spans(paths, miter=miter) if fill and reserve_outline else ()
-            self.brush_spans(self._unreserved(fill, outline), brush)
+            self.brush_spans(self._unreserved(fill, outline) if outline else fill, brush)
             self.stroke_paths(paths)
             return
         # Wide combined paths exclude stroke coverage.

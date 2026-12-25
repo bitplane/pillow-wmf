@@ -40,7 +40,7 @@ FORMAT_FACING = {
     "picture_size.py",
     "playing.py",
     "plugin.py",
-    "render.py",
+    "rendering.py",
     "saving.py",
     "wrapped.py",
 }

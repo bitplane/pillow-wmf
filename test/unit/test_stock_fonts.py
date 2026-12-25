@@ -9,9 +9,9 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Metafile, Recorder
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.font import FontFace
+from pillow_wmf.font_requests import STOCK_FONTS, StockFont
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.system_fonts import SystemFontCollection
-from pillow_wmf.text import STOCK_FONTS, StockFont
 
 FONTS = Path(__file__).parents[1] / "fonts"
 RASTER = [index for index, font in STOCK_FONTS.items() if isinstance(font, StockFont)]

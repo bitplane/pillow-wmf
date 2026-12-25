@@ -34,9 +34,10 @@ from ..numeric import float32, int32, wrapped_pixel
 from ..objects import PaletteUpdate, PlayedSource, RegionGeometry, RegionOutline
 from ..playback import DrawingError, Omissions, PlaybackError, Player, SaveLevels
 from ..playback import Omission as Omission
+from ..signatures import EMF_SIGNATURE
 from . import bitmaps, fixed, system, variable
 from .calls import TRANSLATIONS, calls_of
-from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, PublicComment, RecordType, public_comment
+from .constants import CREATION_TYPES, CommentIdentifier, PublicComment, RecordType, public_comment
 from .dib import DEFAULT_MEMORY_BITMAP
 from .file import VERSION, Metafile
 from .objects import region_rectangles
@@ -218,7 +219,7 @@ def embedded_metafile(record: variable.Comment):
         return None
     for index in range(min(count, (len(data) - 28) // 16)):
         signature, version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
-        if signature == SIGNATURE and version <= VERSION and offset + size <= len(data):
+        if signature == EMF_SIGNATURE and version <= VERSION and offset + size <= len(data):
             return tuple(output), data[offset : offset + size]
     return None
 

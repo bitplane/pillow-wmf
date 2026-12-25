@@ -27,6 +27,7 @@ from ..constants import (
 )
 from ..dib_header import dib_header
 from ..execution import STOCK_OBJECT_KINDS
+from ..font_requests import STOCK_FONTS
 from ..gdi import Handle, PaletteUpdate
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from ..numeric import int32
@@ -40,7 +41,6 @@ from ..raster_state import (
     make_pattern_brush,
     pen_style,
 )
-from ..text import STOCK_FONTS
 from ..transfer import monochrome_pattern
 from . import bitmaps, fixed, system, variable
 from .bitmaps import offset_record
@@ -75,7 +75,7 @@ class Objects(Regions):
         style = PS_NULL if index == NULL_PEN else BS_NULL if index == NULL_BRUSH else 0
         request = STOCK_FONTS.get(index)
         if index == DEVICE_DEFAULT_FONT:
-            request = self.fonts.device_default_font
+            request = self._given_fonts.device_default_font
         self._created(state, RecordedObject(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 
     def _record_create_pen(self, a, state, records):

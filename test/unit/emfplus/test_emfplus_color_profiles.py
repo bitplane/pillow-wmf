@@ -17,7 +17,7 @@ from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
 from pillow_wmf.gdi import UnsupportedOperation
-from pillow_wmf.render import render
+from pillow_wmf.rendering import render
 
 ROOT = Path(__file__).resolve().parents[3]
 PROFILE_SHA256 = "b35713ef7eff09349d4c3249e5f377736d06d8a2671c54712971a3546bf17c57"

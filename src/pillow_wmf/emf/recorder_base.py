@@ -4,12 +4,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from ..bitmap import RejectedBitmap
 from ..budget import GeometryBudget
 from ..clip import ClipRegion
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, STOCK_OBJECT
 from ..execution import CREATED_KINDS
+from ..font_requests import FontsWhenNeeded, no_fonts, ready
 from ..gdi import Call, Handle
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, enlarged, rounded
@@ -19,7 +21,6 @@ from ..options import check_options
 from ..paint import uses_source
 from ..raster import RasterContext
 from ..raster_state import STATE_CALLS, TEXT_CALLS
-from ..text import FontCollection
 from ..trace import TraceContext
 from . import fixed, text, variable
 from .dib import recorded_dib
@@ -27,6 +28,9 @@ from .recorder_bounds import clipped_box, region_pixels, united
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
 from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, shifted_viewport, written_reading
+
+if TYPE_CHECKING:
+    from ..text import FontCollection
 
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
@@ -114,7 +118,7 @@ class RecorderBase(TraceContext):
         *,
         device: ReferenceDevice = RECORDING_DEVICE,
         trace_calls: bool = False,
-        fonts: FontCollection | None = None,
+        fonts: "FontCollection | None" = None,
         as_windows: bool = False,
         page_width: int | None = None,
     ):
@@ -132,7 +136,7 @@ class RecorderBase(TraceContext):
         self.picture_pixel = (1, 1)
         self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
         # Fonts lay out recorded text: its advances and bounds.
-        self.fonts = fonts if fonts is not None else FontCollection()
+        self.fonts = fonts
         self.device = device
         self.micrometres = device.micrometres
         self.records: list = []
@@ -146,6 +150,14 @@ class RecorderBase(TraceContext):
             *device.pixels, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_PAINTED_PIXELS
         )
         self._turned_pixels = lru_cache(4)(region_pixels)  # A loop often sets the same large clip rectangle again.
+
+    @property
+    def fonts(self) -> "FontCollection":
+        return ready(self._given_fonts)
+
+    @fonts.setter
+    def fonts(self, fonts: "FontCollection | None") -> None:
+        self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
 
     def copy_record(self, record) -> bool:
         if self._as_windows:

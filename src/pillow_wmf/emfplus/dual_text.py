@@ -9,10 +9,11 @@ from math import atan2, ceil, degrees, floor, hypot
 
 from ..constants import ETO_RTLREADING, GM_ADVANCED, SYSTEM_FONT, TA_BASELINE
 from ..emf.recorder import Recorder
+from ..font_requests import OUT_TT_ONLY_PRECIS
 from ..font_scaler import OBLIQUE
 from ..gdi import Handle
 from ..objects import FontRequest, GlyphIndices, UnicodeText
-from ..text import OUT_TT_ONLY_PRECIS, FontFace
+from ..text import FontFace
 from ..world import MWT_LEFTMULTIPLY
 from . import aliased, drawing
 from .areas import Box

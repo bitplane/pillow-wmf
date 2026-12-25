@@ -27,13 +27,13 @@ from ..constants import (
     WINDING,
 )
 from ..face_metrics import character_glyph
+from ..font_requests import DEFAULT_FONT
 from ..font_scaler import driver_matrix
 from ..gdi import UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import UnicodeText
 from ..palette import colorref
 from ..raster import RasterContext
-from ..text import DEFAULT_FONT
 from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS
 from ..text_layout import TextLayout
 from ..text_preparation import text_path_figures

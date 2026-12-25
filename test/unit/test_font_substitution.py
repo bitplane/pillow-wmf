@@ -11,7 +11,8 @@ import pytest
 from PIL import Image
 
 from pillow_wmf import Font, FontCollection, FontFace, Recorder, SystemFontCollection, render
-from pillow_wmf.text import STOCK_FONTS, default_face
+from pillow_wmf.font_requests import STOCK_FONTS
+from pillow_wmf.text import default_face
 
 SIZE = (160, 48)
 

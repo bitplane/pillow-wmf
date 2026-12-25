@@ -27,15 +27,9 @@ import pytest
 
 from pillow_wmf import BitmapFontFace, FontCollection, Recorder, SystemFontCollection, render
 from pillow_wmf.font import FontFace
+from pillow_wmf.font_requests import DEFAULT_FONT
 from pillow_wmf.font_weight import simulates_bold
-from pillow_wmf.text import (
-    DEFAULT_FACES,
-    DEFAULT_FONT,
-    NATIVE_SUBSTITUTES,
-    WINDOWS_RASTER_STRIKES,
-    default_face,
-    hinted_category,
-)
+from pillow_wmf.text import DEFAULT_FACES, NATIVE_SUBSTITUTES, WINDOWS_RASTER_STRIKES, default_face, hinted_category
 from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).resolve().parents[2]

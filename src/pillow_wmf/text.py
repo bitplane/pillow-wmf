@@ -2,10 +2,8 @@
 
 import logging
 from collections.abc import Callable, Collection, Iterable, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
 from copy import copy
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property
 from itertools import groupby
@@ -15,14 +13,11 @@ from threading import Lock
 from .bitmap_font import (
     BLANK,
     DEFAULT_HEIGHT,
-    HEIGHT_LIMIT,
-    WIDTH_COST,
     BitmapFontFace,
     CodedGlyphs,
     character_height,
     device_pixels,
     font_codepage,
-    height_cost,
     is_control,
 )
 from .characters import WORD_JOINER
@@ -31,6 +26,15 @@ from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace, StyledFace
 from .font_family import Member
+from .font_requests import (
+    DEFAULT_FONT,
+    OUT_PS_ONLY_PRECIS,
+    OUTLINE_PRECISIONS,
+    STOCK_FONTS,
+    FontSubstitution,
+    StockFont,
+    drawn_substitutions,
+)
 from .font_weight import mapper_slant_cost, mapper_weight_cost, usual_place
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
@@ -82,14 +86,6 @@ WINDOWS_RASTER_STRIKES = {
     + ((35, 3), (43, 3)),
     "fixedsys": ((15, 3),),
     "courier": ((13, 0), (16, 0), (20, 0), (25, 0)),
-}
-# The cell heights and average widths of the strikes Windows draws stock fonts in, at any scale.
-STOCK_STRIKES = {
-    "terminal": ((6, 4), (8, 6), (12, 8), (18, 10)),
-    "courier": ((13, 8), (16, 9), (20, 12), (25, 15)),
-    "ms sans serif": ((13, 5), (16, 7), (20, 8), (24, 9), (25, 10), (29, 12), (36, 15), (37, 16), (46, 20)),
-    "system": ((16, 7),),
-    "fixedsys": ((15, 8),),
 }
 # The weights of the default faces' styles.
 DEFAULT_WEIGHTS = (400, 700)
@@ -178,88 +174,8 @@ def keeps_family(requested, installed, *, first=False):
     return named < default or (first and named == default)
 
 
-@dataclass(frozen=True)
-class StockFont(FontRequest):
-    """A stock font that Windows draws in a raster face of its own.
-
-    GM_COMPATIBLE draws that face at its own size on every page. GM_ADVANCED
-    draws the strike that suits the page's scale, as for any font.
-    """
-
-    def strike(self, scale=(1, 1)):
-        """The cell height and average width of the strike Windows draws at a page's scale, or None for an outline font.
-
-        That is the one GDI's mapper costs least. It rules out strikes far
-        below the request, but always keeps System.
-        """
-        width, height = device_pixels(self.width, scale[0]), device_pixels(self.height, scale[1])
-        family = self.face_name.casefold()
-
-        costs = [
-            (cost + abs(width - average) * WIDTH_COST, cell, average)
-            for cell, average in STOCK_STRIKES[family]
-            if (cost := height_cost(cell, height)) < HEIGHT_LIMIT or family == "system"
-        ]
-        return min(costs)[1:] if costs else None
-
-    def ordinary(self, height=None, width=None):
-        """The logical font as CreateFont would make it, of another size if one is given."""
-        values = {item.name: getattr(self, item.name) for item in fields(FontRequest)}
-        return FontRequest(**values if height is None else values | {"height": height, "width": width})
-
-
-# The stock fonts' logical fonts on a 96 DPI display. Most name raster faces
-# at PROOF_QUALITY; text with them is font-limited like any face the
-# collection lacks. DEFAULT_GUI_FONT is an ordinary logical font.
-STOCK_FONTS = {
-    10: StockFont(height=12, width=8, weight=400, charset=255, quality=2, pitch_and_family=0x31, face_name="Terminal"),
-    11: StockFont(height=12, width=9, weight=400, quality=2, pitch_and_family=0x01, face_name="Courier"),
-    12: StockFont(height=12, width=9, weight=400, quality=2, pitch_and_family=0x02, face_name="MS Sans Serif"),
-    13: StockFont(height=16, width=7, weight=700, quality=2, pitch_and_family=0x22, face_name="System"),
-    14: StockFont(height=16, width=7, weight=700, quality=2, pitch_and_family=0x22, face_name="System"),
-    16: StockFont(height=15, width=8, weight=400, quality=2, pitch_and_family=0x31, face_name="Fixedsys"),
-    17: FontRequest(height=-11, weight=400, face_name="MS Shell Dlg"),
-}
 # The families that bundled faces of their own stand in for.
 BUNDLED_SYMBOLS = ("wingdings", "symbol")
-# A DC starts with the System font.
-DEFAULT_FONT = STOCK_FONTS[13]
-
-
-# OUT_TT_ONLY_PRECIS and OUT_PS_ONLY_PRECIS requests never realize a raster
-# face. The first takes the mapper's default face; the second realizes only a
-# family with PostScript outlines, which no default face has, and else ends at
-# the System font.
-OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS = 7, 10
-OUTLINE_PRECISIONS = {OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS}
-
-
-@dataclass(frozen=True)
-class FontSubstitution:
-    """A face drawn in place of the requested one, or a style or glyphs it lacked.
-
-    Of a font in the file itself that cannot be used, ``selected`` is empty, and one whose named styles cannot be is
-    the same as ``requested``.
-    """
-
-    requested: str
-    selected: str
-    reason: str
-
-
-# The substitutions of the picture being drawn, where one is being drawn.
-_drawn_substitutions: ContextVar[list | None] = ContextVar("drawn_substitutions", default=None)
-
-
-@contextmanager
-def substitutions_drawn():
-    """Collect the substitutions that collections report while a picture is drawn, each once."""
-    drawn = []
-    token = _drawn_substitutions.set(drawn)
-    try:
-        yield drawn
-    finally:
-        _drawn_substitutions.reset(token)
 
 
 def _key(face) -> tuple[str, int, bool]:
@@ -317,6 +233,18 @@ class _Unavailable(Exception):
     def __init__(self, substitute, reason):
         super().__init__(substitute, reason)
         self.substitute, self.reason = substitute, reason
+
+
+class Relations:
+    """What fonts are to each other in their families, by what each is a member of."""
+
+    def __init__(self, faces: Iterable):
+        self.weights: dict[tuple, set[int]] = {}
+        self.alike: dict[tuple, dict] = {}
+        for face in faces:
+            self.weights.setdefault(face.member.group, set()).add(face.member.weight)
+            alike = self.alike.setdefault((face.family.casefold(), face.member.family), {})
+            alike.setdefault((face.member, face.italic), face)
 
 
 class FontCollection:
@@ -762,7 +690,7 @@ class FontCollection:
             logger.warning("Font substitution: %r drawn with %r (%s)", record.requested, record.selected, record.reason)
         elif new:
             logger.warning("Font %r: %s", record.requested, record.reason)
-        drawn = _drawn_substitutions.get()
+        drawn = drawn_substitutions.get()
         if drawn is not None and record not in drawn:
             drawn.append(record)
 
@@ -920,31 +848,19 @@ class FontCollection:
         faces, others = _listed(tuple(faces))
         carrying._faces, carrying._others = self._faces | faces, (*others, *self._others)
         families = {family for family, _, _ in faces}
-        for known in "_weights", "_alike":
-            vars(carrying).pop(known, None)
+        vars(carrying).pop("_relations", None)
         carrying.aliases = {name: target for name, target in self.aliases.items() if name not in families}
         return carrying
 
-    def _listed_faces(self) -> Iterable:
-        """What has a member of a family. DirectWrite lists no default design beside named styles."""
+    @cached_property
+    def _relations(self) -> Relations:
+        # DirectWrite lists no default design beside named styles.
         faces = (*self._faces.values(), *self._others)
-        return (face for face in faces if face.outline and not getattr(face, "styles", ()))
+        return Relations(face for face in faces if face.outline and not getattr(face, "styles", ()))
 
-    @cached_property
-    def _weights(self) -> dict[tuple, set[int]]:
-        weights = {}
-        for face in self._listed_faces():
-            weights.setdefault(face.member.group, set()).add(face.member.weight)
-        return weights
-
-    @cached_property
-    def _alike(self) -> dict[tuple, dict]:
-        alike = {}
-        for face in self._listed_faces():
-            alike.setdefault((face.family.casefold(), face.member.family), {}).setdefault(
-                (face.member, face.italic), face
-            )
-        return alike
+    def _related(self, member: Member) -> Relations:
+        """The relations of the fonts among which are all those of the member's family."""
+        return self._relations
 
     def heaviest(self, member: Member) -> int:
         """The greatest weight that a family has in the width and slope of one of its fonts."""
@@ -952,11 +868,11 @@ class FontCollection:
 
     def weights(self, member: Member, slope: int) -> Collection[int]:
         """The weights that a family has in the width of one of its fonts and in a slope."""
-        return self._weights.get(replace(member, slope=slope).group, (0,))
+        return self._related(member).weights.get(replace(member, slope=slope).group, (0,))
 
     def alike(self, face: FontFace) -> dict:
         """The fonts that have the name and the family of one, by what they are in it and whether GDI has them as italic."""
-        found = self._alike.get((face.family.casefold(), face.member.family), {})
+        found = self._related(face.member).alike.get((face.family.casefold(), face.member.family), {})
         return found | {(face.member, face.italic): face}
 
     def face_alike(self, face: FontFace, kind: tuple[Member, bool]) -> FontFace:

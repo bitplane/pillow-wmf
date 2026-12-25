@@ -18,7 +18,6 @@ from ..mapping import IDENTITY_TRANSFORM, Mapping
 from ..numeric import float32
 from ..objects import EncodedText, GlyphIndices, UnicodeText
 from ..raster import RasterContext
-from ..text_preparation import accepted_texts
 from ..world import multiply
 from . import fixed, text, variable
 from .objects import FONT_EXTENSION, log_font
@@ -131,6 +130,8 @@ class Texts(RecorderBase):
         has the language pack draw them. They are kept as they were drawn, unless
         it is ``as_windows``.
         """
+        from ..text_preparation import accepted_texts
+
         accepted, bounds, written = list(accepted_texts(a["texts"])), None, []
         for index, given in enumerate(a["texts"] if self._as_windows else accepted):
             drawn = index < len(accepted)

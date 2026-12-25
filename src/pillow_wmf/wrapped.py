@@ -19,15 +19,26 @@ from typing import NamedTuple
 
 from . import unpacking
 from .binary import FormatError, Limits
-from .constants import MM_ANISOTROPIC, MM_TEXT
-from .embedded_fonts import NO_FONTS, CarriedFonts
+from .carried_fonts import NO_FONTS, CarriedFonts
+from .constants import MM_ANISOTROPIC
 from .emf import loader as emf_loader
 from .emf import spool, spool_list
 from .limits import DEFAULT_LIMITS
+from .signatures import (
+    CF_ENHMETAFILE,
+    CF_METAFILEPICT,
+    CLIPBOARD_FILES,
+    MODES,
+    OLE1_EMBEDDING,
+    OLE1_LINK,
+    OLE1_PRESENTATION,
+    OLE2_MARKERS,
+    OLE2_NAMES,
+    may_be_text,
+)
 from .wmf import loader as wmf_loader
 from .wmf.page import MetafilePict
 
-CF_METAFILEPICT, CF_ENHMETAFILE = 3, 14
 CF_DSPMETAFILEPICT, CF_DSPENHMETAFILE = 0x83, 0x8E
 # In the order of preference: an EMF says more than the WMF that Windows has made from it.
 ENHANCED_FORMATS = (CF_ENHMETAFILE, CF_DSPENHMETAFILE)
@@ -38,22 +49,8 @@ OWN_FORMATS = (range(0x200, 0x300), range(0xC000, 0x10000))
 
 # METAFILEPICT in 16 and in 32 bits: the mapping mode, the width, the height and a handle, which means nothing here.
 METAFILE_PICTS = (struct.Struct("<3hH"), struct.Struct("<3iI"))
-MODES = range(MM_TEXT, MM_ANISOTROPIC + 1)
-
-# The start of an entry in the directory of a clipboard file, which is the format, the size and the offset of its
-# data, and the size of the whole entry with the name: of Windows 3, of Windows NT and of its ClipBook.
-CLIPBOARD_FILES = {
-    0xC350: (struct.Struct("<HII"), 89),
-    0xC351: (struct.Struct("<III"), 172),
-    0xC352: (struct.Struct("<III"), 172),
-}
-
 LENGTH = struct.Struct("<I")
-OLE1_LINK, OLE1_EMBEDDING, OLE1_PRESENTATION = 1, 2, 5
 OLE1_CLASS = b"METAFILEPICT\0"
-# Say that the number of a standard clipboard format follows, rather than the name of another one.
-OLE2_MARKERS = (0xFFFFFFFF, 0xFFFFFFFE)
-OLE2_NAMES = range(1, 0x202)  # The lengths that such a name may have.
 # A format with a name, which programs choose as they like, so only the data tells what it is.
 NAMED = None
 
@@ -83,31 +80,6 @@ class _Source:
     def fields(self, layout: struct.Struct, offset: int) -> tuple | None:
         data = self.at(offset, layout.size)
         return layout.unpack(data) if len(data) == layout.size else None
-
-
-def _may_be_text(length: int, start: bytes) -> bool:
-    """Whether an ANSI text of OLE, the length of which counts the zero at its end, may start with these bytes."""
-    return start[:length].find(b"\0") == (length - 1 if length <= len(start) else -1)
-
-
-def accepts(prefix: bytes) -> bool:
-    """Whether the first 16 bytes of a file may be those of a wrapper; only ``read`` finds out what is inside."""
-    if unpacking.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY):
-        return True
-    if spool.accepts(prefix) or spool_list.accepts(prefix):
-        return True
-    if len(prefix) < 16:
-        return False
-    first, second, third = struct.unpack_from("<III", prefix)
-    return (
-        first & 0xFFFF in CLIPBOARD_FILES
-        or first in MODES
-        or (first & 0xFFFF in MODES and wmf_loader.accepts(prefix[8:]))
-        or second == OLE1_PRESENTATION
-        or (second in (OLE1_LINK, OLE1_EMBEDDING) and _may_be_text(third, prefix[12:]))
-        or (first in OLE2_MARKERS and second in (CF_METAFILEPICT, CF_ENHMETAFILE))
-        or (first in OLE2_NAMES and _may_be_text(first, prefix[4:]))
-    )
 
 
 def _complete(loader, header: bytes) -> bool:
@@ -234,7 +206,7 @@ def _in_ole2(source: _Source) -> _Found | None:
     """A presentation stream, MS-OLEDS 2.3.4."""
     marker, format = source.fields(struct.Struct("<II"), 0) or (0, 0)
     offset = 8
-    if marker in OLE2_NAMES and _may_be_text(marker, source.at(4, marker)):
+    if marker in OLE2_NAMES and may_be_text(marker, source.at(4, marker)):
         format, offset = NAMED, 4 + marker
     elif marker not in OLE2_MARKERS:
         return None

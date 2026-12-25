@@ -1,22 +1,28 @@
-"""Write a Pillow image as a WMF or an EMF that holds one bitmap."""
+"""Write a Pillow image as a WMF or an EMF that holds one bitmap, which ``registration`` has Pillow do."""
 
+import os
 from math import ceil
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, WmfImagePlugin
 
+from . import compressed
 from .constants import COLORONCOLOR, MM_ANISOTROPIC, SRCCOPY
 from .dib_header import dib_header
-from .emf import Recorder as EmfRecorder
 from .emf.color_profile import is_rgb, with_profile
+from .emf.recorder import Recorder as EmfRecorder
 from .mapping import ReferenceDevice
 from .objects import IMAGE_MODES, BitmapData, opaque_dib
-from .wmf import PlaceableHeader
-from .wmf import Recorder as WmfRecorder
+from .picture_size import resolution
+from .registration import CLIPBOARD_EXTENSION, COMPRESSED_EXTENSIONS, SPOOL_EXTENSION
+from .wmf.file import PlaceableHeader
+from .wmf.recorder import Recorder as WmfRecorder
 
 # Every WMF with a placeable header opens at this resolution, so with it both formats open pixel for pixel.
 DEFAULT_DPI = (72, 72)
 FRAME_UNITS_PER_INCH = 2540  # The frame of an EMF is in 0.01 mm.
 APPLICATION = "pillow-wmf"
+# What these hold can be opened, but is not written.
+READ_ONLY = {CLIPBOARD_EXTENSION: "clipboard files", SPOOL_EXTENSION: "print spool files"}
 # The image modes with an opacity, and those without it that have the same colours.
 OPAQUE_MODES = {"RGBA": "RGB", "RGBa": "RGB", "LA": "L", "La": "L", "PA": "P"}
 # BLENDFUNCTION: all of the source over the destination, by the opacity of each pixel.
@@ -131,3 +137,48 @@ def emf_bytes(image, dpi=DEFAULT_DPI, *, description=None, icc_profile=None) -> 
     if icc_profile and is_rgb(icc_profile):
         return with_profile(metafile, icc_profile).to_bytes(canonical=True)
     return metafile.to_bytes()
+
+
+def _handler_saves() -> bool:
+    return hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save")
+
+
+def _emf_bytes(image, dpi):
+    options = image.encoderinfo
+    profile = options.get("icc_profile", image.info.get("icc_profile"))
+    return emf_bytes(image, dpi, description=options.get("description"), icc_profile=profile)
+
+
+# How each format is written.
+_ENCODERS = {"WMF": wmf_bytes, "EMF": _emf_bytes}
+
+
+def save(format, image, fp, filename):
+    """Write the image in one of the two formats, unless the application gave Pillow's own plugin a handler that saves.
+
+    It is compressed if the option ``compressed`` or else the name of the file says so, whatever its format.
+    """
+    if _handler_saves():
+        WmfImagePlugin._save(image, fp, filename)
+        return
+    extension = os.path.splitext(os.fsdecode(filename))[1].lower()
+    if extension in READ_ONLY:
+        raise OSError(f"Cannot save the image: {READ_ONLY[extension]} ({extension}) can only be opened")
+    dpi = image.encoderinfo.get("dpi")
+    dpi = DEFAULT_DPI if dpi is None else resolution(dpi)
+    try:
+        data = _ENCODERS[format](image, dpi)
+    except ValueError as error:
+        raise OSError(f"Cannot save the image: {error}") from error
+    compress = image.encoderinfo.get("compressed")
+    if compress is None:
+        compress = extension in COMPRESSED_EXTENSIONS
+    fp.write(compressed.packed(data) if compress else data)
+
+
+def save_all(format, image, fp, filename):
+    """Write the only frame of an image. An application's own handler decides for itself what to do with several."""
+    frames = getattr(image, "n_frames", 1) + len(list(image.encoderinfo.get("append_images") or ()))
+    if frames > 1 and not _handler_saves():
+        raise OSError(f"Cannot save {frames} images: {format} holds one picture. Save each to a file of its own")
+    save(format, image, fp, filename)

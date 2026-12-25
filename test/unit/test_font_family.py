@@ -5,7 +5,8 @@ from dataclasses import replace
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, Limits
-from pillow_wmf.embedded_fonts import CarriedFont, FontReader
+from pillow_wmf.carried_fonts import CarriedFont
+from pillow_wmf.embedded_fonts import FontReader
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.text_engine import Text, resolve
 from pillow_wmf.font_family import FontNames

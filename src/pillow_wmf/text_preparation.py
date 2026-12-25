@@ -21,6 +21,7 @@ from .constants import (
     GM_ADVANCED,
     OPAQUE,
     TA_CENTER,
+    TEXT_OPTIONS,
 )
 from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
@@ -94,20 +95,6 @@ def text_path_figures(layout, rectangle, options, *, outlines=True):
             return None  # A glyph without outlines fails the call.
     figures += [polygon(contour) for contour in layout.decorations]
     return figures
-
-
-# The options that GDI uses or ignores. Reading order and numeral substitution
-# do not alter left-to-right code pages.
-TEXT_OPTIONS = (
-    ETO_OPAQUE
-    | ETO_CLIPPED
-    | ETO_RTLREADING
-    | ETO_NUMERICSLOCAL
-    | ETO_NUMERICSLATIN
-    | ETO_GLYPH_INDEX
-    | ETO_IGNORELANGUAGE
-    | ETO_PDY
-)
 
 
 def accepted_texts(texts):
