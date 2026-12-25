@@ -97,7 +97,7 @@ FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.
 class Target(RasterContext):
     """The DC that the EMF plays into. It follows the DC's state, and drawing writes records."""
 
-    def __init__(self, mode, device, header, *, as_windows, fonts, fineness):
+    def __init__(self, mode, device, header, *, as_windows, fonts, fineness, origin=(0, 0)):
         self._start(
             Surface(1, 1, (255, 255, 255)),
             DEFAULT_LIMITS,
@@ -105,7 +105,7 @@ class Target(RasterContext):
             fonts,
             False,
         )
-        self.units = Units(mode, device, header, as_windows=as_windows, fineness=fineness)
+        self.units = Units(mode, device, header, as_windows=as_windows, fineness=fineness, origin=origin)
         self.as_windows = as_windows
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
@@ -562,7 +562,10 @@ class Target(RasterContext):
 
     def _apply_move_to(self, call, prepared, result):
         super()._apply_move_to(call, prepared, result)
-        if not self._state.recording_path and (place := self.places.at(**call.kwargs)) != self.position:
+        place = self.places.at(**call.kwargs)
+        # What draws from a place too far away writes it, or loses it.
+        reached = self.as_windows or all(-0x8000 <= value <= 0x7FFF for value in place)
+        if not self._state.recording_path and place != self.position and reached:
             self._move(*place)
 
     def started(self):

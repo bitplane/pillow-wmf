@@ -7,6 +7,7 @@ curves: they are worked out here as they are for drawing.
 
 from dataclasses import replace
 from fractions import Fraction
+from math import floor
 
 from ..constants import (
     MM_ANISOTROPIC,
@@ -46,9 +47,16 @@ def from_emf(
     """
     if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
         raise ValueError(f"Unknown mapping mode: {mode}")
-    fineness = 1 if as_windows or mode < MM_ISOTROPIC else _fineness(metafile.header, device)
+    fractions = not as_windows and mode >= MM_ISOTROPIC
+    edges = frame_edges(metafile.header, device)
+    fineness = _fineness(edges[2] - edges[0], edges[3] - edges[1]) if fractions else 1
     while True:
-        target = Target(mode, device, metafile.header, as_windows=as_windows, fonts=fonts, fineness=fineness)
+        # A picture far from the origin has numbers too large for units this small, so it is moved there.
+        moved = fractions and (fineness > _fineness(*edges) or max(map(abs, edges)) > 0x7FFF)
+        origin = tuple(floor(min(pair)) for pair in (edges[::2], edges[1::2])) if moved else (0, 0)
+        target = Target(
+            mode, device, metafile.header, as_windows=as_windows, fonts=fonts, fineness=fineness, origin=origin
+        )
         target.extend_limits(metafile.byte_count)
         found = Converter(metafile, target, strict=omissions is None and not as_windows).run()
         if fineness == 1 or not target.too_far:
@@ -76,9 +84,9 @@ def _placeable(origin, extent, fineness, device):
     return PlaceableHeader(left, top, left + extent.x, top + extent.y, min(inch, 0xFFFF))
 
 
-def _fineness(header, device):
-    """How many units a pixel has, so that a drawing twice as large as the picture still has 16-bit numbers."""
-    reach = max(map(abs, frame_edges(header, device)))
+def _fineness(*sizes):
+    """How many units a pixel has, so that numbers twice as large as these many pixels still have 16 bits."""
+    reach = max(map(abs, sizes))
     fineness = FINEST
     while fineness > 1 and 2 * reach * fineness > 0x7FFF:
         fineness //= 2

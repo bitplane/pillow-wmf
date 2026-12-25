@@ -9,6 +9,7 @@ from ..constants import (
     MM_TEXT,
 )
 from ..gdi import UnsupportedOperation
+from ..geometry import DevicePath
 from ..mapping import Mapping, round_half_away
 from ..numeric import float32
 from ..world import multiply
@@ -21,8 +22,9 @@ FINEST = 32  # Units of a pixel. Drawing itself places points to 1/16 of one.
 class Units:
     """The numbers of the WMF, for places in pixels."""
 
-    def __init__(self, mode, device, header, *, as_windows, fineness):
+    def __init__(self, mode, device, header, *, as_windows, fineness, origin=(0, 0)):
         self.device = device
+        self.origin = origin  # The pixel of the device that the WMF counts from.
         self.nearest = round_half_away if as_windows else lambda value: floor(value + 0.5)
         self.source_device = header.device, header.millimetres  # The device that the EMF was made for.
         self.mode = mode
@@ -78,16 +80,22 @@ class Units:
         """The far edges of a figure that ends on these pixels, in units that round to the next."""
         return ((2 * edge + 1) * self.fineness // 2 for edge in (right, bottom))
 
+    def edges(self, header):
+        """The edges of the frame in pixels, as the WMF counts them."""
+        return tuple(
+            edge - start for edge, start in zip(frame_edges(header, self.device), self.origin * 2, strict=True)
+        )
+
     def page_box(self, header):
         """The pixels of a picture of the frame."""
-        left, top, right, bottom = frame_edges(header, self.device)
+        left, top, right, bottom = self.edges(header)
         width, height = (int(abs(size) + Fraction(1, 2)) for size in (right - left, bottom - top))
         left, top = (int(edge + Fraction(1, 2)) for edge in (min(left, right), min(top, bottom)))
         return left, top, left + width, top + height
 
     def frame(self, header):
         """The records that all others stand on."""
-        left, top, right, bottom = frame_edges(header, self.device)
+        left, top, right, bottom = self.edges(header)
         scale = self.fineness
         if scale > 1:
             steps = [Fraction(*pair) / 100 for pair in zip(self.device.pixels, self.device.millimetres, strict=True)]
@@ -191,7 +199,12 @@ class Places:
         return not (0.98 < across / (down or 1) < 1.02 and abs(m11 * m21 + m12 * m22) < 0.02 * across * down)
 
     def figure(self, path, *, close=False):
-        points = [self.whole(point) for point in path.flattened().vertices]
+        finer = self.units.fineness
+        if finer == 1 or path.straight:
+            points = [self.whole(point) for point in path.flattened().vertices]
+        else:  # Lines are as close to a curve as in a drawing whose pixels are these units.
+            curves = [[(x * finer, y * finer) for x, y in command] for command in path.commands]
+            points = [(x >> 4, y >> 4) for x, y in DevicePath(curves, path.closed).flattened().vertices]
         if (close or path.closed) and (points[0] != points[-1] or path.commands and len(path.commands[-1]) == 4):
             points.append(points[0])  # GDI closes a figure whose last curve ends at its start once more.
         return tuple(points)

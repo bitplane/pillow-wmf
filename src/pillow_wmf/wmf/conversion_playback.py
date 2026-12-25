@@ -207,7 +207,13 @@ class Converter(_Records, Playback):
         super().__init__(replace(metafile, header=replace(header, frame=upright)), target, strict=strict)
         scales = [float32(scale) for scale in device_scales(header.device, header.millimetres, target.units.screen)]
         # The frame keeps its place on the device, in the size it has in millimetres.
-        self.transform.fit = self.transform.device = (scales[0], 0.0, 0.0, scales[1], 0.0, 0.0)
+        self.transform.fit = self.transform.device = (
+            scales[0],
+            0.0,
+            0.0,
+            scales[1],
+            *(float(-start) for start in target.units.origin),
+        )
         target.lose = self.omit
 
     def begin(self):

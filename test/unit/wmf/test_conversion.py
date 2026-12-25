@@ -197,6 +197,34 @@ def test_a_far_drawing_has_coarser_units(make):
         unit(40000)
 
 
+def tiny(script, left=0, top=0, *, before=()):
+    """A picture of 24 by 24 pixels, with a round shape of 20 made of curves."""
+    ends = [(20, 10), (20, 16), (16, 20), (10, 20), (4, 20), (0, 16), (0, 10), (0, 4), (4, 0), (10, 0), (16, 0)]
+    points = tuple((left + 2 + x, top + 2 + y) for x, y in (*ends, (20, 4), (20, 10)))
+    none = 0, 0, -1, -1
+    shape = fixed.BeginPath(), variable.PolyBezier(none, points), fixed.EndPath(), fixed.FillPath(*none)
+    box = left, top, left + 24, top + 24
+    return Metafile.from_bytes(script["emf"](*before, *script["brush"](), *shape, box=box))
+
+
+def test_a_curve_stays_round_when_it_is_enlarged(script):
+    metafile, size = tiny(script), (720, 720)
+    drawing, original = (drawn(each, size).tobytes()[::3] for each in (wmf.from_emf(metafile, embed=False), metafile))
+    assert sum(map(int.__ne__, drawing, original)) < 1500  # Of about 290,000, and 7,495 for a circle of whole pixels.
+
+
+@pytest.mark.parametrize("left, top", [(12000, 11000), (-20000, 300), (31000, -32000)])
+def test_a_picture_far_from_the_origin_is_as_fine_as_one_near_it(script, left, top):
+    near, far = (wmf.from_emf(tiny(script, *corner), embed=False) for corner in ((0, 0), (left, top)))
+    assert far.placeable.inch == near.placeable.inch
+    assert drawn(far, (720, 720)) == drawn(near, (720, 720))
+
+
+def test_a_move_too_far_away_makes_nothing_coarser(script):
+    metafile = tiny(script, 12000, 11000, before=[fixed.MoveToEx(0, 0)])
+    assert wmf.from_emf(metafile, embed=False).placeable == wmf.from_emf(tiny(script, 12000, 11000)).placeable
+
+
 @pytest.mark.parametrize("embed", [False, True])
 def test_a_header_tells_the_size(make, embed):
     metafile = make(fixed.Rectangle(10, 20, 110, 70))
