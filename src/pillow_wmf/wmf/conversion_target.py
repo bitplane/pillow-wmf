@@ -617,7 +617,9 @@ class Target(RasterContext):
         points = call.kwargs["points"]
         if self._recorded(call, prepared, result) or not points:
             return
-        self.started()
+        start = self.started()
+        if self.as_windows and start != self.position:  # It is too far away.
+            return
         places = self.places.all(points)
         self.write(fixed.LineTo(y=places[0][1], x=places[0][0]))
         self._polyline(places)
@@ -753,7 +755,8 @@ class Target(RasterContext):
             start = self.started()
             figure = self.places.figure(path)
             if self.as_windows and not swept:
-                self.write(fixed.LineTo(y=figure[0][1], x=figure[0][0]))
+                x, y = self.places.end(path.commands[0][0])
+                self.write(fixed.LineTo(y=y, x=x))
                 self._polyline(figure)
             else:
                 self._polyline((start, *figure))
@@ -765,6 +768,9 @@ class Target(RasterContext):
             self.write(fixed.LineTo(y=y, x=x))
             self.write(fixed.Arc(**self.places.figure_box(a), **self._radials(a)))
         self._state.ended_at(path.commands[-1][-1])
+        if self.as_windows:
+            self._state.drawn_to(*self.mapping.text_end(path.commands[-1][-1]))
+            self._move(*self.places.at(*self._state.current.logical))
 
     def _apply_angle_arc(self, call, prepared, result):
         if not self._recorded(call, prepared, result):

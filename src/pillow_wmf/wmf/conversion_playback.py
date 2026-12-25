@@ -48,6 +48,8 @@ class _Records:
         self.backend.device_bits = isinstance(record, emf_bitmaps.SetDIBitsToDevice)
         if self.backend.as_windows and isinstance(record, (emf_fixed.SetLayout, SmallTextOut)):
             return True
+        if self.backend.as_windows and isinstance(record, emf_fixed.SetArcDirection) and record.direction != 2:
+            record = replace(record, direction=1)  # Also for a direction that GDI doesn't know.
         handler = OWN_HANDLERS.get(type(record))
         if handler is not None:
             return handler(self, index, record.kind, record) is not False

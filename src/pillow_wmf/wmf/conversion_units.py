@@ -23,6 +23,7 @@ class Units:
 
     def __init__(self, mode, device, header, *, as_windows, fineness):
         self.device = device
+        self.nearest = round_half_away if as_windows else lambda value: floor(value + 0.5)
         self.source_device = header.device, header.millimetres  # The device that the EMF was made for.
         self.mode = mode
         self.page = None
@@ -130,7 +131,7 @@ class Places:
 
     def pixel(self, x, y, mapping=None):
         """The nearest pixel. Drawing finds the nearest sixteenth of one first."""
-        return tuple(floor(value + 0.5) if isfinite(value) else 1 << 31 for value in self.point(x, y, mapping))
+        return tuple(self.units.nearest(value) if isfinite(value) else 1 << 31 for value in self.point(x, y, mapping))
 
     def far_pixel(self, x, y):
         """The nearest pixel of the device of the WMF, where that is another one."""
