@@ -10,7 +10,6 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import astuple, replace
-from math import isfinite
 
 from ..budget import GeometryBudget, WorkClock, hold_memory
 from ..constants import GM_ADVANCED
@@ -43,10 +42,11 @@ from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
 from .placement import Rect, recorded_transform
-from .recorder import FARTHEST, SMOOTH, Recorder
+from .recorder import SMOOTH, Recorder
 from .records import Record, UnknownRecord, record_type
 from .regions import Region
 from .saves import SavedStates
+from .single import RectF
 from .state import State
 from .stream import Payload
 from .table import ObjectTable
@@ -348,16 +348,7 @@ class Replay(Interpreter):
     # Drawing
 
     def draw(self, record: Record, box, **objects) -> None:
-        """Whatever a file draws is within reach, or at least the bounds can go no farther."""
-        if box is not None and any(isinstance(value, float) for value in box):
-            x, y, width, height = box
-            edges = x, y, x + width, y + height
-            if all(map(isfinite, edges)):
-                left, top, right, bottom = (min(max(edge, -float(FARTHEST)), float(FARTHEST)) for edge in edges)
-                box = (left, top, right - left, bottom - top) if edges != (left, top, right, bottom) else box
-            else:
-                box = None
-        self.recorder._draw(record, box, **objects)
+        self.recorder._draw(record, box, limited=True, **objects)
 
     def clear(self, record: fixed.Clear) -> None:
         self.recorder.clear(record.color)
@@ -498,7 +489,7 @@ def _empty(rect: Rect | None) -> bool:
     return rect is not None and not (rect[0] < rect[2] and rect[1] < rect[3])
 
 
-def corner_and_size(rect: Rect) -> Rect:
+def corner_and_size(rect: Rect) -> RectF:
     left, top, right, bottom = rect
     return left, top, right - left, bottom - top
 

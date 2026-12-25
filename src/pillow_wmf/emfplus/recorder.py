@@ -457,20 +457,29 @@ class Recorder:
         self._writer.add(record)
         return record
 
-    def _draw(self, record: Record, box: Rect | Box | None, **objects) -> None:
-        """Every drawing ends here. ``box`` is in pixels: whole ones, or a rectangle still to be rounded."""
+    def _draw(self, record: Record, box: Rect | Box | None, *, limited: bool = False, **objects) -> None:
+        """Every drawing ends here. ``box`` is in pixels: whole ones, or a rectangle still to be rounded.
+
+        One that is out of reach is refused, or cut off if it is to be ``limited``.
+        """
         objects = {name: value for name, value in objects.items() if value is not None}
         if box is not None:
-            box = self._joined(record, box)
+            box = self._joined(record, box, limited)
         record = self._add(record, objects)
         if box is not None:
             self._drawn = box
 
-    def _joined(self, record: Record, box: Rect | Box) -> Box | None:
+    def _joined(self, record: Record, box: Rect | Box, limited: bool) -> Box | None:
         if any(isinstance(value, float) for value in box):
             x, y, width, height = box
-            if not all(isfinite(value) and abs(value) <= FARTHEST for value in (x, y, x + width, y + height)):
-                raise InvalidOperation(f"{type(record).__name__}: draws too far away for the bounds of a file")
+            edges = x, y, x + width, y + height
+            if not all(isfinite(edge) and abs(edge) <= FARTHEST for edge in edges):
+                if not limited:
+                    raise InvalidOperation(f"{type(record).__name__}: draws too far away for the bounds of a file")
+                if not all(map(isfinite, edges)):
+                    return self._drawn
+                left, top, right, bottom = (min(max(edge, -float(FARTHEST)), float(FARTHEST)) for edge in edges)
+                box = left, top, right - left, bottom - top
             box = whole(box)
         if box[0] >= box[2] or box[1] >= box[3]:
             return self._drawn
