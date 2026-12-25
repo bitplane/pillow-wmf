@@ -215,6 +215,16 @@ def test_a_curve_stays_round_when_it_is_enlarged(script):
     assert sum(map(int.__ne__, drawing, original)) < 1500  # Of about 290,000, and 7,495 for a circle of whole pixels.
 
 
+@pytest.mark.parametrize("kind", [fixed.Pie, fixed.Chord, fixed.Arc])
+def test_the_ends_of_an_arc_can_be_far_away(script, kind):
+    arc = kind(40, 20, 160, 130, 300100, -899925, 100, 900075)
+    metafile = Metafile.from_bytes(script["emf"](*script["brush"](), arc))
+    converted = wmf.from_emf(metafile, embed=False)
+    assert converted.placeable.inch == wmf.from_emf(tiny(script), embed=False).placeable.inch
+    drawing, original = (drawn(each).tobytes()[::3] for each in (converted, metafile))
+    assert sum(map(int.__ne__, drawing, original)) <= 4  # A chord differs in some pixels.
+
+
 def enlarged(script, *records, box=(0, 0, 24, 24), **options):
     """How many of 230,400 pixels differ from a picture of 24 pixels with these records, 20 times as large."""
     metafile = Metafile.from_bytes(script["emf"](*records, box=box, **options))

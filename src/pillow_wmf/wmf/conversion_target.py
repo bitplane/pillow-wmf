@@ -94,6 +94,15 @@ FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.
 )
 
 
+def _within_reach(end, middle):
+    """The end of an arc, moved towards the middle until it has 16 bits: only its direction from there counts."""
+    if all(-0x8000 <= value <= 0x7FFF for value in end) or not all(-0x8000 <= value <= 0x7FFF for value in middle):
+        return end
+    moves = [(start, value - start) for start, value in zip(middle, end, strict=True)]
+    share = min((((0x7FFF if move > 0 else -0x8000) - start) / move for start, move in moves if move), default=1)
+    return tuple(round(start + move * share) for start, move in moves)
+
+
 class Target(RasterContext):
     """The DC that the EMF plays into. It follows the DC's state, and drawing writes records."""
 
@@ -704,9 +713,12 @@ class Target(RasterContext):
         if not self.as_windows and not self._outlined and self._state.pen.style in DASHED:
             self.lose("A WMF's figures run counterclockwise, so the dashes around this one start elsewhere")
 
-    def _radials(self, a):
-        """The ends of an arc, which a WMF always draws counterclockwise."""
+    def _radials(self, a, box):
+        """The ends of an arc in a box of the WMF, which always draws it counterclockwise."""
         ends = [self.places.at(a[f"{end}_x"], a[f"{end}_y"]) for end in ("start", "end")]
+        if not self.as_windows:
+            middle = Fraction(box["left"] + box["right"], 2), Fraction(box["top"] + box["bottom"], 2)
+            ends = [_within_reach(end, middle) for end in ends]
         if self._clockwise:
             self._lose_dashes()
             ends.reverse()
@@ -742,7 +754,7 @@ class Target(RasterContext):
             for field, scale in zip(("ellipse_width", "ellipse_height"), scales, strict=True):
                 fields[field] = round_half_away(abs(a[field] * Fraction(scale)))
         elif name in ("arc", "chord", "pie"):
-            fields |= self._radials(a)
+            fields |= self._radials(a, fields)
         self.write(RECORDS[name](**fields))
 
     _apply_ellipse = _apply_rectangle
@@ -779,7 +791,8 @@ class Target(RasterContext):
                 path = BoxFigures(self._state).arc_to_path(a) or path
             x, y = self.places.end(path.commands[0][0])
             self.write(fixed.LineTo(y=y, x=x))
-            self.write(fixed.Arc(**self.places.figure_box(a), **self._radials(a)))
+            box = self.places.figure_box(a)
+            self.write(fixed.Arc(**box, **self._radials(a, box)))
         self._state.ended_at(path.commands[-1][-1])
         if self.as_windows:
             self._state.drawn_to(*self.mapping.text_end(path.commands[-1][-1]))
