@@ -21,6 +21,7 @@ from ..numeric import float32
 from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
 from . import fixed
+from .conversion_ground import Ground
 from .conversion_objects import (
     PEN_STYLES,
 )
@@ -230,12 +231,17 @@ class Converter(_Records, Playback):
         )
         target.lose = self.omit
 
+    def play_record(self, index, record):
+        self.backend.place = index
+        return super().play_record(index, record)
+
     def begin(self):
         self.playing = -1, 1
         self.set_transform(-1, 1)
         target = self.backend
         if not target.as_windows and (box := target.show_page(self.metafile.header)) is not None:
             self.cull = culling_box(box, self.metafile.header)
+            target.ground = Ground(self.metafile, self.transform.fit, target._bounds, target)
         return True
 
 

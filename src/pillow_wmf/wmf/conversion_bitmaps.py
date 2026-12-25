@@ -1,7 +1,8 @@
 """The bitmaps, masks and gradients of an EMF in a WMF made of it."""
 
 from dataclasses import replace
-from operator import xor
+from math import ceil
+from operator import ge, lt, xor
 from struct import pack, unpack
 
 from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib, encode_dib24, read_dib
@@ -17,7 +18,7 @@ from ..constants import (
 from ..dib_header import Compression, DIBHeader, dib_header, row_bytes, with_fields
 from ..emf.dib import DIB_PAL_COLORS, DIB_PAL_INDICES, info_header
 from ..gdi import Call
-from ..mapping import rounded
+from ..mapping import Mapping, rounded
 from ..objects import BitmapData
 from ..paint import uses_source
 from ..palette import colorref
@@ -25,6 +26,8 @@ from ..raster import RasterContext
 from ..surface import Surface
 from ..transfer import TransferMask, is_monochrome
 from . import bitmaps, fixed
+from .conversion_ground import is_even, mixed, sampled
+from .conversion_reach import reached
 from .conversion_units import LARGEST_CLIP
 
 BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
@@ -32,6 +35,7 @@ NO_CLIP = ClipRegion()
 DITHER_SIZE = 65, 65  # Of the table that Windows dithers colours by as it adjusts them.
 SRCAND = 0x008800C6
 SRCINVERT = 0x00660046
+SRCPAINT = 0x00EE0086
 MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
 
 
@@ -116,17 +120,65 @@ class Transfers:
             # Every operation gives a bit of the paper, its opposite, 0 or 1.
             kept = bytes(map(xor, dark, light))
             if call.name == "alpha_blend" and set(kept) - {0, 255}:
-                self.dc.lose("A WMF has no record for alpha_blend, which mixes colours with those below")
+                self._blend(call, corners, (left, top, width, height), dark, light)
                 return
             if all(byte == 255 for byte in kept) and not any(dark):
                 return
             passes = [(SRCAND, kept), (SRCINVERT, dark)]
-        x, y = self.dc.units.unit(left, top)
-        far = self.dc.units.unit(left + width, top + height)
-        place = {"x": x, "y": y, "width": far[0] - x, "height": far[1] - y}
+        place = self._pixels_place(left, top, width, height)
         for rop, pixels in passes:
             picture = encode_dib24(RGBBitmap(width, height, pixels))
             self._pass(place, rop, picture, src_width=width, src_height=height)
+
+    def _blend(self, call, corners, box, dark, light):
+        """Draw pixels that mix with what is below: in their final colours where that is known, or else some of them."""
+        a = call.kwargs
+        size = a["src_width"], a["src_height"]
+        whole = _around(corners)
+        shown = whole[2] - whole[0], whole[3] - whole[1]
+        ground = None
+        if self.dc.ground is not None and self.dc.place is not None:
+            ground = self.dc.ground.before(self.dc.place)
+        upright = not self.dc.mapping.rotated and all(map(lt, corners[0], corners[2]))
+        fine = all(map(ge, size, shown)) or ground is not None and is_even(ground, whole, self.dc._bounds)
+        if upright and fine and size[0] * size[1] <= self.dc.max_bitmap_pixels:
+            # The pixels of the source, which stay sharp in a larger picture.
+            plain = Call(call.name, tuple((a | {"x": 0, "y": 0, "width": size[0], "height": size[1]}).items()))
+            mapping = Mapping.pixels(surface_width=size[0])
+            papers = 0, 255, None if ground is None else sampled(ground, whole, self.dc._bounds, *size)
+            rows = mixed(*(self._drawn(plain, (0, 0), *size, mapping, rop=None, paper=paper) for paper in papers), size)
+            smooth = a["blend"] >> 8 & 1 and size != shown
+            if not smooth or all(pixel >= 0xFF000000 for row in rows for pixel in row):  # Masks aren't smoothed.
+                place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"])
+                self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
+                return
+        left, top, width, height = box
+        both = None
+        if ground is not None:
+            below = sampled(ground, (left, top, left + width, top + height), self.dc._bounds, width, height)
+            both = self._drawn(call, (left, top), width, height, rop=None, paper=below, clip=self.dc.state.clip)
+        self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
+
+    def _write_mixed(self, rows, place, mode=COLORONCOLOR):
+        from ..emfplus.dual_bitmaps import color_bitmap, masked_bitmaps  # It imports this package.
+
+        kept = {pixel >> 24 for row in rows for pixel in row}
+        if kept == {0}:
+            return
+        if kept == {255}:
+            passes = [(SRCCOPY, color_bitmap(rows, image=True, exact=True))]
+        else:
+            passes = zip((SRCPAINT, SRCAND), masked_bitmaps(rows, image=True, exact=True), strict=True)
+        self.dc.write(fixed.SaveDC())
+        self.dc.write(fixed.SetStretchBltMode(mode))
+        for rop, picture in passes:
+            self._pass(place, rop, picture, src_width=len(rows[0]), src_height=len(rows))
+        self.dc.write(fixed.RestoreDC(-1))
+
+    def _pixels_place(self, left, top, width, height):
+        x, y = self.dc.units.unit(left, top)
+        far = self.dc.units.unit(left + width, top + height)
+        return {"x": x, "y": y, "width": far[0] - x, "height": far[1] - y}
 
     def _stamped(self, call, left, top, width, height, paper):
         """What a call draws there. Where the dither of its colours starts depends on the place in the picture."""
@@ -185,9 +237,12 @@ class Transfers:
                 self._pass(place, rop, source, src_width=width, src_height=height)
             self.dc.write(fixed.RestoreDC(-1))
             return
-        corners = tuple((x + 8 & -16, y + 8 & -16) for x, y in corners)
-        outline = PolygonRegion((corners,)).clipped(LARGEST_CLIP)
+        whole_corners = tuple((x + 8 & -16, y + 8 & -16) for x, y in corners)
+        outline = PolygonRegion((whole_corners,)).clipped(LARGEST_CLIP)
         inside = self.dc.state.clip.combine(outline, RGN_AND, LARGEST_CLIP)
+        if self.dc.fine_clips is not None:
+            contour = [tuple(value * self.dc.units.fineness >> 4 for value in corner) for corner in corners]
+            self.dc.fine_clips.add(self.dc.state.clip, inside, (contour,), RGN_AND)
         for rop, source in passes:
             self.dc.write(fixed.SaveDC())
             self.dc.write_clip(inside)
@@ -317,8 +372,15 @@ class Transfers:
         return Call(call.name, tuple((a | changes).items()))
 
     def _drawn(self, call, origin, width, height, mapping=None, *, rop=SRCCOPY, paper=0, clip=NO_CLIP, stretch=None):
-        """The pixels of a box when only this call draws there, with another ``rop`` unless that is None."""
-        surface = Surface(width, height, (paper, paper, paper))
+        """The pixels of a box when only this call draws there, with another ``rop`` unless that is None.
+
+        The ``paper`` is a level of gray or a picture.
+        """
+        if paper is None:
+            return None
+        surface = Surface(width, height, (paper, paper, paper) if isinstance(paper, int) else BLACK_AND_WHITE[1])
+        if not isinstance(paper, int):
+            surface.paste(paper, (0, 0, width, height))
         context = RasterContext.lent(surface, limits=self.dc.limits, geometry=self.dc.geometry)
         mapping = mapping or self.dc.mapping
         x, y = mapping.viewport_origin
@@ -389,7 +451,24 @@ class Transfers:
         if uses_source(a["rop"]):
             return  # There is no bitmap.
         place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"])
+        if not self.dc.as_windows and not reached(place.values()):
+            place = self._shown(place)
+            if place is None:
+                return
         self.dc.write(bitmaps.DibBitBlt(**place, src_x=0, src_y=0, rop=a["rop"]))
+
+    def _shown(self, place):
+        """The part of a place that the picture shows, with a little around it, or None."""
+        found = {}
+        page = self.dc.units.box(*self.dc._bounds)
+        for start, size, near, far in (("x", "width", *page[::2]), ("y", "height", *page[1::2])):
+            beyond = min(ceil(self.dc.units.per_pixel[0]), (0x7FFF - (far - near)) // 2)
+            edges = sorted((place[start], place[start] + place[size]))
+            first, last = max(edges[0], near - beyond), min(edges[1], far + beyond)
+            if first >= last:
+                return None
+            found |= {start: first, size: last - first}
+        return found
 
     def _transfer_dib_bit_blt(self, a):
         # Windows forgets the colours of a bitmap that doesn't say how many it has, but not when it is stretched.

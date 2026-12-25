@@ -15,6 +15,7 @@ from ..shaped_glyphs import Shaping
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
+from .areas import Area
 from .constants import PER_INCH, FontStyle, TextRenderingHint
 from .glyphs import (
     CompatibleMeasures,
@@ -219,6 +220,8 @@ class Text:
     upright = False
     # Whether the text of the glyphs runs from right to left.
     backward = False
+    # The places of the glyphs that the font's rules move.
+    moved: Container[int] = frozenset()
     # A transform of the glyphs themselves, without a translation.
     shape: Matrix | None = None
 
@@ -507,26 +510,9 @@ class TextEngine:
     # Bitmaps
 
     def _bitmaps(self, text: Text, realization: Realization, contrast: int, *, copy: bool) -> list[Layer]:
-        source, smoothing = realization.source, realization.smoothing
+        smoothing = realization.smoothing
         area, ink = text.stage.area, text.stage.ink
-        hidden = False  # Whether any glyph with pixels is wholly outside the clip.
-        left, top, right, bottom = text.stage.clip
-        limit = 4 * (right - left) * (bottom - top) + (1 << 22)
-        placed: list[tuple[int, int, Glyph]] = []
-        for index, origin in zip(text.glyphs, text.origins(realization), strict=True):
-            if index == NO_GLYPH or not all(abs(value) < REACH for value in origin):
-                continue
-            if not text.visible(index, text.turned, origin):
-                hidden |= index in text.face.ink_spans
-                continue
-            x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
-            (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
-            charge_bitmap_work(GLYPH_WORK)
-            mask = source.mask(index, across, down, limit)
-            if copy and isinstance(ink, SolidInk) and smoothing is Smoothing.NONE:
-                mask = misread(mask)
-            if mask.pixels:
-                placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
+        placed, hidden = self._masks(text, realization, misreads=copy and isinstance(ink, SolidInk))
         layers = []
         batches = [[glyph] for glyph in placed] if realization.separate else [placed]
         if isinstance(ink, PatternInk):
@@ -549,6 +535,43 @@ class TextEngine:
                     layers += mask_layers(merged, smoothing, ink, contrast, boxed=boxed)
         return [replace(layer, runs=text.stage.visible(iter(layer.runs))) for layer in layers]
 
+    def _masks(
+        self, text: Text, realization: Realization, shown: Container[int] | None = None, *, misreads: bool = False
+    ) -> tuple[list[tuple[int, int, Glyph]], bool]:
+        """The glyphs, or those at some places among them, and whether any with pixels is wholly outside the clip."""
+        source, smoothing, hidden = realization.source, realization.smoothing, False
+        left, top, right, bottom = text.stage.clip
+        limit = 4 * (right - left) * (bottom - top) + (1 << 22)
+        placed: list[tuple[int, int, Glyph]] = []
+        for place, (index, origin) in enumerate(zip(text.glyphs, text.origins(realization), strict=True)):
+            if shown is not None and place not in shown:
+                continue
+            if index == NO_GLYPH or not all(abs(value) < REACH for value in origin):
+                continue
+            if not text.visible(index, text.turned, origin):
+                hidden |= index in text.face.ink_spans
+                continue
+            x, y = floor(origin[0] * smoothing.across + 0.5), floor(origin[1] * smoothing.down + 0.5)
+            (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
+            charge_bitmap_work(GLYPH_WORK)
+            mask = source.mask(index, across, down, limit)
+            if misreads and smoothing is Smoothing.NONE:
+                mask = misread(mask)
+            if mask.pixels:
+                placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
+        return placed, hidden
+
+    def pixels(self, text: Text, mode: TextMode, shown: Container[int]) -> Area | None:
+        """Those of the glyphs at some places in a mode without smoothing, or None if it has none of its own for them."""
+        realization = self.realize(text, mode)
+        if realization is None or realization.source is None:
+            return None
+        placed, _ = self._masks(text, realization, shown)
+        if (merged := merged_glyphs(placed, text.stage.clip, Smoothing.NONE)) is None:
+            return Area.rows(())
+        layers = mask_layers(merged, Smoothing.NONE, SolidInk(0), mode.contrast, boxed=False)
+        return Area.rows(run for layer in layers for run in layer.runs)
+
     # Paths
 
     def _paths(self, text: Text, realization: Realization) -> list[Layer]:
@@ -559,9 +582,9 @@ class TextEngine:
         return [Layer(aliased.fill_shape(outline, stage), stage.ink, grid)]
 
     def outline(
-        self, text: Text, realization: Realization, glyphs: Container[int] | None = None
+        self, text: Text, realization: Realization, shown: Container[int] | None = None
     ) -> tuple[Outline, Matrix]:
-        """The glyphs, or those of a set, as one path, and its transform to pixels.
+        """The glyphs, or those at some places among them, as one path, and its transform to pixels.
 
         It is in world units if GDI+ draws the text as a path, and else in pixels, without hints.
         """
@@ -582,11 +605,11 @@ class TextEngine:
         mapped, placed = matrix.mapper(), to_pixels.mapper()
         points, types = [], bytearray()
         figures: dict[int, Outline] = {}
-        for index, (x, y) in zip(text.glyphs, origins, strict=True):
+        for place, (index, (x, y)) in enumerate(zip(text.glyphs, origins, strict=True)):
             if (
                 index == NO_GLYPH
-                or glyphs is not None
-                and index not in glyphs
+                or shown is not None
+                and place not in shown
                 or not isfinite(x + y)
                 or not text.visible(index, text.turned, placed(x, y), as_path=as_path)
             ):
