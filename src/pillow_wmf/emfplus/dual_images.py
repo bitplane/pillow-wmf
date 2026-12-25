@@ -71,15 +71,16 @@ def _enlarged(along: float, aside: float) -> float:
 
 def turned_rows(
     image: PixelSource,
-    source: RectF,
-    unit: int,
     area: Extent,
     matrix: Matrix,
     attributes: ImageAttributes | None,
     *,
     pixel_offset: int,
 ) -> Rows:
-    """The pixels of an image that is turned but not enlarged, which GDI only has to stretch."""
+    """The pixels of an image that is turned but not enlarged, which GDI only has to stretch.
+
+    ``area`` is in pixels and has positive sizes.
+    """
     across, down = _enlarged(matrix.m11, matrix.m12), _enlarged(matrix.m22, matrix.m21)
     small = Matrix(matrix.m11 / across, matrix.m12 / across, matrix.m21 / down, matrix.m22 / down)
     corners = small.transform(area.corners)
@@ -93,9 +94,8 @@ def turned_rows(
     draw_image(
         cells,
         image,
-        source,
+        area,
         (first, second, last),
-        unit=unit,
         interpolation=InterpolationMode.BILINEAR,
         attributes=attributes,
         pixel_offset=pixel_offset,
