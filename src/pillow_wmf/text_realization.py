@@ -454,6 +454,18 @@ class TextRealization:
         # along the escapement; compatible records use the escapement for both.
         return request, (m11, m12, m21, m22), em_width, notional_matrix
 
+    def link_request(self, request, face):
+        """The request for a font linked to an outline ``face``: it has the em of that in whole pixels, not its cell."""
+        if request.height <= 0:
+            return request
+        em = self._logical_em(request, face)[0]
+        m11, m12, m21, m22 = self._linear_transform()
+        if request.orientation % 900 or ((m11 or m22) and (m12 or m21)):
+            # Off the axes GDI takes the cell's leading off it a second time.
+            em = em * face.units_per_em / (face.ascent + face.descent)
+        scale = Fraction(math.hypot(m21, m22)) or 1
+        return replace(request, height=-Fraction(max(1, rounded(em * scale))) / scale)
+
     def device_em(self):
         """The selected font's request and face, and in device pixels an em across, an em up and a logical unit along
         the baseline: None for a font that is no outline one."""
@@ -481,15 +493,16 @@ class TextRealization:
         fallbacks = self.fonts.fallback_faces(request, face, missing) if missing else ()
         if not self.fonts.named_links:
             missing = {c for c in missing if not private_use(ord(c))}
+        same = self.link_request(request, face) if fallbacks else request
         for fallback in fallbacks:
-            asked = request
+            asked = same
             if not fallback.outline:
                 continue
             if fallback.symbol:
                 # A linked symbol face's cell is as high as the run's em.
                 asked = replace(request, height=self._logical_em(request, face)[0], width=0)
             elif not fallback.average_width:
-                asked = replace(request, width=0)
+                asked = replace(same, width=0)
             if not self._font_realizes(asked, fallback):
                 continue
             for character in tuple(missing):
