@@ -20,6 +20,7 @@ from .conversion_dashes import dashes
 from .conversion_objects import NULL_PEN
 from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
 from .conversion_units import FARTHEST
+from .conversion_winding import layers, paints_again
 from .target_objects import NO_PEN, PEN_RECORDS, Objects
 
 FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
@@ -84,7 +85,7 @@ class Figures(Objects):
         if self._flat:
             self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
         with self.own_objects():
-            self._polygons(figures)
+            self._polygons(figures, mode=WINDING)
         self.write(fixed.RestoreDC(-1))
         return True
 
@@ -218,7 +219,7 @@ class Figures(Objects):
         if not self._recorded(call, prepared, result):
             self._polygons(map(self._places, call.kwargs["polygons"]))
 
-    def _polygons(self, figures):
+    def _polygons(self, figures, *, mode=None):
         figures = tuple(
             figure if figure[:1] == figure[-1:] and len(figure) > 1 else figure + figure[:1]
             for figure in figures
@@ -226,19 +227,29 @@ class Figures(Objects):
         )
         within = self.as_windows or all(reached(*figure) for figure in figures)
         if self.as_windows or within and all(len(figure) <= MANY for figure in figures):
-            if figures:
-                self.write(variable.PolyPolygon(figures))
+            for layer in self._layers(figures, mode or self._state.polygon_fill_mode):
+                self.write(variable.PolyPolygon(layer))
             return
         # The area is cut, and then the outline, which has no line along the cut.
         if not within and not self._cuts(*figures):
             return
         areas = [part for area in map(cut_area, figures) for part in in_parts(area) if len(part) > 2]
-        outlined = not self._own_objects and self._state.pen.style != PS_NULL
+        outlined = self._outlines()
         if areas:
             with self._no_pen() if outlined else nullcontext():
                 self.write(variable.PolyPolygon(tuple((*area, area[0]) for area in areas)))
         for figure in figures if outlined else ():
             self._polyline(figure)
+
+    def _outlines(self):
+        return not self._own_objects and self._state.pen.style != PS_NULL
+
+    def _layers(self, figures, mode):
+        if not figures:
+            return []
+        if self.as_windows or mode != WINDING or self._outlines() or not paints_again(self._state.rop2):
+            return [figures]
+        return layers(figures)
 
     def _apply_poly_bezier(self, call, prepared, result):
         if not self._recorded(call, prepared, result):

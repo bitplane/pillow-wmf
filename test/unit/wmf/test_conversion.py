@@ -486,6 +486,16 @@ def test_letters_too_large_for_a_font_of_a_wmf_are_drawn_as_outlines(make, scrip
     assert found.placeable.inch >= 96 * 8 and near(found, metafile, fonts)
 
 
+@pytest.mark.parametrize("name", ("raster", "vector", "hebrew-raster", "hebrew-vector", "bidi-raster"))
+def test_letters_that_a_font_file_of_windows_lacks_are_kept(make, script, name):
+    face, *_ = BitmapFontFace.from_path(ROOT / f"test/fonts/{name}.fon")
+    font = script["font"](height=16, face=face.family, charset=1)
+    metafile = make(*font, script["words"]("Ab\u0416c"))
+    found = wmf.from_emf(metafile, embed=False, fonts=FontCollection([face]))
+    texts = [each.text for each in found.records if isinstance(each, wmf_variable.ExtTextOut)]
+    assert texts == [b"Ab c", "\u0416".encode("cp1251")]
+
+
 def test_mirrored_letters_of_a_vector_font_are_reported(make, script):
     (face,) = BitmapFontFace.from_path(ROOT / "test/fonts/vector.fon")
     font = script["font"](height=16, face=face.family, charset=1)
@@ -601,21 +611,20 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
 def test_a_dual_emf_without_gdi_records_is_converted_from_its_emf_plus_ones():
     recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
     recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
-    alone, size = recorder.metafile(), (76, 57)
+    alone = recorder.metafile()
     data = bytearray(alone.to_bytes())
     data[data.index(b"EMF+") + 6] |= 1  # Dual, says the header of EMF+.
     metafile = Metafile.from_bytes(bytes(data))
     first, *others = metafile.records
     assert emfplus.dual(metafile).to_bytes() == emfplus.dual(alone).to_bytes()
-    expected = drawn(emfplus.dual(alone), size)
     saves = replace(metafile, records=(first, fixed.SaveDC(), *others))
     for given in (metafile, saves):
-        assert drawn(wmf.from_emf(given, embed=False), size) == expected
+        assert drawn(wmf.from_emf(given, embed=False)) == drawn(wmf.from_emf(alone, embed=False))
     # What GDI draws may be all that is meant for it.
     given = replace(metafile, records=(first, fixed.SetPixelV(1, 1, RED), *others))
     with pytest.raises(ValueError, match="EMF. records alone"):
         emfplus.dual(given)
-    assert sorted(drawn(wmf.from_emf(given, embed=False), size).getcolors())[0] == (1, (255, 0, 0))
+    assert sorted(drawn(wmf.from_emf(given, embed=False), (76, 57)).getcolors())[0] == (1, (255, 0, 0))
 
 
 def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):

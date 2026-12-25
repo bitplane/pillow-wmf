@@ -7,7 +7,7 @@ from itertools import groupby
 from math import ceil, floor, hypot
 
 from ..bidi import combining, reorders
-from ..bitmap_font import SYMBOL_CHARSET, font_codepage
+from ..bitmap_font import SYMBOL_CHARSET, font_characters, font_codepage
 from ..complex_text import _whole
 from ..constants import (
     BS_SOLID,
@@ -370,7 +370,11 @@ def _covers(face, charset):
 
 
 def _has(face, letter):
-    return face is None or character_glyph(face, letter, None) != 0
+    if face is None:
+        return True
+    if not face.outline:
+        return ord(letter) in font_characters(face.strikes[0], font_codepage(face.charset), face.symbol)
+    return character_glyph(face, letter, None) != 0
 
 
 def pen(placed):
