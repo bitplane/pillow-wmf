@@ -299,6 +299,13 @@ class _Gathered:
         return cls(columns, samples, axis.destination, axis.destination + axis.length)
 
 
+def _mirrored(row: bytes) -> bytes:
+    """RGB pixels, the last one first."""
+    result = bytearray(row[::-1])
+    result[::3], result[2::3] = result[2::3], result[::3]
+    return bytes(result)
+
+
 @dataclass
 class RasterPainter:
     """Paint one operation against stable pen/mapping state; never retain across calls."""
@@ -505,7 +512,7 @@ class RasterPainter:
             if reduced is not None:
                 data = reduced(sy)
                 if horizontal.step < 0:
-                    data = b"".join(data[at : at + 3] for at in range(len(data) - 3, -1, -3))
+                    data = _mirrored(data)
             for start, end in self.state.clip.spans(y, left, right):
                 if reduced is not None:
                     part = data[3 * (start - left) : 3 * (end - left)]
@@ -516,10 +523,14 @@ class RasterPainter:
                         self._pixels[x, y] = blend(color, self._pixels[x, y], x, y)
                     continue
                 sx = horizontal.source + (start - horizontal.destination) * horizontal.step
-                if blend is None and bitmap.direct and horizontal.step == 1:
-                    self.surface.put_row(y, start, bitmap.run(sy, sx, sx + end - start))
-                    continue
                 columns = range(sx, sx + (end - start) * horizontal.step, horizontal.step)
+                if blend is None and bitmap.direct:
+                    if horizontal.step == 1:
+                        data = bitmap.run(sy, columns.start, columns.stop)
+                    else:
+                        data = _mirrored(bitmap.run(sy, columns[-1], sx + 1))
+                    self.surface.put_row(y, start, data)
+                    continue
                 for x, color in zip(range(start, end), bitmap.row_pixels(columns, sy), strict=True):
                     self._pixels[x, y] = color if blend is None else blend(color, self._pixels[x, y], x, y)
 

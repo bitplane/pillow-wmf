@@ -40,6 +40,7 @@ from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, PublicComme
 from .dib import DEFAULT_MEMORY_BITMAP
 from .file import VERSION, Metafile
 from .objects import region_rectangles
+from .plus_header import plus_header
 from .records import UnknownRecord, interpret_record, record_type
 from .transform import PlaybackTransform, frame_pixels, natural_size
 from .validation import accepted
@@ -193,9 +194,7 @@ def _converted_together(loop) -> list[list[tuple[int, int]]]:
 
 def emf_plus_only(metafile) -> bool:
     """Whether the file draws with EMF+ and gives GDI no fallback for it."""
-    from .. import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
-
-    header = emfplus.validation.file_header(metafile)
+    header = plus_header(metafile)
     return header is not None and not header.dual
 
 
@@ -586,7 +585,8 @@ class Playback(Player):
         names = ("m11", "m12", "m21", "m22", "dx", "dy")
         self.invoke(index, kind, "set_world_transform", dict(zip(names, self.transform.fit, strict=True)))
         left, top, right, bottom = frame_pixels(self.metafile.header)
-        box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        edges = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        box = {name: max(-(2**31), min(edge, 2**31 - 1)) for name, edge in edges.items()}
         self.invoke(index, kind, "intersect_clip_rect", box)
         self.set_transform(index, kind)
         self._flood(index, kind, record)

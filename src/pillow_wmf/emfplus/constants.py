@@ -6,9 +6,9 @@ GDI+ differs from the published values where a comment says so.
 from enum import IntEnum, IntFlag
 from uuid import UUID
 
+from ..emf.plus_header import VERSION_SIGNATURE
 from ..numeric import float32
 
-VERSION_SIGNATURE = 0xDBC01000  # The upper 20 bits of every graphics version, 2.2.2.19
 VERSION_1 = VERSION_SIGNATURE | 1
 VERSION_1_1 = VERSION_SIGNATURE | 2
 

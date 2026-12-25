@@ -599,6 +599,7 @@ class Transfers:
         src_y = record.src_y if hasattr(record, "src_m11") else header.height + first - record.src_y - down
         size = len(record.bits) if self.dc.device_bits else header.image_size
         data = with_fields(record.bitmap_info, height=header.height, image_size=size) + record.bits
+        data += bytes(len(data) % 2)  # Records have whole words.
         place = self.dc.places.size(record.x, record.y, width, height)
         self._blit(place, a, src_y, BitmapData("dib", data))
 

@@ -1,13 +1,13 @@
 """Which GDI records GDI+ writes beside its own in a dual file, for the drawings of emfplus_dual_cases.py.
 
 The drawings of emfplus_dual_metafile_cases.py come after them, and take files that those left.
-Only those in CHOSEN are recorded.
-Those of emfplus_dual_image_cases.py and emfplus_dual_open_cases.py are the last.
+Those of emfplus_adjustment_cases.py are the last, which also chooses the ones to record.
 
 Each is recorded into a 128x128 metafile twice, as a dual file and as an
 EMF+-only one, and kept as CASE-dual.emf and CASE-only.emf in the output
-directory. All text is in the project's own fonts, where a file of the tests
-names no other. Nothing is rendered, and no reference image is written.
+directory. Those in ALONE are also recorded for GDI alone, as CASE-gdi.emf.
+All text is in the project's own fonts, where a file of the tests names no
+other. Nothing is rendered, and no reference image is written.
 """
 
 import ctypes
@@ -17,8 +17,7 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
-import emfplus_dual_image_cases  # noqa: F401
-import emfplus_dual_open_cases  # noqa: F401
+from emfplus_adjustment_cases import ALONE, CHOSEN
 from emfplus_dual_cases import CASES, SIGNATURES, floats
 from emfplus_dual_metafile_cases import SHEETS, TEXTS
 from emfplus_fonts import FOLDER, STRING_FONTS, fonts_for, installed_fonts
@@ -27,12 +26,7 @@ from windows_wmf_render import bind, module_versions, private_fonts
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path("emfplus-dual")
 FONTS = [ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf", *STRING_FONTS]
-KINDS = {"dual": 5, "only": 4}
-# The cases to record, by the name with or without its number. Later ones draw the files of earlier ones.
-CHOSEN = {
-    "solid-ff000000-ellipse",
-    *("fonts", "fonts-image", "failed", "saved-failure", "failed-inside", "holder", "cut-inside", "bands", "insets"),
-}
+KINDS = {"dual": 5, "only": 4, "gdi": 3}
 
 
 def recording_probe():
@@ -45,7 +39,7 @@ def recording_probe():
 
 def record(gp, dc, path, kind, draw):
     metafile = gp.make("RecordMetafileFileName", str(path), dc, kind, floats((0.0, 0.0, 128.0, 128.0)), 2, None)
-    graphics = None
+    gp.metafile, graphics = metafile, None
     try:
         graphics = gp.make("GetImageGraphicsContext", metafile)
         draw(gp, graphics)
@@ -70,9 +64,11 @@ def record_all(recording):
     gp = recording.Gdiplus(library)
     failed = 0
     for name, draw in CASES.items():
-        if not {name, name.rsplit("-", 1)[0]} & CHOSEN:
+        if name not in CHOSEN:
             continue
         for suffix, kind in KINDS.items():
+            if suffix == "gdi" and name not in ALONE:
+                continue
             path = OUTPUT / f"{name}-{suffix}.emf"
             try:
                 record(gp, dc, path, kind, draw)

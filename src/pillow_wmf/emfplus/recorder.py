@@ -29,6 +29,7 @@ from ..gdi import InvalidOperation, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS, Limits
 from ..mapping import ReferenceDevice
 from ..numeric import float32
+from ..options import check_options
 from ..playback import PlaybackError
 from ..text import FontCollection
 from . import drawing, fixed
@@ -66,6 +67,7 @@ from .object_table import ObjectTable, short_or_float, written
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
+from .recolor import Recoloring, in_pixels
 from .records import Record
 from .regions import Region
 from .single import Matrix, divide, f32
@@ -217,6 +219,7 @@ _any_pen, _any_brush, _region = map(_object, (Pen, Brush, Region))
 _combine = _one_of(CombineMode)
 _physical = _one_of([unit for unit in UnitType if unit not in (UnitType.WORLD, UnitType.DISPLAY)])
 _frame = optional(group(*[_int32] * 4))
+_dpi = group(*[integer(31)] * 2)
 
 
 def _call(**checks: Check) -> Callable:
@@ -279,6 +282,13 @@ class _Saved:
     state: State
 
 
+def _option(name, check, value):
+    try:
+        return check(value)
+    except (TypeError, ValueError) as error:
+        raise located(error, name) from None
+
+
 class Recorder:
     """A ``Graphics`` whose drawing goes into a metafile of EMF+ records.
 
@@ -290,7 +300,7 @@ class Recorder:
     ``frame`` is the picture frame in 0.01 mm, and is found from the bounds if
     there is none. It is given first since a region without an end stops there.
     ``fonts`` lay out texts, only for their bounds. ``limits`` are for the
-    metafiles that it has to read.
+    metafiles that it has to read, and for making the GDI records of ``dual``.
 
     With ``as_windows`` the file is what Windows writes. Without it, equal
     objects share a slot, points and bitmaps keep the form they are given in,
@@ -315,19 +325,17 @@ class Recorder:
         dual: bool = False,
         as_windows: bool = False,
         fonts: FontCollection | None = None,
-        limits: Limits = DEFAULT_LIMITS,
+        limits: Limits | None = None,
     ):
+        check_options(device=device, fonts=fonts, limits=limits)
         if version not in (VERSION_1, VERSION_1_1):
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
         if as_windows and version != VERSION_1_1:
             raise UnsupportedOperation("Windows writes version 1.1 alone, also for a program that asks for 1.0")
-        try:
-            self._frame = _frame(frame)
-            across, down = group(*[integer(31)] * 2)(dpi)
-        except (TypeError, ValueError) as error:
-            raise located(error, "Recorder: frame or dpi") from None
+        self._frame = _option("frame", _frame, frame)
+        across, down = _option("dpi", _dpi, dpi)
         if not (across and down):
-            raise InvalidOperation("Recorder: dpi must be above zero")
+            raise InvalidOperation("dpi must be above zero")
         self.version, self.device, self._as_windows = version, device, as_windows
         self._dual = dual
         self._writer = Writer(dual=False, dpi=(across, down), display=display, version=version)
@@ -336,7 +344,7 @@ class Recorder:
         self._saved: list[_Saved] = []
         self._token = 0  # The last one given
         self._drawn: Box | None = None  # The right and bottom edges are not in it.
-        self.limits = limits
+        self.limits = limits if limits is not None else DEFAULT_LIMITS
         self.fonts = fonts
         self.text = TextEngine(fonts if fonts is not None else FontCollection())
         self._gdi: GdiRecorder | None = None
@@ -367,7 +375,9 @@ class Recorder:
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
-        return with_fallback(result, fonts=self.fonts, as_windows=self._as_windows) if self._dual else result
+        if not self._dual:
+            return result
+        return with_fallback(result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows)
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
         return self.metafile(description=description).to_bytes()
@@ -644,6 +654,7 @@ class Recorder:
         source=optional(_rect),
         unit=_physical,
         attributes=optional(_object(ImageAttributes)),
+        recolor=optional(instance({Recoloring: {}})),
         effect=optional(_effect),
     )
     def draw_image(
@@ -654,15 +665,23 @@ class Recorder:
         *,
         unit: int = UnitType.PIXEL,
         attributes: ImageAttributes | None = None,
+        recolor: Recoloring | None = None,
         effect: Effect | None = None,
     ) -> None:
         """Draw an image, or the ``source`` part of it, whose rectangle is in ``unit``.
 
         ``place`` is a rectangle, the top left, top right and bottom left
         corner of a parallelogram, or a point, for an image in its own size.
+        ``recolor`` changes its colours before an ``effect`` does. The file
+        gets the image that has the new ones, as from GDI+.
         """
         if effect is not None and self.version == VERSION_1:
             raise UnsupportedOperation("draw_image: version 1.0 has no effects")
+        if recolor is not None and self._as_windows:
+            raise UnsupportedOperation(
+                "draw_image: recolor: Windows writes a bitmap with new colours as a PNG file of its own encoder, "
+                "and records a metafile again; give an image that has them, or record without as_windows"
+            )
         matrix = None
         if source is None or len(place) == 2:
             extent, dpi = self._extent_of(image)
@@ -682,6 +701,10 @@ class Recorder:
             corners = tuple(to_world(*corner) for corner in _corners(source))
         if not all(isfinite(value) for corner in corners for value in corner):
             raise InvalidOperation("draw_image: place is too large")
+        if recolor is not None:
+            image, before = recolor.image(image, self.limits), image
+            if isinstance(before, Bitmap) and image is not before:
+                source, unit = in_pixels(source, unit, before)
         record = drawing.DrawImagePoints(NO_OBJECT, unit, source, short_or_float(corners), image=0)
         box = image_bounds(record, self._state.coordinates)
         self._draw(record, box, image=image, attributes=attributes, effect=effect)

@@ -1,5 +1,5 @@
 import random
-from itertools import product
+from itertools import chain, product
 
 import pytest
 
@@ -340,11 +340,52 @@ def test_rows_of_a_reduction_are_its_pixels(monkeypatch, seed, band):
             assert row(scan) == bytes(c for column in range(left, right) for c in view.pixel(column, scan))
 
 
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("band", (1, 3, 128))
+def test_rows_of_an_expansion_are_its_pixels(monkeypatch, seed, band):
+    """On one axis or both, reduced on the other, by both filters, for any part and sources partly outside."""
+    from pillow_wmf import halftone_rows
+
+    monkeypatch.setattr(halftone_rows, "BAND", band)
+    generator = random.Random(seed)
+    seen = set()
+    for _ in range(80):
+        width, height = generator.randint(1, 20), generator.randint(1, 20)
+        pixels = generator.randbytes(3 * width * height)
+        sw, sh = generator.randint(1, 2 * width), generator.randint(1, 2 * height)
+        x, y = generator.randint(-width // 2, width // 2), generator.randint(-height // 2, height // 2)
+        across, down = (generator.randint(1, size * generator.choice((1, 3, 8))) for size in (sw, sh))
+        across, down = generator.choice(((across, down), (across, down), (sw, down), (across, sh)))
+        if across <= sw and down <= sh:
+            continue
+        source = HalftoneReduction(
+            RGBBitmap(width, height, pixels),
+            x,
+            y,
+            sw,
+            sh,
+            min(sw, across),
+            min(sh, down),
+            fixup=generator.random() < 0.5,
+        )
+        view = HalftoneExpansion(source, across, down)
+        seen.add((view.fast, view.x_axis is None, view.y_axis is None, source.shrink_x, source.shrink_y))
+        left, right = sorted(generator.randint(0, across) for _ in range(2))
+        top, bottom = sorted(generator.randint(0, down) for _ in range(2))
+        row = view.reduced_rows(range(left, right), range(top, bottom))
+        assert (row is None) == (left == right or top == bottom)
+        for scan in generator.sample(range(top, bottom), min(8, bottom - top)) if row else ():
+            assert row(scan) == bytes(chain.from_iterable(view.row_pixels(range(left, right), scan)))
+    assert len(seen) == 6
+
+
+@pytest.mark.parametrize("view", (HalftoneReduction, HalftoneExpansion))
 @pytest.mark.parametrize("mirrored", (False, True))
 @pytest.mark.parametrize("adjusted", ("none", "tables", "engine"))
-def test_a_clipped_reduction_by_rows_draws_what_pixels_draw(monkeypatch, mirrored, adjusted):
+def test_a_clipped_picture_by_rows_draws_what_pixels_draw(monkeypatch, mirrored, adjusted, view):
     generator = random.Random(5)
-    source = encode_dib24(RGBBitmap(90, 70, generator.randbytes(3 * 90 * 70)))
+    size = (90, 70) if view is HalftoneReduction else (23, 18)
+    source = encode_dib24(RGBBitmap(*size, generator.randbytes(3 * size[0] * size[1])))
 
     def drawn():
         context = RasterContext(60, 50, background=(13, 200, 90))
@@ -356,11 +397,11 @@ def test_a_clipped_reduction_by_rows_draws_what_pixels_draw(monkeypatch, mirrore
         context.intersect_clip_rect(3, 2, 55, 45)
         context.exclude_clip_rect(20, 10, 30, 30)
         x, width = (57, -50) if mirrored else (7, 50)
-        context.stretch_dib(x, -3, width, 40, 1, 2, 85, 66, 0xCC0020, 0, source)
+        context.stretch_dib(x, -3, width, 40, 1, 2, size[0] - 5, size[1] - 4, 0xCC0020, 0, source)
         return context.image.tobytes()
 
     by_rows = drawn()
-    monkeypatch.setattr(HalftoneReduction, "reduced_rows", lambda *_: None)
+    monkeypatch.setattr(view, "reduced_rows", lambda *_: None)
     assert by_rows == drawn()
 
 

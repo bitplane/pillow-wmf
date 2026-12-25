@@ -9,17 +9,20 @@ of text need, are measured one by one.
 import struct
 import zlib
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from functools import cached_property
 from io import BytesIO
 from itertools import pairwise
 from math import ceil, floor
 from threading import Lock
+from typing import NamedTuple
 
 from fontTools.misc.psCharStrings import T2OutlineExtractor
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont, TTLibError
+from fontTools.ttLib.tables._n_a_m_e import NameRecord, table__n_a_m_e
 from fontTools.ttLib.tables.otBase import BaseTable
 
 from .binary import FormatError
@@ -93,6 +96,121 @@ class NumberedFont(TTFont):
         return glyphName
 
 
+class ListedName(NameRecord):
+    """A name that is decoded once."""
+
+    def __init__(self, string: bytes, number: int, platform: int, encoding: int, language: int):
+        self.string, self.nameID = string, number
+        self.platformID, self.platEncID, self.langID = platform, encoding, language
+
+    def toUnicode(self, errors="strict"):
+        if (text := self._text) is None:
+            text = super().toUnicode(errors)
+        return text
+
+    @cached_property
+    def _text(self) -> str | None:
+        """The name if it is as Windows' names should be. fontTools knows ways to mend others."""
+        if self.platformID != 3 or self.platEncID not in (0, 1, 10) or len(self.string) % 2:
+            return None
+        try:
+            text = self.string.decode("utf-16-be")
+        except UnicodeDecodeError:
+            return None
+        return None if text[:1] == "\0" else text
+
+
+class ListedNames(table__n_a_m_e):
+    def __init__(self, names: list[ListedName]):
+        self.names = names
+
+
+class ListedClasses(NamedTuple):
+    usWeightClass: int
+    usWidthClass: int
+    sFamilyClass: int
+    fsSelection: int
+
+
+class ListedFont:
+    """A font that is only listed: of its names and classes it has those that place it in a family.
+
+    There can be thousands to list before the first text is drawn, and most are like this. ``read`` leaves
+    any other to fontTools: packed fonts, variable ones, whose styles have names of their own, and those with a table
+    that is not as it should be.
+    """
+
+    NAMES = frozenset((1, 2, 16, 17, 21, 22))
+    # The length of OS/2 by its version.
+    CLASSES = {0: 78, 1: 86, 2: 96, 3: 96, 4: 96, 5: 100}
+
+    # A directory of so many bytes has 64 tables.
+    BEGINNING = 12 + 16 * 64
+
+    def __init__(self, file, directory: bytes):
+        self.file = file
+        self._places = {tag: (offset, length) for tag, _, offset, length in struct.iter_unpack(">4s3L", directory)}
+        if b"fvar" in self._places:
+            raise ValueError("The font is variable")
+        self._tables = {"name": self._names(self.data("name")), "OS/2": self._classes(self.data("OS/2"))}
+        self.post = self.data("post")
+        if len(self.post) < 32:
+            raise ValueError("The table is short")
+
+    @classmethod
+    def read(cls, file, index: int) -> "ListedFont | NumberedFont":
+        file.seek(0)
+        beginning = file.read(cls.BEGINNING)
+        if beginning[:4] == b"ttcf":
+            file.seek(int.from_bytes(beginning[12 + 4 * index :][:4]))
+            beginning = file.read(cls.BEGINNING)
+        end = 12 + 16 * int.from_bytes(beginning[4:6])
+        if beginning[:4] in (b"\0\1\0\0", b"OTTO", b"true") and len(beginning) >= end:
+            with suppress(ValueError, KeyError):
+                return cls(file, beginning[12:end])
+        return NumberedFont(file, fontNumber=index, lazy=True)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, traceback):
+        pass
+
+    def __contains__(self, tag: str) -> bool:
+        return tag.encode() in self._places
+
+    def __getitem__(self, tag: str):
+        return self._tables[tag]
+
+    def start(self, tag: str) -> int:
+        return self._places[tag.encode()][0]
+
+    def data(self, tag: str) -> bytes:
+        start, length = self._places[tag.encode()]
+        self.file.seek(start)
+        data = self.file.read(length)
+        if len(data) != length:
+            raise ValueError("The table is cut off")
+        return data
+
+    def _names(self, data):
+        _, count, start = struct.unpack_from(">3H", data.ljust(6))
+        if start != 6 + 12 * count or start > len(data):
+            raise ValueError("The names are not after their list")
+        names = []
+        for platform, encoding, language, number, length, offset in struct.iter_unpack(">6H", data[6:start]):
+            if (end := start + offset + length) > len(data):
+                raise ValueError("A name is cut off")
+            if number in self.NAMES:
+                names.append(ListedName(data[start + offset : end], number, platform, encoding, language))
+        return ListedNames(names)
+
+    def _classes(self, data):
+        if self.CLASSES.get(int.from_bytes(data[:2])) != len(data):
+            raise ValueError("The classes are not as long as their version is")
+        return ListedClasses(*struct.unpack_from(">2H22xh30xH", data, 4))
+
+
 # What is read when some text needs it, after the face has been accepted.
 LATER = frozenset(("GDEF", "GSUB", "GPOS", "JSTF", "gasp", "hdmx", "LTSH", "vmtx"))
 
@@ -130,9 +248,9 @@ class LaterTables(NumberedFont):
             raise damaged_table(self.family, self._latest) from error
 
 
-def post_header(font: TTFont) -> tuple[tuple[int, int], int]:
+def post_header(font: TTFont | ListedFont) -> tuple[tuple[int, int], int]:
     """The underline's position and thickness, and whether the pitch is fixed, without the glyph names."""
-    data = font.reader["post"]
+    data = font.post if isinstance(font, ListedFont) else font.reader["post"]
     if len(data) < 32:
         table = font["post"]  # Let fontTools report the short table.
         return (table.underlinePosition, table.underlineThickness), table.isFixedPitch
@@ -202,17 +320,20 @@ def _stated_stems(private) -> tuple[int, ...]:
     return tuple(stated)
 
 
-def has_symbol_map(font: TTFont) -> bool:
+def has_symbol_map(font: TTFont | ListedFont) -> bool:
     """Whether a character map has Windows' symbol encoding. Only the directory of the maps is read."""
-    entry, file = font.reader.tables["cmap"], font.reader.file
-    if font.reader.flavor:
-        return any((table.platformID, table.platEncID) == (3, 0) for table in font["cmap"].tables)
-    file.seek(entry.offset)
+    if isinstance(font, ListedFont):
+        file, start = font.file, font.start("cmap")
+    else:
+        file, start = font.reader.file, font.reader.tables["cmap"].offset
+        if font.reader.flavor:
+            return any((table.platformID, table.platEncID) == (3, 0) for table in font["cmap"].tables)
+    file.seek(start)
     (count,) = struct.unpack(">2xH", file.read(4))
     directory = file.read(8 * count)
     for platform, encoding, offset in struct.iter_unpack(">HHI", directory):
         if (platform, encoding) == (3, 0):
-            file.seek(entry.offset + offset)
+            file.seek(start + offset)
             kind, short, long = struct.unpack(">HHI", file.read(8))
             return bool(long if kind in (8, 10, 12, 13) else short)  # fontTools leaves out a map without a length.
     return False

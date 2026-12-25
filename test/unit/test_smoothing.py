@@ -70,14 +70,15 @@ def test_vertical_cleartype_weights_five_rows_of_levels():
 
 
 def test_levels_the_filter_cannot_give_go_to_the_nearest_it_can():
-    from pillow_wmf.smoothing import _filtered_levels, _nearest_levels  # noqa: PLC0415
+    from pillow_wmf.smoothing import _filtered_levels, nearest_levels  # noqa: PLC0415
 
-    filtered, nearest = _filtered_levels(), _nearest_levels()
+    filtered = _filtered_levels()
+    nearest = {levels: tuple(nearest_levels(bytes(levels))) for levels in product(range(7), repeat=3)}
     assert len(filtered) == 115
     assert nearest[0, 0, 3] == (0, 0, 2)
     assert nearest[0, 6, 0] == (2, 4, 2)
     assert all(nearest[levels] == levels for levels in filtered)
-    assert all(nearest[levels] in filtered for levels in product(range(7), repeat=3))
+    assert set(nearest.values()) == set(filtered)
 
 
 def test_cleartype_blends_in_gamma_1_2():
