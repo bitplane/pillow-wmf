@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import groupby
-from math import ceil
+from math import ceil, hypot
 
 from ..bidi import combining, reorders
 from ..bitmap_font import SYMBOL_CHARSET, font_codepage
@@ -12,6 +12,7 @@ from ..complex_text import _whole
 from ..constants import (
     BS_SOLID,
     ETO_CLIPPED,
+    ETO_OPAQUE,
     ETO_PDY,
     ETO_RTLREADING,
     GM_COMPATIBLE,
@@ -19,6 +20,7 @@ from ..constants import (
     TA_BASELINE,
     TA_CENTER,
     TA_RTLREADING,
+    TA_UPDATECP,
     TRANSPARENT,
     WINDING,
 )
@@ -29,6 +31,7 @@ from ..objects import UnicodeText
 from ..palette import colorref
 from ..raster import RasterContext
 from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS
+from ..text_layout import TextLayout
 from ..text_preparation import text_path_figures
 from . import fixed, variable
 from .conversion_objects import NULL_PEN
@@ -36,6 +39,7 @@ from .conversion_objects import NULL_PEN
 SHIFTJIS_CHARSET = 128
 # The ideographs of all are in the code page of the first, so that texts beside each other get one font.
 EAST_ASIAN_CHARSETS = 134, SHIFTJIS_CHARSET, 136, 129, 130
+DRIFT = 1  # How many pixels too far a line may end before its letters are placed one by one.
 OUTLINE_EM = 500  # How many pixels high the letters are at least whose outlines are taken, so that no hint shows.
 
 
@@ -84,12 +88,6 @@ class Letters:
             if not kept and not any(_has(face, letter) for letter in missing):
                 return charset
         return None
-
-    def select(self, form):
-        """Select this font in the WMF for the one that the DC has."""
-        record = variable.CreateFontIndirect(form)
-        self.dc._show(self.dc._font, record)
-        self.dc._shown = self.dc._shown | {"font": record}
 
     def runs(self, text, lacked, reversed_reading):
         """The runs of the letters, each with its charset, or None for outlines.
@@ -148,13 +146,8 @@ class Letters:
         figures = text_path_figures(replace(layout, background=None), None, 0)
         if figures is None or not all(figure.closed for figure in figures):
             return None  # Of a raster font, or the strokes of a vector font.
-        polygons = []
-        for figure in figures:
-            points = [_whole_point(place(x / 16, y / 16)) for x, y in figure.vertices]
-            points = [point for point, _ in groupby((*points, points[0]))]
-            if len(points) > 3:
-                polygons.append(tuple(points))
-        return replace(run, outlines=tuple(polygons))
+        outlines = _polygons([place(x / 16, y / 16) for x, y in figure.vertices] for figure in figures)
+        return replace(run, outlines=outlines)
 
     def _enlarged(self, run, form, options):
         """The layout of some letters in a large size, and what takes its pixels to units of the WMF."""
@@ -185,6 +178,62 @@ class Letters:
             start + Fraction(value) * scale for start, value, scale in zip(run.place, (x, y), scales, strict=True)
         )
 
+    def of_text(self, a, layout):
+        """The polygons that a whole text consists of, whatever the transform makes of it, or None if it has none.
+
+        Its letters are where they are in the ``layout`` that the EMF has, but have no hints.
+        """
+        dc = self.dc
+        try:
+            _, _, em = dc._text_preparation().device_em()
+        except UnsupportedOperation:
+            return None
+        if em is None or layout is None:
+            return None
+        zoom = ceil(OUTLINE_EM / max(1, hypot(*em[1])))
+        mapping = dc.mapping
+        state = dc.state.snapshot()
+        extent = tuple(size * zoom for size in mapping.viewport_extent)
+        state.mapping = replace(
+            mapping,
+            viewport_extent=extent,
+            window_origin=(0, 0),
+            viewport_origin=(0, 0),
+            world=(*mapping.world[:4], 0.0, 0.0),
+        )
+        state.text_state = replace(state.text_state, alignment=state.text_state.alignment & ~TA_UPDATECP)
+        context = RasterContext.measuring(state, fonts=dc.fonts)
+        context._font_xform = dc._font_xform and tuple(scale * zoom for scale in dc._font_xform)
+        options = a["options"] & ~(ETO_OPAQUE | ETO_CLIPPED)
+        try:
+            large, _ = context.prepare_text(a | {"x": 0, "y": 0, "options": options, "rectangle": None})
+        except UnsupportedOperation:
+            return None
+        if len(large.glyphs) != len(layout.glyphs):
+            return None
+        origin = tuple(Fraction(value, 16) for value in mapping.fixed_point(a["x"], a["y"]))
+        start = tuple(Fraction(value, 16) for value in state.mapping.fixed_point(0, 0))
+
+        def place(point):
+            return tuple(to + (value - by) / zoom for to, value, by in zip(origin, point, start, strict=True))
+
+        shifts = [
+            tuple(ours - theirs for ours, theirs in zip(_pen(own), place(_pen(glyph)), strict=True))
+            for own, glyph in zip(layout.glyphs, large.glyphs, strict=True)
+        ]
+        moved = any(abs(value) > DRIFT for shift in shifts for value in shift)
+        polygons = []
+        for glyph, shift in zip(large.glyphs, shifts, strict=True):
+            figures = text_path_figures(TextLayout(glyphs=(glyph,)), None, 0)
+            if figures is None or not all(figure.closed for figure in figures):
+                return None
+            across, down = shift if moved else (0, 0)
+            for figure in figures:
+                points = (place((Fraction(x, 16), Fraction(y, 16))) for x, y in figure.vertices)
+                polygons.append([(x + across, y + down) for x, y in points])
+        polygons += layout.decorations  # The others are too thin for a pixel.
+        return _polygons(map(dc.units.exact, polygon) for polygon in polygons)
+
     def draw(self, runs, form, options, box):
         """Draw prepared runs, with the bytes and the advances of those that have a charset."""
         dc = self.dc
@@ -200,22 +249,30 @@ class Letters:
             alignment = TA_BASELINE if run.based else dc.state.text_state.alignment & (TA_BASELINE | TA_RTLREADING)
             dc.write(fixed.SetTextAlign(alignment))
             options &= ETO_PDY | ETO_CLIPPED
-            place = _whole_point(run.place)
+            place = whole_point(run.place)
             dc.write(variable.ExtTextOut(*place, run.data, options, box if clipped else None, run.advances))
         outlines = tuple(polygon for run in runs for polygon in run.outlines)
+        if outlines and clipped and box is not None:
+            left, top, right, bottom = box
+            dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
+        dc._pen = pen
         if outlines:
-            if clipped and box is not None:
-                left, top, right, bottom = box
-                dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
-            brush = fixed.CreateBrushIndirect(BS_SOLID, colorref(dc.state.text_color), 0)
-            dc.write(fixed.SelectObject(dc.slots.make("letters", brush)))
-            dc.write(fixed.SelectObject(dc._stock_slot(NULL_PEN)))
-            dc.write(fixed.SetPolyFillMode(WINDING))
-            dc.write(fixed.SetROP2(R2_COPYPEN))
-            dc.write(variable.PolyPolygon(outlines))
+            self.fill(outlines, dc.state.text_color)
         dc.write(fixed.RestoreDC(-1))
-        if outlines:
-            dc.slots.delete("letters")
+
+    def fill(self, polygons, color):
+        """Fill polygons as text is drawn, with no regard to the brush and the operation of the moment."""
+        dc = self.dc
+        pen, dc._pen = dc._pen, None
+        dc.write(fixed.SaveDC())
+        brush = fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0)
+        dc.write(fixed.SelectObject(dc.slots.make("letters", brush)))
+        dc.write(fixed.SelectObject(dc._stock_slot(NULL_PEN)))
+        dc.write(fixed.SetPolyFillMode(WINDING))
+        dc.write(fixed.SetROP2(R2_COPYPEN))
+        dc._polygons(polygons)
+        dc.write(fixed.RestoreDC(-1))
+        dc.slots.delete("letters")
         dc._pen = pen
 
 
@@ -256,5 +313,22 @@ def _has(face, letter):
     return face is None or character_glyph(face, letter, None) != 0
 
 
-def _whole_point(point):
+def _pen(placed):
+    """Where the pen is for a glyph of a layout."""
+    left, top, glyph = placed
+    return left - glyph.bearing[0], top - glyph.bearing[1]
+
+
+def _polygons(figures):
+    """These figures on whole units, without those that are too small for an area."""
+    polygons = []
+    for figure in figures:
+        points = [whole_point(point) for point in figure]
+        points = [point for point, _ in groupby((*points, points[0]))]
+        if len(points) > 3:
+            polygons.append(tuple(points))
+    return tuple(polygons)
+
+
+def whole_point(point):
     return tuple(map(round_half_away, point))

@@ -81,6 +81,11 @@ FONTS = FontCollection(
     )
 )
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
+OWN_FONTS = {
+    "text-shaped-turned": ("layout.ttf",),
+    "text-shaped-units": ("layout.ttf",),
+    "text-shaped-upright": [f"upright-vert{table}.ttf" for table in ("", "-gdef", "-gpos", "-gsub", "-kern")],
+}
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
 STARTS = (
     {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1}
@@ -101,6 +106,9 @@ STARTS = (
         "held-245": 5,
         "again-21": 1,
         "held-349": 3,
+        "held-213": 15,
+        "held-228": 15,
+        "held-230": 13,
     }
     | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16"), 1)
 )
@@ -180,7 +188,8 @@ def test_the_records_are_those_of_windows(name, monkeypatch):
     windows = Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes())
     alone = RECORDINGS / f"{name}.emf"
     source = Metafile.from_bytes(alone.read_bytes()) if alone.exists() else without_gdi(windows)
-    ours = dual(source, fonts=FONTS if name.startswith("text-shaped") else None, as_windows=True)
+    fonts = extra(*OWN_FONTS[name]) if name in OWN_FONTS else FONTS if name.startswith("text-shaped") else None
+    ours = dual(source, fonts=fonts, as_windows=True)
     assert list(map(cleaned, ours.records)) == list(map(cleaned, windows.records))
     written = {"size": 0} if any(isinstance(cleaned(record), list) for record in ours.records) else {}
     assert replace(ours.header, **written) == replace(windows.header, **written)
@@ -1001,6 +1010,13 @@ def drawn(draw, family="Liberation Sans", fonts=None, **format):
     metafile = recorder.metafile()
     kinds = emf.text.ExtTextOutW, emf.variable.ExtCreateFontIndirectW
     return metafile, *([record for record in metafile.records if isinstance(record, kind)] for kind in kinds)
+
+
+def test_a_half_transparent_text_does_not_hide_one_whose_recorded_box_is_narrower_than_its_letter():
+    source = emf.Metafile.from_bytes((COMPATIBILITY / "emf" / "emfplus-text-large.emf").read_bytes())
+    texts = [r for r in dual(source, fonts=extra("layout.ttf")).records if isinstance(r, emf.text.ExtTextOutW)]
+    # The others are drawn through a pattern, as shapes.
+    assert [(text.chars, text.bounds[0] == text.bounds[2]) for text in texts] == [(1, True)]
 
 
 def halves(metafile, size=(120, 120)):

@@ -65,6 +65,12 @@ class Units:
         """A 28.4 point in the finer units of a page. They are rounded down, so that they stay on their pixel."""
         return tuple(value * self.fineness >> 4 for value in point)
 
+    def exact(self, point):
+        """A point in pixels, not rounded to a unit unless the page has its own."""
+        if self.page is None:
+            return tuple(value * self.fineness for value in point)
+        return self.page.fixed_logical_point(*(round(value * 16) for value in point))
+
     def box(self, left, top, right, bottom):
         (left, top), (right, bottom) = self.unit(left, top), self.unit(right, bottom)
         return min(left, right), min(top, bottom), max(left, right), max(top, bottom)

@@ -56,7 +56,7 @@ from .conversion_objects import (
     stock_font,
     stock_record,
 )
-from .conversion_reach import cut_area, cut_line, end_within_reach, reached
+from .conversion_reach import LEAST, MOST, cut_area, cut_line, end_within_reach, reached
 from .conversion_text import Texts
 from .conversion_units import FARTHEST, LARGEST_CLIP, Places, Units
 from .objects import Palette
@@ -196,7 +196,8 @@ class Target(RasterContext):
             self.lose("The outline that this pen draws has too many points")
             return
         figures = [self.places.figure(figure, close=True) for figure in state.path_figures(close=True)]
-        figures = [figure for figure in figures if len(figure) > 2]
+        # The same one again adds nothing, and tiny dashes have thousands of them.
+        figures = [figure for figure in dict.fromkeys(figures) if len(figure) > 2]
         if not figures:
             return
         self.write(fixed.SaveDC())
@@ -377,27 +378,35 @@ class Target(RasterContext):
 
     def _apply_create_font(self, call, prepared, result):
         font = font_record(call.kwargs["font"])
-        record = variable.CreateFontIndirect(sized(font, self.places, as_windows=self.as_windows))
+        form = sized(font, self.places, as_windows=self.as_windows)
+        if not self.as_windows:  # A text selects another font if this one doesn't fit it.
+            height, width = (max(LEAST, min(size, MOST)) for size in (form.height, form.width))
+            form = replace(form, height=height, width=width)
+        record = variable.CreateFontIndirect(form)
         if not self.as_windows:
             self._fonts[result] = font
             self._first[result] = record
         self._made(result, prepared, record)
 
-    def fit_font(self):
-        """Select a font that has the size and the turn of the selected one under the transform of the moment.
+    def fitting_font(self):
+        """The font that has the size and the turn of the selected one under the transform of the moment.
 
-        It gives this font, and the second result of ``font_form``.
+        The second result is that of ``font_form``, and the third tells what this font lacks.
         """
         font = self._fonts.get(self._font) or stock_font(self._stock.get(self._font), self.units)
-        first = self._first.get(self._font) or variable.CreateFontIndirect(stock_font(None, self.units))
         own = self._font not in self._stock and self._font is not None
         simple = sized(font, self.places, as_windows=self.as_windows) if own else font
-        form, along = font_form(font, simple, self._text_preparation(), self.places, self.lose)
+        lost = []
+        form, along = font_form(font, simple, self._text_preparation(), self.places, lost.append)
+        return form, along, lost
+
+    def show_font(self, form):
+        """Select this font in the WMF for the one that the DC has."""
+        first = self._first.get(self._font) or variable.CreateFontIndirect(stock_font(None, self.units))
         record = variable.CreateFontIndirect(form)
         if record != self._shown.get("font", first):
             self._show(self._font, record)
             self._shown = self._shown | {"font": record}
-        return form, along
 
     def _apply_create_palette(self, call, prepared, result):
         palette = call.kwargs["palette"]
