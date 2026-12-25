@@ -1,6 +1,7 @@
 """Which GDI records GDI+ writes beside its own in a dual file, for the drawings of emfplus_dual_cases.py.
 
 The drawings of emfplus_dual_metafile_cases.py come after them, and take files that those left.
+Those of emfplus_dual_image_cases.py are the last.
 
 Each is recorded into a 128x128 metafile twice, as a dual file and as an
 EMF+-only one, and kept as CASE-dual.emf and CASE-only.emf in the output
@@ -15,6 +16,7 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
+import emfplus_dual_image_cases  # noqa: F401
 from emfplus_dual_cases import CASES, SIGNATURES, floats
 from emfplus_dual_metafile_cases import SHEETS, TEXTS
 from emfplus_fonts import FOLDER, STRING_FONTS, fonts_for, installed_fonts

@@ -86,6 +86,10 @@ class Writer:
         self._flush()
         self._records.extend(records)
 
+    def gdi_before(self, *records) -> None:
+        """Append EMF records that GDI+ writes before the comment that is still open."""
+        self._records.extend(records)
+
     def get_dc(self, *records) -> None:
         """Append EMF records that GDI+ plays too, in a dual file or any other."""
         self.add(GetDC())

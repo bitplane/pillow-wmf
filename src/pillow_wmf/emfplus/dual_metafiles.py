@@ -63,7 +63,7 @@ from .player import Player
 from .records import Record, UnknownRecord
 from .shared_records import no_operation, rounded, true_type_stock_font
 from .state import State
-from .system import MultiFormatStart, SerializableObject
+from .system import MultiFormatStart
 from .validation import file_header
 from .wmf_records import WmfRecords
 from .writer import DRAWING
@@ -75,7 +75,7 @@ NULL_PEN = 8
 PALETTERGB = 0x02000000  # Black.
 FONT = true_type_stock_font(SYSTEM_FONT)
 # EMF+ records of which it isn't known what GDI+ makes in a metafile.
-UNKNOWN = {SerializableObject, MultiFormatStart}
+UNKNOWN = {MultiFormatStart}
 
 
 def unknown(what: str) -> UnsupportedOperation:
@@ -405,8 +405,6 @@ class DualMetafile:
         graphics: Graphics,
         limits: Limits,
     ):
-        if getattr(record, "effect", False):
-            raise unknown("with an effect")
         if compressed.accepts(image.data):
             raise unknown("that is compressed")
         self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
