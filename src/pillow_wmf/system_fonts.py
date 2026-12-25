@@ -6,7 +6,7 @@ import sys
 import unicodedata
 from array import array
 from bisect import bisect_right
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
@@ -21,7 +21,15 @@ from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .font import FontFace, StyledFace
 from .font_family import FontNames, Member, family_name
-from .font_tables import NumberedFont, character_ranges, font_number, has_symbol_map, post_header, reading_font
+from .font_tables import (
+    ListedFont,
+    NumberedFont,
+    character_ranges,
+    font_number,
+    has_symbol_map,
+    post_header,
+    reading_font,
+)
 from .font_variations import NamedStyle, named_styles
 from .font_weight import (
     font_bold_from,
@@ -228,7 +236,8 @@ def _raster_faces(path):
 
 def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
     """The installed entry of an outline font and those of its named styles, none without outlines or a family name."""
-    with reading_font(), data or path.open("rb") as file, NumberedFont(file, fontNumber=index, lazy=True) as font:
+    # Unbuffered, as the few small tables lie far apart and a buffer reads much around each.
+    with reading_font(), data or path.open("rb", buffering=0) as file, ListedFont(file, index) as font:
         if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
             return ()
         named = named_styles(font)
@@ -356,6 +365,19 @@ GENERICS = {
 }
 # A letter for each code page whose letters the bundled Liberation Sans lacks.
 UNBUNDLED_LETTERS = {874: 0xE01, 932: 0x3042, 936: 0x4E00, 949: 0xAC00, 950: 0x4E00, 1256: 0x627, 1361: 0xAC00}
+
+
+class Ranking:
+    """Entries of an inventory in the order for a request. A level is sorted when the ones before it did not do."""
+
+    def __init__(self, levels: Iterable[Iterable[InstalledFace]], key: Callable):
+        self._levels, self._key, self._sorted = tuple(levels), key, []
+
+    def __iter__(self) -> Iterator[InstalledFace]:
+        for place, level in enumerate(self._levels):
+            if place == len(self._sorted):
+                self._sorted.append(sorted(level, key=self._key))
+            yield from self._sorted[place]
 
 
 class SystemFontCollection(FontCollection):
@@ -516,26 +538,24 @@ class SystemFontCollection(FontCollection):
         return tuple(name and name.casefold() for name in names)
 
     def _rank(self, family, category, italic, weight):
-        preferred = self._preferred(family, category)
+        first = tuple(dict.fromkeys((family, *filter(None, self._preferred(family, category)))))
+        others = (entry for name, entries in self._families.items() if name not in first for entry in entries)
 
         def rank(face):
-            name = face.family.casefold()
-            preference = -1 if name == family else preferred.index(name) if name in preferred else len(preferred)
             return (
-                preference,
                 face.category != category,
                 mapper_weight_cost(face.weight, weight, bold_from=face.bold_from)
                 + mapper_slant_cost(face.italic, italic),
                 face.italic != italic,
                 usual_place(face) if face.style is None else 0,
                 weight_cost(face.weight, weight, bold_from=face.bold_from),
-                name,
+                face.family.casefold(),
                 (False, 0.0) if face.member is None else face.member.stretched,
                 str(face.path),
                 face.index,
             )
 
-        return tuple(sorted(self.inventory, key=rank))
+        return Ranking((*(self._families.get(name, ()) for name in first), others), rank)
 
     def _load(self, entry):
         if entry not in self._loaded:

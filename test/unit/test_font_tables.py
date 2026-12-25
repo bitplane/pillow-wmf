@@ -2,11 +2,13 @@
 
 import pickle
 import struct
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+from fontTools.ttLib.tables.DefaultTable import DefaultTable
 
 from pillow_wmf import Font, FontFace, SystemFontCollection
 from pillow_wmf import font_tables as tables
@@ -34,6 +36,42 @@ def test_numbers_stand_for_names(path):
         assert tables.has_symbol_map(numbered) == any(
             (table.platformID, table.platEncID) == (3, 0) for table in named["cmap"].tables
         )
+
+
+CLASSES = ("usWeightClass", "usWidthClass", "sFamilyClass", "fsSelection")
+
+
+def listed(file):
+    """What a listed font says of its names and classes, and what fontTools reads in full."""
+    with tables.ListedFont(file, 0) as lean, TTFont(file, fontNumber=0) as full:
+        for font in lean, full:
+            kept = [name for name in font["name"].names if name.nameID in tables.ListedFont.NAMES]
+            records = [(n.nameID, n.platformID, n.platEncID, n.langID, n.toBytes()) for n in kept]
+            yield records, [getattr(font["OS/2"], name) for name in CLASSES], sorted(set(font.keys()) - {"GlyphOrder"})
+
+
+@pytest.mark.parametrize("path", OUTLINES, ids=lambda path: path.name)
+def test_a_listed_font_has_the_names_and_classes_of_the_whole(path):
+    with path.open("rb") as file:
+        lean, full = listed(file)
+    assert lean == full
+
+
+@pytest.mark.parametrize("flavor", ("woff", "gap before the names"))
+def test_a_listed_font_of_another_layout_is_read_in_full(flavor):
+    out = BytesIO()
+    with TTFont(FONTS / "layout.ttf") as font:
+        if flavor == "woff":
+            font.flavor = flavor
+        else:
+            data = font.getTableData("name")
+            count, start = struct.unpack_from(">2H", data, 2)
+            table = DefaultTable("name")
+            table.data = struct.pack(">3H", 0, count, start + 4) + data[6:start] + bytes(4) + data[start:]
+            font["name"] = table
+        font.save(out)
+    lean, full = listed(out)
+    assert lean == full and lean[0]
 
 
 @pytest.mark.parametrize("path", OUTLINES, ids=lambda path: path.name)

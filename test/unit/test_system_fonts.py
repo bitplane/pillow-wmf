@@ -20,7 +20,7 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.font import FontFace
-from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, catalogue, font_paths
+from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, Ranking, catalogue, font_paths
 from pillow_wmf.text import STOCK_FONTS, TEXT_CHARSETS, _drawn_substitutions, keeps_family
 from pillow_wmf.text_encoding import decode_codepage
 from pillow_wmf.wingdings import FALLBACK_FAMILY
@@ -295,6 +295,14 @@ def test_face_without_letters_stands_in_for_no_other_family(installed):
     assert fonts.resolve(request("Icons")).family == "Icons"
     icons = SystemFontCollection(paths=[installed("Icons", keep={66})])
     assert icons.resolve(serif).family == "Liberation Sans"
+
+
+def test_a_ranking_sorts_a_level_when_it_is_reached():
+    seen = []
+    ranking = Ranking(((3, 1), (), iter((9, 7, 8))), lambda value: seen.append(value) or value)
+    assert next(iter(ranking)) == 1 and seen == [3, 1]
+    assert [*ranking] == [*ranking] == [1, 3, 7, 8, 9]
+    assert seen == [3, 1, 9, 7, 8]
 
 
 def installed_families(installed, *families):
@@ -716,8 +724,8 @@ def test_rankings_are_reused_for_equivalent_requests(installed):
     plain = fonts._ranked(request())
     assert fonts._ranked(request(weight=400)) is plain
     italic = fonts._ranked(request(italic=1))
-    assert italic is not plain and italic[0].italic and not plain[0].italic
-    assert fonts._ranked(request("Other", weight=700))[0].family == "Other"
+    assert italic is not plain and next(iter(italic)).italic and not next(iter(plain)).italic
+    assert next(iter(fonts._ranked(request("Other", weight=700)))).family == "Other"
 
 
 def test_a_symbol_request_reads_no_character_map_of_another_family(installed):

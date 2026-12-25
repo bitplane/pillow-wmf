@@ -17,9 +17,13 @@ from math import ceil, floor
 from threading import Lock
 
 from fontTools.misc.psCharStrings import T2OutlineExtractor
+from fontTools.misc.textTools import Tag
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont, TTLibError
+from fontTools.ttLib.sfnt import SFNTDirectoryEntry, SFNTReader
+from fontTools.ttLib.tables._n_a_m_e import makeName, table__n_a_m_e
+from fontTools.ttLib.tables.O_S_2f_2 import table_O_S_2f_2
 from fontTools.ttLib.tables.otBase import BaseTable
 
 from .binary import FormatError
@@ -91,6 +95,78 @@ class NumberedFont(TTFont):
 
     def getGlyphID(self, glyphName):
         return glyphName
+
+
+class PlainReader(SFNTReader):
+    """The directory of a file's tables that has been read at once."""
+
+    def __init__(self, file, version: bytes, directory: bytes):
+        self.file, self.checkChecksums, self.sfntVersion = file, 0, Tag(version)
+        self.flavor = self.flavorData = None
+        self.tables = {}
+        for tag, checksum, offset, length in struct.iter_unpack(">4s3L", directory):
+            entry = self.tables[tag.decode("latin-1")] = SFNTDirectoryEntry()
+            entry.tag, entry.checkSum, entry.offset, entry.length = tag, checksum, offset, length
+
+    @classmethod
+    def of(cls, file, index: int) -> SFNTReader:
+        """That of a file with one font, not packed, and fontTools' own for any other."""
+        file.seek(0)
+        beginning = file.read(12 + 16 * 64)
+        version, end = beginning[:4], 12 + 16 * int.from_bytes(beginning[4:6])
+        if version not in (b"\0\1\0\0", b"OTTO", b"true") or len(beginning) < end:
+            return SFNTReader(file, fontNumber=index)
+        return cls(file, version, beginning[12:end])
+
+
+class ListedFont(NumberedFont):
+    """A font that is only listed: of its names and classes it has those that place it in a family.
+
+    There can be thousands to list before the first text is drawn. Variable fonts, whose styles have
+    names of their own, are read in full, and so is any table that is not as it should be.
+    """
+
+    NAMES = frozenset((1, 2, 16, 17, 21, 22))
+    # The length of OS/2 by its version.
+    CLASSES = {0: 78, 1: 86, 2: 96, 3: 96, 4: 96, 5: 100}
+
+    def __init__(self, file, index: int):
+        super().__init__(lazy=True)
+        self.reader = PlainReader.of(file, index)
+        self.sfntVersion, self.flavor = self.reader.sfntVersion, self.reader.flavor
+        self._tableCache = None  # fontTools leaves it out without a file.
+
+    def _readTable(self, tag):
+        read = {"name": self._names, "OS/2": self._classes}.get(tag)
+        if read and "fvar" not in self.reader and (table := read(self.reader[tag])):
+            self.tables[tag] = table
+            return table
+        return super()._readTable(tag)
+
+    def _names(self, data):
+        if len(data) < 6:
+            return None
+        _, count, start = struct.unpack_from(">3H", data)
+        if start != 6 + 12 * count or start > len(data):
+            return None
+        table = table__n_a_m_e("name")
+        for platform, encoding, language, number, length, offset in struct.iter_unpack(">6H", data[6:start]):
+            if start + offset + length > len(data):
+                return None
+            if number in self.NAMES:
+                text = data[start + offset : start + offset + length]
+                table.names.append(makeName(text, number, platform, encoding, language))
+        return table
+
+    def _classes(self, data):
+        if self.CLASSES.get(int.from_bytes(data[:2])) != len(data):
+            return None
+        table = table_O_S_2f_2("OS/2")
+        table.usWeightClass, table.usWidthClass = struct.unpack_from(">2H", data, 4)
+        (table.sFamilyClass,), (table.fsSelection,) = (
+            struct.unpack_from(f">{kind}", data, at) for kind, at in (("h", 30), ("H", 62))
+        )
+        return table
 
 
 # What is read when some text needs it, after the face has been accepted.
