@@ -74,7 +74,7 @@ from .dual_images import (
     turned_rows,
 )
 from .dual_leftovers import DEFAULT_MITER_LIMIT, WHITE, Leftovers
-from .dual_metafiles import DualMetafile
+from .dual_metafiles import Drawings, DualMetafile
 from .dual_objects import ObjectPlaces
 from .effects import ColorCurve, ColorLookupTable, Effect, read_effect
 from .gradients import LinearGradient
@@ -311,6 +311,7 @@ class Fallback:
         self.engine = engine
         self._load = self._recorded = load
         self.started = False
+        self.saves = 0  # What restores the device context: more than one, if a metafile saves it again.
         self.red_eyes = Memory()
         # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
         self.clipped: tuple[Path, Region] | None = None
@@ -318,7 +319,6 @@ class Fallback:
         self._made = False
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
-        self.within = False  # A metafile that is drawn as an image.
         self._stock: dict[int, Handle] = {}
         self._font: tuple[FontRequest, Handle] | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
@@ -340,6 +340,7 @@ class Fallback:
         before = len(self.gdi.records)
         if self.started:
             self.gdi.restore_dc(-1)
+            self.saves -= 1
             self.started = False
         return tuple(self.gdi.records[before:])
 
@@ -355,24 +356,28 @@ class Fallback:
         before = len(self.gdi.records)
         if not metafile.shown:
             return ()
+        if metafile.emf_plus:
+            self.lend()
         self._start()
         metafile.record(self.gdi, self._draw_within, self._limit)
         # What EMF+ records draw in it restores the device context for the file around it, too.
         self.started = not metafile.emf_plus
         return tuple(self.gdi.records[before:])
 
-    def _draw_within(self, records: Iterable[Record], player: Player) -> tuple[bool, Handle | None]:
+    def _draw_within(self, records: Iterable[Record], player: Drawings) -> tuple[int, Handle | None]:
         """Draw the records of a metafile, with the objects that it begins with.
 
-        Tell if they leave a state saved, and the font that is to be deleted after it.
+        Tell how many states they leave saved, and the font that is to be deleted after them.
         """
-        before, self.within = (self.pen, self.brush, self.font, self._font, self.left, self._load), True
+        before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
-        self.started, self._font, self.left = False, None, Leftovers()
+        self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
         for record in records:
+            self.started = player.started
             if isinstance(record, fixed.GetDC):
                 self.lend()
+                player.started = False
                 continue
             chosen = (player.gdi.selected.get(item.kind, item) for item in (self.pen, self.brush, self.font))
             self.pen, self.brush, self.font = chosen
@@ -381,13 +386,13 @@ class Fallback:
                 if isinstance(image, Bitmap):
                     if changed := self.changed_image(record, image, effect, player.state):
                         self.draw_bitmap(*changed, player.state, player.objects)
-                    self.clipped = None
+                    player.started, self.clipped = self.started, None
                     continue
             self.draw(record, player.state, player.objects)
-            self.clipped = None
-        made, self.within = self._font, False
-        self.pen, self.brush, self.font, self._font, self.left, self._load = before
-        return self.started, made and made[1]
+            player.started, self.clipped = self.started, None
+        made, saves = self._font, self.saves
+        self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves = before
+        return saves, made and made[1]
 
     # The device context
 
@@ -396,6 +401,7 @@ class Fallback:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
             self.gdi.records += self.left.undone(self.as_windows)
+            self.saves += 1
             self.started = True
 
     @property
@@ -491,10 +497,6 @@ class Fallback:
 
         The colour goes over the ``box`` with XOR twice, and what the shape makes black in between keeps it.
         """
-        if self.within:
-            raise UnsupportedOperation(
-                "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image"
-            )
         left, top, right, bottom = box
         place = left, top, right - left, bottom - top
         if self._pattern is not None and (self._moving or self._pattern[0] != level):
@@ -827,6 +829,10 @@ class Fallback:
         if not aliased.drawable(around):
             return
         if not matrix.simple:
+            if len(outlines) > 1 and isinstance(color, int) and _level(color) < OPAQUE:
+                for rect in rects:
+                    self._fill_rectangles([rect], color, state)
+                return
             if isinstance(color, PatternInk):
                 (outline,) = outlines
                 self._paint_shape(color, state, pixels_around(around), outline, matrix)

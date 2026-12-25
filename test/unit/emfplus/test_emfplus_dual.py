@@ -79,6 +79,9 @@ STARTS = (
         "facing-57": 1,
         "even-16": 57,
         "even-78": 53,
+        "veiled-14": 1,
+        "veiled-27": 1,
+        "held-245": 5,
     }
     | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
 )
@@ -182,7 +185,6 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
         ("emf-state-color-space-unit", "with a colour space"),
         ("emf-scan-bands-unit", "with SetDIBitsToDevice for more lines than its bitmap has"),
         ("emf-state-color-match-unit", "whose playback fails"),
-        ("emfplus-antialias-borders", "transparent colours in a metafile"),
     ),
 )
 def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):

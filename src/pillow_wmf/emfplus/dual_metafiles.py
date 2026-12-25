@@ -50,7 +50,7 @@ from .constants import MetafileType
 from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
-from .fixed import GetDC
+from .fixed import GetDC, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .image_geometry import bounding_box, pixels_around, reaches, source_to_world
@@ -353,7 +353,7 @@ class _WmfRecords(_Replayed, WmfRecords):
         gdi.delete_object(font)
 
 
-class _Drawings(Player):
+class Drawings(Player):
     """The EMF+ records of one, whose drawings are to be recorded."""
 
     def __init__(
@@ -368,6 +368,19 @@ class _Drawings(Player):
         super().__init__(metafile, graphics, strict=True, limits=limits)
         self.gdi = gdi
         self.state = State(replace(coordinates, device=Device.of(self.header)), clip=clip.contain())
+        self.started = False  # If the drawings have saved the device context.
+        self._starts: list[bool] = []  # The same at each saved state.
+
+    def save(self, index: int, *, container: bool) -> None:
+        super().save(index, container=container)
+        self._starts.append(self.started)
+
+    def play_emf_plus(self, index: int, record: Record) -> None:
+        super().play_emf_plus(index, record)
+        undone = self._starts[len(self.saved) :]
+        del self._starts[len(self.saved) :]
+        if len(undone) > 1:
+            self.started = undone[-1]
 
     def ignored(self, index: int, record: Record | UnknownRecord) -> None:
         raise unknown("with an EMF+ record that GDI+ refuses")
@@ -385,7 +398,7 @@ class _Drawings(Player):
             for item in self.effective(index, data):
                 if type(item) in UNKNOWN:
                     raise unknown(f"with EMF+ {item.kind.name}")
-                if item.kind in DRAWING:
+                if item.kind in DRAWING or isinstance(item, StrokeFillPath):
                     yield item
                     continue
                 self.play_emf_plus(index, item)
@@ -434,14 +447,14 @@ class DualMetafile:
     def record(
         self,
         recorder: Recorder,
-        draw: Callable[[Iterable[Record], Player], tuple[bool, Handle | None]],
+        draw: Callable[[Iterable[Record], Drawings], tuple[int, Handle | None]],
         limit: Callable[[Area, Shape | None], None],
     ) -> None:
         """Record it on a device context that is saved. ``draw`` gets its EMF+ drawings, and ``limit`` its clip.
 
-        The drawings leave another state saved, unless none of them shows.
+        The drawings leave other states saved, unless none of them shows.
         """
-        saved, font = False, None
+        saves, font = 0, None
         if not self.emf_plus:
             recorder.save_dc()
             recorder.set_icm_mode(1)
@@ -460,12 +473,12 @@ class DualMetafile:
         with records.around():
             if self.emf_plus:
                 # They are drawn as if the metafile began at the origin, but within the clip, wherever it goes.
-                within = _Drawings(self.metafile, self.graphics, self.limits, self.clip, Coordinates(), records)
-                saved, font = draw(within.drawings(), within)
+                within = Drawings(self.metafile, self.graphics, self.limits, self.clip, Coordinates(), records)
+                saves, font = draw(within.drawings(), within)
             else:
                 records.play()
         if self.clipped:
             recorder.restore_dc(-1)
-        recorder.restore_dc(-2 if saved else -1)
+        recorder.restore_dc(-1 - saves)
         if font is not None:
             recorder.delete_object(font)
