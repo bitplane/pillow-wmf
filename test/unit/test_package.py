@@ -1,7 +1,12 @@
+import ast
 import subprocess
 import sys
+from graphlib import TopologicalSorter
+from pathlib import Path
 
 import pytest
+
+import pillow_wmf
 
 
 def fresh(code: str) -> None:
@@ -10,8 +15,6 @@ def fresh(code: str) -> None:
 
 
 def test_package_imports() -> None:
-    import pillow_wmf
-
     assert pillow_wmf.__name__ == "pillow_wmf"
 
 
@@ -102,6 +105,65 @@ with ThreadPoolExecutor(8) as pool:
     )
 
 
+def test_a_program_that_opens_other_images_loads_next_to_nothing():
+    fresh("""
+import sys
+from io import BytesIO
+from PIL import Image
+import pillow_wmf
+
+file = BytesIO()
+Image.new("RGB", (3, 3)).save(file, "PNG")
+Image.open(file).load()
+loaded = {name.removeprefix("pillow_wmf.") for name in sys.modules if name.startswith("pillow_wmf.")}
+assert loaded == {"registration", "signatures", "compressed", "compress_exe", "constants", "loading"}, loaded
+assert not {"fontTools", "freetype"} & sys.modules.keys()
+""")
+
+
+@pytest.mark.parametrize("format", ["WMF", "EMF"])
+def test_pillow_can_open_the_first_metafiles_in_several_threads(format):
+    fresh(
+        f"format = {format!r}"
+        + """
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from threading import Barrier
+from PIL import Image
+import pillow_wmf
+
+barrier = Barrier(8)
+
+def use(number):
+    file = BytesIO()
+    barrier.wait()
+    if number == 0:
+        return pillow_wmf.render, pillow_wmf.Recorder(format.lower()) and (3, 3)
+    if number == 1:
+        return pillow_wmf.render, pillow_wmf.emf.Metafile and pillow_wmf.wmf.Metafile and (3, 3)
+    Image.new("RGB", (3, 3)).save(file, format)
+    return pillow_wmf.render, Image.open(file).size
+
+with ThreadPoolExecutor(8) as pool:
+    assert set(pool.map(use, range(8))) == {(pillow_wmf.render, (3, 3))}
+"""
+    )
+
+
+def test_every_public_name_has_its_place():
+    for package in (pillow_wmf, pillow_wmf.emf, pillow_wmf.wmf):
+        assert not set(package.__all__) - set(dir(package))
+        assert all(hasattr(package, name) for name in package.__all__)
+    fresh("""
+import pillow_wmf
+import pillow_wmf.rendering
+from pillow_wmf import *
+
+assert render is pillow_wmf.rendering.render
+assert callable(play)
+""")
+
+
 def test_dir_lists_the_public_names_only():
     import pillow_wmf
 
@@ -160,6 +222,44 @@ def test_type_checkers_read_the_annotations_of_the_package():
     assert files("pillow_wmf").joinpath("py.typed").is_file()
 
 
+@pytest.mark.parametrize("module", [pillow_wmf.wmf, pillow_wmf.emf])
+def test_drawing_without_text_loads_no_font_libraries(module, tmp_path):
+    recorder = module.Recorder()
+    recorder.rectangle(10, 10, 60, 60)
+    path = tmp_path / "picture"
+    path.write_bytes(recorder.to_bytes())
+    fresh(f"""
+import sys
+from PIL import Image
+import pillow_wmf
+
+with Image.open({str(path)!r}) as image:
+    image.load()
+assert not {{"fontTools", "freetype", "pillow_wmf.text"}} & sys.modules.keys()
+""")
+
+
+def test_no_modules_need_each_other():
+    """Else threads that load them at the same time could get one that isn't complete."""
+    root = Path(pillow_wmf.__file__).parent
+    paths = {".".join(path.relative_to(root.parent).with_suffix("").parts): path for path in root.rglob("*.py")}
+    paths = {name.removesuffix(".__init__"): path for name, path in paths.items()}
+    needs = {}
+    for module, path in paths.items():
+        package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+        needs[module] = set()
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            base = ".".join(package.split(".")[: len(package.split(".")) - node.level + 1])
+            base = f"{base}.{node.module}" if node.module else base
+            for name in {f"{base}.{alias.name}" for alias in node.names} | {base}:
+                while name in paths and not f"{module}.".startswith(f"{name}."):
+                    needs[module].add(name)
+                    name = name.rpartition(".")[0]
+    tuple(TopologicalSorter(needs).static_order())
+
+
 def test_gdi_plays_a_dual_emf_without_loading_emf_plus():
     from pillow_wmf import emf
     from pillow_wmf.emf.variable import Comment
@@ -171,10 +271,11 @@ def test_gdi_plays_a_dual_emf_without_loading_emf_plus():
     fresh(f"""
 import sys
 import pillow_wmf
+from pillow_wmf.emf import loader
 from pillow_wmf.emf.plus_header import plus_header
 
 data = {metafile.to_bytes()!r}
-assert plus_header(pillow_wmf.emf.loader.read(data)).dual
+assert plus_header(loader.read(data)).dual
 assert pillow_wmf.render(data, (8, 8), playback="gdi").info["wmf_playback"] == "gdi"
 assert not [name for name in sys.modules if name.startswith("pillow_wmf.emfplus")]
 """)

@@ -14,11 +14,12 @@ from struct import pack
 import pytest
 from PIL import Image, ImageSequence, UnidentifiedImageError
 
-from pillow_wmf import FormatError, Limits, Metafile, RasterContext, Recorder, play, render, wrapped
+from pillow_wmf import FormatError, Limits, Metafile, RasterContext, Recorder, play, render
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import spool_list
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.plugin import EmfImageFile, WmfImageFile
+from pillow_wmf.signatures import SPOOL_LIST_KINDS, is_spool_list, is_wrapper
 
 HEADER = bytes(range(0xA0, 0xA8))
 TEMP = "C:\\WINDOWS\\TEMP\\"
@@ -390,13 +391,13 @@ def test_a_list_is_whole():
 
 
 def test_a_prefix_alone_never_decides():
-    assert wrapped.accepts(ONE[:16])
-    assert not spool_list.accepts(ONE[:15])
+    assert is_wrapper(ONE[:16])
+    assert not is_spool_list(ONE[:15])
     noise = random.Random(571)
-    assert not any(spool_list.accepts(noise.randbytes(16)) for _ in range(1000))
-    for kind in spool_list.KINDS:
-        assert spool_list.accepts(HEADER + record(kind))
-        assert not spool_list.accepts(HEADER + kind + b"\2" + pack("<I", 7))
+    assert not any(is_spool_list(noise.randbytes(16)) for _ in range(1000))
+    for kind in SPOOL_LIST_KINDS:
+        assert is_spool_list(HEADER + record(kind))
+        assert not is_spool_list(HEADER + kind + b"\2" + pack("<I", 7))
         assert is_unknown(HEADER + record(kind) + noise.randbytes(500))
 
 

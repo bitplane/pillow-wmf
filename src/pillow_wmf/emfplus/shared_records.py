@@ -7,10 +7,10 @@ from dataclasses import fields, replace
 
 from ..constants import COLORONCOLOR, HALFTONE, SRCCOPY
 from ..dib_header import Compression, with_fields
+from ..font_requests import OUT_TT_ONLY_PRECIS, STOCK_FONTS
 from ..numeric import float32 as single
 from ..objects import FontRequest
 from ..palette import DEFAULT_COLORS
-from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
 from . import dib_scaling
 from .areas import Box
 from .constants import InterpolationMode

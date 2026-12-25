@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import astuple, replace
 from functools import partial
 from itertools import chain, pairwise, starmap
+from typing import TYPE_CHECKING
 
 from PIL import Image
 
@@ -49,6 +50,7 @@ from .ellipse import (
     circle_box,
 )
 from .execution import CREATED_KINDS, ExecutionContext
+from .font_requests import STOCK_FONTS, FontsWhenNeeded, no_fonts, ready
 from .gdi import Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
 from .geometry import Curves, DevicePath, extent, made, union
 from .gradient import mesh_triangles
@@ -85,13 +87,15 @@ from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
 from .stroke import frame_footprint, frame_pen
 from .surface import Surface
-from .text import STOCK_FONTS, FontCollection
-from .text_preparation import TextPreparation, TurnedRectangle, accepted_texts, text_path_figures
 from .transfer import (
     TRANSFER_CALLS,
     FailedTransfer,
     TransferPreparation,
 )
+
+# The modules for text are imported by the methods that need them, as with their libraries they take long to load.
+if TYPE_CHECKING:
+    from .text import FontCollection
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
 # the native RGB memory device: GDI fails the ones it does not support.
@@ -122,7 +126,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         background: str | tuple[int, ...] = (255, 255, 255),
         limits: Limits | None = None,
         trace_calls: bool = False,
-        fonts: FontCollection | None = None,
+        fonts: FontCollection | FontsWhenNeeded | None = None,
     ):
         limits = limits if limits is not None else DEFAULT_LIMITS
         self._start(
@@ -134,7 +138,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.surface = surface
         self.limits = limits
         self._geometry_budget = geometry
-        self.fonts = fonts if fonts is not None else FontCollection()
+        self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
         width, height = surface.width, surface.height
         self._objects: dict[Handle, Pen | Brush | FontRequest | Region | LogicalPalette | None] = {}
         self._state = DrawingState(
@@ -154,7 +158,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return context
 
     @classmethod
-    def measuring(cls, state: DrawingState, *, fonts: FontCollection | None = None) -> RasterContext:
+    def measuring(cls, state: DrawingState, *, fonts: FontCollection | FontsWhenNeeded | None = None) -> RasterContext:
         """A context without a picture for the DC state given, which its calls change: to build a path or lay out text."""
         context = cls(1, 1, trace_calls=False, fonts=fonts)
         context._state = state
@@ -320,6 +324,14 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_set_pixel_format = _apply_escape
     _apply_add_gls_record = _apply_escape
 
+    @property
+    def fonts(self) -> FontCollection:
+        return ready(self._given_fonts)
+
+    @fonts.setter
+    def fonts(self, fonts: FontCollection) -> None:
+        self._given_fonts = fonts
+
     def _prepare_text_out(self, a):
         try:
             return self.prepare_text(a)
@@ -336,6 +348,8 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _text_to_path(self, layout, rectangle, options):
         """Add text to the open path instead of painting it; see ``text_path_figures``."""
+        from .text_preparation import text_path_figures
+
         figures = text_path_figures(layout, rectangle, options)
         if figures is None:
             return
@@ -353,10 +367,12 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_poly_text_out(self, a):
         """Lay out the texts in turn on a copy of the DC, as each can start where the last one ended."""
-        context = type(self).measuring(self._state.snapshot(), fonts=self.fonts)
+        context = type(self).measuring(self._state.snapshot(), fonts=self._given_fonts)
         context._font_xform = self._font_xform
         context._state.realized_fonts = set(self._state.realized_fonts)
         calls = []
+        from .text_preparation import accepted_texts
+
         for text in accepted_texts(a["texts"]):
             layout, _ = prepared = context._prepare_ext_text_out(vars(text))
             context._state.use_transform("ext_text_out")
@@ -459,7 +475,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if index == STOCK_COLOR_SPACE:
             return b""  # Selecting it changes nothing.
         if index == DEVICE_DEFAULT_FONT:
-            return self.fonts.device_default_font
+            return self._given_fonts.device_default_font
         font = STOCK_FONTS.get(index)
         if font is None:
             raise InvalidOperation(f"Stock object {index}")
@@ -1032,6 +1048,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._painter().flood_fill(seed, color, mode)
 
     def _text_preparation(self):
+        from .text_preparation import TextPreparation
+
         return TextPreparation(self._text_state(), self.fonts, self.max_bitmap_pixels, self._font_xform)
 
     def _text_state(self) -> DrawingState:
@@ -1056,6 +1074,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._font_xform = None if a["x_scale"] is None else (float32(a["x_scale"]), float32(a["y_scale"]))
 
     def _draw_text(self, layout, rectangle, options):
+        from .text_preparation import TurnedRectangle
+
         if isinstance(rectangle, TurnedRectangle) and options & (ETO_OPAQUE | ETO_CLIPPED):
             # The parallelogram is filled by winding, or becomes a region that
             # clips the run and its opaque box for the call.

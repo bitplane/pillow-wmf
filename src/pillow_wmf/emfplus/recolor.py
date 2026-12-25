@@ -22,7 +22,7 @@ from ..emf import bitmaps, variable
 from ..emf import fixed as gdi
 from ..emf.constants import CommentIdentifier, PublicComment
 from ..emf.dib import DIB_PAL_COLORS, DIB_RGB_COLORS, Fails, info_header, pen_dib, record_dib, source_dib
-from ..emf.player import MAX_EMBEDDED_BYTES, SIGNATURE, VERSION, embedded_metafile
+from ..emf.player import MAX_EMBEDDED_BYTES, VERSION, embedded_metafile
 from ..emf.transform import PlaybackTransform, natural_size
 from ..gdi import UnsupportedOperation
 from ..numeric import float32
@@ -30,6 +30,7 @@ from ..objects import BitmapData
 from ..paint import uses_destination, uses_source
 from ..palette import DEVICE_COLORS, PC_EXPLICIT, LogicalPalette, PaletteIndex, colorref, logical_color
 from ..playback import PlaybackError, saved_index
+from ..signatures import EMF_SIGNATURE
 from ..transfer import accepts_dib, accepts_pattern, is_monochrome
 from ..wmf import bitmaps as wmf_bitmaps
 from ..wmf import fixed as wmf_fixed
@@ -54,7 +55,7 @@ OPAQUE = 0xFF000000
 PIXELS = UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL
 ALPHA_STAYS = 0.0, 0.0, 0.0, 1.0, 0.0  # A row or a column of a matrix.
 KINDS = "bitmaps", "brushes", "pens", "texts"
-FORMAT = SIGNATURE, VERSION  # Of a metafile in a comment.
+FORMAT = EMF_SIGNATURE, VERSION  # Of a metafile in a comment.
 # The colours of stock brushes, as COLORREFs. The last one is the brush that a program can colour.
 STOCK_BRUSHES = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 18: 0xFFFFFF}
 WHITE_PEN = 6

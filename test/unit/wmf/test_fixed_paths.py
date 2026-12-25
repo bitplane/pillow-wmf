@@ -1,10 +1,12 @@
 """Geometry measured from Windows GetPath after WidenPath in 28.4 units."""
 
+from itertools import product
+
 import pytest
 
 from pillow_wmf import widener
 from pillow_wmf.geometry import DevicePath, StrokeSegment, flatten_cubic
-from pillow_wmf.stroke import cosmetic_line
+from pillow_wmf.stroke import _cosmetic_pixel, cosmetic_line, cosmetic_span
 
 
 def segments(path):
@@ -70,3 +72,12 @@ def test_cosmetic_half_ties_keep_the_same_interior_pixel(reverse: bool) -> None:
     assert (1, 0) in pixels
     assert (1, 1) not in pixels
     assert (end[0] // 16, end[1] // 16) not in pixels
+
+
+def test_lines_between_centres_of_pixels_take_the_same_pixels_as_the_diamonds() -> None:
+    for x, y in product(range(-7, 8), repeat=2):
+        start, end = (80, -48), (80 + 16 * x, -48 + 16 * y)
+        major = int(abs(y) > abs(x))
+        near = range(start[major] // 16 - 9, start[major] // 16 + 10)
+        crossed = [v for v in near if _cosmetic_pixel(start, end, v) is not None]
+        assert sorted(cosmetic_span(start, end)) == crossed

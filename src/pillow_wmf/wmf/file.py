@@ -10,8 +10,10 @@ from operator import xor
 
 from ..binary import DamagedEndError, FormatError, Limits, Reader, check_size, invalid_size, pack
 from ..stored_records import StoredRecords
+from . import bitmaps, fixed, variable  # noqa: F401 -- They register the records that a file may have.
 from .constants import RecordType
 from .fixed import Eof
+from .records import RECORD_CLASSES as RECORD_CLASSES
 from .records import Record, UnknownRecord, decode_record
 
 ENVELOPE = struct.Struct("<IH")  # The size in words, and the function.

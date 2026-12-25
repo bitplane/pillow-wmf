@@ -22,6 +22,7 @@ from pillow_wmf import FormatError, Limits, Metafile, Recorder, render, unpackin
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.plugin import EmfImageFile, WmfImageFile
+from pillow_wmf.signatures import is_packed
 
 SZDD, SZ, KWAJ = b"SZDD\x88\xf0\x27\x33", b"SZ \x88\xf0\x27\x33\xd1", b"KWAJ\x88\xf0\x27\xd1"
 
@@ -302,7 +303,7 @@ def test_other_files_are_left_alone(packer, other):
 
 def test_only_a_whole_header_counts():
     good = [szdd(WMF)[:16], sz(WMF)[:16], *(kwaj(method, WMF)[:16] for method in range(5))]
-    assert all(map(unpacking.accepts, good))
+    assert all(map(is_packed, good))
     others = [
         SZDD + b"B" + szdd(WMF)[9:],
         SZDD[:7] + b"\0" + szdd(WMF)[8:],
@@ -313,7 +314,7 @@ def test_only_a_whole_header_counts():
         SZ,
         KWAJ,
     ]
-    assert not any(unpacking.accepts(other[:16]) for other in others)
+    assert not any(is_packed(other[:16]) for other in others)
     for other in others:
         assert test_wrapped.is_refused(other)
 

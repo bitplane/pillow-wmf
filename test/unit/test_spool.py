@@ -35,13 +35,12 @@ from pillow_wmf import (
     font_tables,
     play,
     render,
-    wrapped,
 )
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emf import spool
 from pillow_wmf.font_subset import PartialFont
 from pillow_wmf.playback import PlaybackError
 from pillow_wmf.plugin import EmfImageFile, WmfImageFile
+from pillow_wmf.signatures import is_spool, is_wrapper
 
 FONTS = Path(__file__).parents[1] / "fonts"
 METAFILE, ENGINE_FONT, DEVMODE, TYPE1_FONT, PRESTARTPAGE, DESIGNVECTOR, SUBSET_FONT, DELTA_FONT = range(1, 9)
@@ -1298,7 +1297,7 @@ def test_icons_stay_icons():
     for count in range(1, 9):
         for size in ((16, 16), (32, 32), (48, 32), (16, 4), (4, 8)):
             data = icon(*[size] * count)
-            looked_into += spool.accepts(data[:16])
+            looked_into += is_spool(data[:16])
             assert is_refused(data)
             with Image.open(BytesIO(data)) as image:
                 assert (image.format, image.size) == ("ICO", size)
@@ -1341,7 +1340,7 @@ def test_no_plugin_of_pillow_has_the_extension():
 
 
 def test_a_prefix_alone_never_decides():
-    assert wrapped.accepts(FILE[:16])
+    assert is_wrapper(FILE[:16])
     for prefix in (
         b"",
         FILE[:15],
@@ -1349,4 +1348,4 @@ def test_a_prefix_alone_never_decides():
         pack("<4I", 0x10000, 18, 0, 0),
         pack("<4I", 0x10000, 16, 16, 0),
     ):
-        assert not spool.accepts(prefix)
+        assert not is_spool(prefix)
