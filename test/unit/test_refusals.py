@@ -107,11 +107,6 @@ REFUSALS = {
         "an EMF+ record {} that GDI+ refuses",
     ): "structural: a damaged record, which GDI+ does not play",
     (
-        "emfplus/dual.py",
-        "_Conversion._play",
-        "a drawing after a program has clipped to a meta region",
-    ): "caller choice: recording as_windows, whose GDI records stay within the region; no record undoes it",
-    (
         "emfplus/dual_fills.py",
         "Fills._paint",
         "a brush that paints nothing",

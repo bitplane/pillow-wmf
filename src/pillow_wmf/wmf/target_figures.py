@@ -4,15 +4,17 @@ from contextlib import nullcontext
 from dataclasses import replace
 from fractions import Fraction
 from math import ceil, cos, floor, isfinite, radians, sin
+from typing import NamedTuple
 
 from ..binary import ResourceLimitError
-from ..constants import PS_INSIDEFRAME, PS_NULL, PS_SOLID, WINDING
+from ..constants import BS_HATCHED, PS_INSIDEFRAME, PS_NULL, PS_SOLID, R2_COPYPEN, RGN_DIFF, TRANSPARENT, WINDING
 from ..ellipse import BoxFigures
 from ..gdi import Call
 from ..geometry import Curves, DevicePath
 from ..mapping import round_half_away
 from ..numeric import float32
 from ..raster import RasterContext
+from ..raster_paint import RasterPainter
 from ..raster_state import PEN_CALLS, RecordedPath
 from . import fixed, variable
 from .bindings import RECORDS
@@ -20,7 +22,7 @@ from .conversion_dashes import dashes
 from .conversion_objects import NULL_PEN
 from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
 from .conversion_units import FARTHEST
-from .conversion_winding import layers, paints_again
+from .conversion_winding import layers, paints_again, paints_over
 from .target_objects import DRAWING_RECORDS, NO_PEN, Objects
 
 FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
@@ -29,7 +31,19 @@ DASHED = range(PS_SOLID + 1, PS_NULL)  # The pen styles that have dashes.
 CURVES = "poly_bezier", "poly_bezier_to", "poly_draw"
 MITERS = 1 << 20  # Limits past this can reach farther than GDI has numbers for.
 DASHES = 24  # Their patterns repeat after this many pixels, or a part of it.
+BOXES = "rectangle", "round_rect", "ellipse"
+LINES = fixed.LineTo, fixed.Arc, variable.Polyline  # The records that draw, but don't fill.
 EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
+
+
+class _Sheet(NamedTuple):
+    """The size of a surface without pixels."""
+
+    width: int
+    height: int
+
+    def pixels(self):
+        return None
 
 
 class Figures(Objects):
@@ -46,15 +60,18 @@ class Figures(Objects):
             self._outlined, self._pictured = False, True
         if self._outlined:
             self._outlined = False
-            drawn = self._outline(call, before.snapshot())
+            drawn = self._outline(call, before.snapshot(), start)
         elif before is not None and before.miter_limit > MITERS and call.name in PEN_CALLS:
             drawn = self._reaches(call, before.snapshot())
         if self._pictured or not drawn:  # GDI doesn't fill what its pen reaches too far for.
-            self.records[start:] = [each for each in self.records[start:] if not isinstance(each, DRAWING_RECORDS)]
+            self._drop_drawing(start)
             self.position = None
         if self._pictured:
             self._draw_pixels(call, before)
         return result
+
+    def _drop_drawing(self, start):
+        self.records[start:] = [each for each in self.records[start:] if not isinstance(each, DRAWING_RECORDS)]
 
     def picture(self):
         """Hold what this call draws as a picture, instead of its records."""
@@ -100,11 +117,20 @@ class Figures(Objects):
         finally:
             self._state = after
 
-    def _outline(self, call, state):
-        """Fill the outlines of what a pen draws that no pen of a WMF does. False where it reaches too far for GDI."""
+    def _outline(self, call, state, start):
+        """Fill the outlines of what a pen draws that no pen of a WMF does. False where it reaches too far for GDI.
+
+        The records from ``start`` on fill the figure itself.
+        """
+        box = self._box(call, state)
+        if box and box.covered:  # The pen fills it, for it is no wider than what goes inside of it.
+            self._drop_drawing(start)
+            self._draw_as_pen([self.places.figure(box.path, close=True)])
+            return True
         calls = self._path_calls(call, state)
         if not state.pen.geometric and state.pen.pattern:
-            self._draw_dashes(calls, state, extend=call.name in EXTENDING)
+            beside = start if box and box.plain and self._fills(start) else None
+            self._draw_dashes(calls, state, beside, extend=call.name in EXTENDING)
             return True
         if call.name == "rectangle" and not state.pen.geometric:
             state.pen = replace(state.pen, geometric=True, join=MITER_JOIN)  # Only a path rounds its corners.
@@ -119,6 +145,7 @@ class Figures(Objects):
                 return False
             if not painter.widens():
                 return True
+            covered = self._covered(state) if self._fills_beside(start) else None
             context.invoke(Call("widen_path", ()))
         except ResourceLimitError:
             self._pictured = True
@@ -128,22 +155,74 @@ class Figures(Objects):
         figures = [figure for figure in dict.fromkeys(figures) if len(figure) > 2]
         if not figures:
             return True
+        if covered is not None:
+            self._keep_off(start, covered, figures)
+        self._draw_as_pen(figures)
+        return True
+
+    def _box(self, call, state):
+        """What GDI makes of a box that isn't for a path."""
+        if call.name in BOXES and not state.recording_path:
+            pen = RasterContext.measuring(state, fonts=self.fonts)._painter().realized_pen
+            return BoxFigures(state).figure(call.name, call.kwargs, pen)
+
+    def _covered(self, state):
+        """The pixels of the page that the pen covers along the path of a DC."""
+        left, top, right, bottom = self._bounds
+        paths = state.path_figures(close=False)
+        if state.rop2 == R2_COPYPEN:
+            paths = [path.flattened() for path in paths]  # As GDI does where it fills the figure too.
+        moved = [
+            replace(path, commands=[tuple((x - 16 * left, y - 16 * top) for x, y in each) for each in path.commands])
+            for path in paths
+        ]
+        region = RasterPainter(_Sheet(right - left, bottom - top), state).stroke_region(moved)
+        return region.offset(left, top)
+
+    def _fills(self, start):
+        return any(isinstance(each, DRAWING_RECORDS) and not isinstance(each, LINES) for each in self.records[start:])
+
+    def _fills_beside(self, start):
+        """Whether it shows that GDI fills a figure only beside its outline, and not below it."""
+        if not self._fills(start):
+            return False
+        pen = self._state.pen
+        gaps = pen.brush is not None and pen.brush.style == BS_HATCHED and self._state.background_mode == TRANSPARENT
+        return gaps or not paints_over(self._state.rop2)
+
+    def _keep_off(self, start, covered, figures=()):
+        """Clip what was drawn since ``start`` to what lies outside of an outline, which has these pixels."""
+        at = next(at for at in range(start, len(self.records)) if isinstance(self.records[at], DRAWING_RECORDS))
+        drawn, self.records[at:] = self.records[at:], ()
+        before = self._state.clip
+        clip = before.combine(covered, RGN_DIFF, self._bounds)
+        if self.fine_clips is not None and figures:
+            self.fine_clips.add(before, clip, figures, RGN_DIFF, WINDING)
+        self.write(fixed.SaveDC())
+        self.write_clip(clip)
+        self.records += drawn
+        self.write(fixed.RestoreDC(-1))
+
+    def _draw_as_pen(self, figures):
+        """Fill figures with what the pen draws."""
         self.write(fixed.SaveDC())
         self.write(fixed.SetPolyFillMode(WINDING))
-        moved = state.pen.brush and self._moved(state.pen.brush, opaque=False)
+        brush = self._state.pen.brush
+        moved = brush and self._moved(brush, opaque=False)
         self._show(self._pen, moved or self._pen_brush(self._pen))
         if self._flat:
             self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
         with self.own_objects():
             self._polygons(figures, mode=WINDING)
         self.write(fixed.RestoreDC(-1))
-        return True
 
-    def _draw_dashes(self, calls, state, *, extend):
-        """Draw the dashes of a thin pen one by one."""
+    def _draw_dashes(self, calls, state, beside, *, extend):
+        """Draw the dashes of a thin pen one by one. What the records from ``beside`` on fill stays off the outline."""
         context = RasterContext.measuring(state, fonts=self.fonts)
         for each in calls:
             context.invoke(each)
+        if beside is not None:
+            self._keep_off(beside, self._covered(state))
         position = self._state.use_pen() if extend else 0
         lines = []
         for path in state.path_figures(close=False):
@@ -221,9 +300,17 @@ class Figures(Objects):
         if not self._state.recording_path and place != self.position and reached:
             self._move(*place)
 
+    def start_position(self):
+        """Playback starts with a MoveTo the logical origin, which follows changes of the mapping."""
+        self._state.move_to(0, 0)
+
     def _start_place(self):
-        logical = self._state.current.logical
-        return self.places.end(self._start_point()) if logical is None else self.places.at(*logical)
+        logical, device = self._state.current.logical, self._state.current.device
+        if logical is None:
+            return self.places.end(self._start_point())
+        if not self.as_windows and device not in (None, self.mapping.figure_point(*logical)):
+            return self.places.whole(self._start_point())  # Of an arc after a change of the mapping, which stays.
+        return self.places.at(*logical)
 
     def _starts_or_goes_too_far(self, *points):
         return not self.as_windows and not reached(self._start_place(), *points)

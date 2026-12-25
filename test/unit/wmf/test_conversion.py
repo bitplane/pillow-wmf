@@ -29,8 +29,10 @@ from pillow_wmf import (
     render,
     wmf,
 )
-from pillow_wmf.emf import Metafile, fixed, variable
+from pillow_wmf.emf import Metafile, RecordType, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
+from pillow_wmf.emfplus.drawing import FillEllipse
+from pillow_wmf.emfplus.dual import Fallback
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.wmf import bitmaps as wmf_bitmaps
 from pillow_wmf.wmf import fixed as wmf_fixed
@@ -643,6 +645,32 @@ def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
     assert [omission.record_index for omission in omissions] == [0]
     assert "EMF+ records are left out" in omissions[0].reason
     wmf.from_emf(metafile, as_windows=True)
+
+
+def test_an_emf_plus_record_without_gdi_ones_costs_only_itself(monkeypatch):
+    def refuses(*args):
+        raise UnsupportedOperation("nothing for ellipses")
+
+    def drawing(*others):
+        recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+        recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+        for box in others:
+            recorder.fill_ellipse(0xFFFF0000, box)
+            with recorder.get_dc():
+                pass  # What follows is in another comment.
+        return recorder.metafile()
+
+    monkeypatch.setitem(Fallback._DRAW, FillEllipse, refuses)
+    metafile, omissions = drawing((5, 5, 30, 30), (20, 5, 30, 30)), []
+    with pytest.raises(UnsupportedOperation, match="nothing for ellipses"):
+        wmf.from_emf(metafile)
+    made = wmf.from_emf(metafile, embed=False, omissions=omissions)
+    assert drawn(made) == drawn(wmf.from_emf(drawing(), embed=False))
+    (omission,) = omissions
+    comments = [index for index, record in enumerate(metafile.records) if isinstance(record, variable.Comment)]
+    first, second = (index for index in comments if metafile.records[index].data.count(b"\x0e\x40"))
+    assert (omission.record_index, omission.function) == (first, RecordType.COMMENT)
+    assert omission.reason.endswith(f": FILLELLIPSE, nothing for ellipses (record {first}, {second})")
 
 
 def test_a_pattern_starts_at_the_origin_of_its_brush(make, script):

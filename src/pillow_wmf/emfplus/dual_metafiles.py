@@ -56,7 +56,7 @@ from ..raster import RasterContext
 from ..wmf.bitmaps import StretchDib
 from ..world import MWT_LEFTMULTIPLY
 from . import dib_scaling
-from .areas import UNLIMITED, Area, Box
+from .areas import Area, Box
 from .clipping import Clipping, Shape
 from .constants import MetafileType, UnitType
 from .coordinates import Coordinates, Device
@@ -65,6 +65,7 @@ from .drawing import DrawImage, DrawImagePoints
 from .dual_bitmaps import Rows
 from .dual_images import LARGE
 from .dual_leftovers import BLACK, WHITE, Leftovers
+from .dual_meta_regions import MetaRegions
 from .dual_refusals import NoRecords
 from .fixed import EndContainer, GetDC, Restore, StrokeFillPath
 from .gdi_records import GdiRecords
@@ -221,9 +222,15 @@ class _Records(_Replayed, GdiRecords):
         self.selected: dict[str, Handle | None] = {}
         self.changed: frozenset[str] = frozenset()  # By which calls, of those that ``undo`` knows.
         self.saved: list[tuple[dict[str, Handle | None], frozenset[str]]] = []
+        self.regions: MetaRegions | None = None  # If the meta regions of the programs are to be left out.
         self.left = 0  # How many saved states the end still finds.
         self.creations: dict[Handle, tuple[str, dict]] = {}  # The calls that made the objects.
         self.failed = False  # Whether a record has ended the playback, after which Windows does not end the group.
+
+    def leave_meta_regions_out(self) -> None:
+        """Let what follows the programs undo their whole clip."""
+        if MetaRegions.among(self.metafile):
+            self.regions = MetaRegions(self.metafile, self.backend, self.limits, self.transform.fit)
 
     def on_device(self, rect: Rect) -> Rect:
         """Where the pixels ``rect`` of this metafile are, for a WMF, whose viewport the transform would scale."""
@@ -253,8 +260,6 @@ class _Records(_Replayed, GdiRecords):
             del self.saved[arguments["saved_dc"] :]
         elif name in ("end_path", "abort_path"):
             self.changed -= {"begin_path"}
-        elif name == "set_meta_region" and "clip" in self.changed:
-            self.changed = self.changed - {"clip"} | {name}
         elif name in CLIP_CALLS:
             self.changed |= {"clip"}
         elif name in UNDONE or name == "set_brush_origin":
@@ -275,8 +280,6 @@ class _Records(_Replayed, GdiRecords):
     def undo(self) -> None:
         """Take back what the program has changed, which GDI+ does not notice when it draws after that."""
         gdi, changed = self.backend, self.changed
-        if "set_meta_region" in changed:
-            raise unknown("whose program clips to a meta region")
         if self.transform.device != self.transform.fit:
             gdi.set_world_transform(*self.transform.fit)
         if "set_brush_origin" in changed:
@@ -422,6 +425,13 @@ class _Records(_Replayed, GdiRecords):
         return [("stretch_dib", arguments)]
 
     def play_record(self, index, record):
+        stays, regions = (True, ()) if self.regions is None else self.regions.after(index, record)
+        goes_on = not stays or self._play_record(index, record)
+        for mode, region in regions:
+            self.with_region(index, record_type(record), region, "ext_select_clip_region", {"mode": mode})
+        return goes_on
+
+    def _play_record(self, index, record):
         if not self.as_windows and isinstance(record, WITH_BITMAPS) and without_pixels(record):
             return True
         if (
@@ -868,9 +878,12 @@ class DualMetafile:
             if self.emf_plus:
                 # They are drawn as if the metafile began at the origin. In the files of Windows they are within the
                 # clip, wherever that goes there, though GDI has that already.
-                clip = self.clip if self.as_windows else Clipping.within(UNLIMITED)
+                around = self.outer and self.outer.transform.fit
+                clip = self.clip if self.as_windows else self.clip.nested(records.transform.fit, around)
                 pixels = None if self.as_windows else Matrix(*records.transform.fit).inverse()
                 options = {"surface": self.surface, "pixels": pixels}
+                if not self.as_windows:
+                    records.leave_meta_regions_out()
                 within = Drawings(self.metafile, self.graphics, self.limits, clip, Coordinates(), records, **options)
                 saves, font = draw(within.drawings(), within)
             else:

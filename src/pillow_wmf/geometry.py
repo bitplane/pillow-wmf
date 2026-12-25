@@ -6,7 +6,6 @@ from array import array
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
-from fractions import Fraction
 from functools import cached_property
 from itertools import chain, islice, pairwise, repeat
 from operator import attrgetter, eq, itemgetter
@@ -629,16 +628,22 @@ def _scanned(polygons, top, bottom, counts, *, whole=False):
                 return
             y = -(-edges[pending][0] // 16)  # The rows up to the next edge are empty.
             continue
-        cutoffs = sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
-        end = y + 1
-        if whole or not any(edge[3] for edge in active):
-            # Up to here the same edges cross each row in the same places.
-            steady = min(_steady(edge, py) for edge in active)
-            if pending < len(edges):
-                steady = min(steady, edges[pending][0])
-            end = min(bottom, -(-steady // 16))
+        lines = [(-base, -run, scale, direction) for _, _, base, run, scale, direction in active]
+        upright = not any(edge[3] for edge in active)
+        # Up to here the same edges cross each row, and with upright ones in the same places.
+        steady = min(_steady(edge, py) for edge in active) if whole else min(edge[1] for edge in active)
+        if pending < len(edges):
+            steady = min(steady, edges[pending][0])
+        end = min(bottom, -(-steady // 16))
         charge_painting(EDGE_WORK * (len(active) + 2) * (1 if whole else end - y))
-        yield y, end, cutoffs
+        if whole or upright:
+            yield y, end, sorted([(-((base + py * run) // scale), direction) for base, run, scale, direction in lines])
+        else:
+            for row in range(y, end):
+                py = row * 16
+                cutoffs = [(-((base + py * run) // scale), direction) for base, run, scale, direction in lines]
+                cutoffs.sort()
+                yield row, row + 1, cutoffs
         y = end
 
 
@@ -662,7 +667,14 @@ def _runs(bands, left, right, fill_mode):
 
 
 def _row_runs(cutoffs, left, right, fill_mode):
-    winding = sum(direction for _, direction in cutoffs)
+    if len(cutoffs) == 2:
+        (start, direction), (end, other) = cutoffs
+        if direction == -other and (direction if fill_mode == 2 else direction % 2):
+            start, end = max(start, left), min(end, right)
+            if start < end:
+                yield start, end
+            return
+    winding = sum([direction for _, direction in cutoffs])
     start = None
     position = left
     # The sentinel closes the final interval at the right bound.
@@ -719,9 +731,6 @@ class _Edge:
         """The sum of the cutoffs of ``count`` rows."""
         return -_floor_sum(count, self.rise, -self.run, -self.base - top * self.run)
 
-    def place(self, y: int) -> Fraction:
-        return Fraction(self.base + y * self.run, self.rise)
-
 
 def _edges(polygons) -> list[_Edge]:
     edges = []
@@ -746,7 +755,12 @@ def _inside(edges, fill_mode: int):
 
 def _common_order(edges, first: int, last: int) -> list[_Edge] | None:
     """The edges from left to right if that is the same on two rows, and so on all rows between them."""
-    places = [(edge.place(first), edge.place(last)) for edge in edges]
+    # Fractions with such divisors that differ still do in units of this size.
+    unit = 2 * max(edge.rise for edge in edges).bit_length()
+    places = [
+        ((edge.base + first * edge.run << unit) // edge.rise, (edge.base + last * edge.run << unit) // edge.rise)
+        for edge in edges
+    ]
     order = sorted(range(len(edges)), key=places.__getitem__)
     ends = [places[i][1] for i in order]
     return [edges[i] for i in order] if all(a <= b for a, b in pairwise(ends)) else None
@@ -802,14 +816,18 @@ def _measured(polygons, fill_mode: int) -> tuple[Pixels, int]:
             top, bottom = parts.pop()
             if bottom - top <= _FEW_ROWS:
                 charge_painting(EDGE_WORK * (len(active) + 2) * (bottom - top))
+                lines = [(-edge.base, -edge.run, edge.rise, edge.direction) for edge in active]
                 for y in range(top, bottom):
-                    order = sorted([(edge.cutoff(y), edge.direction) for edge in active])
+                    order = sorted([(-((base + y * run) // rise), direction) for base, run, rise, direction in lines])
+                    ends = []
                     winding = 0
                     for (start, direction), (end, _) in pairwise(order):
                         winding += direction
                         if start < end and (winding if fill_mode == 2 else winding % 2):
-                            boxes.append((start, y, end, y + 1))
+                            ends += start, end
                             area += end - start
+                    if ends:
+                        boxes.append((ends[0], y, ends[-1], y + 1))
                 continue
             charge_painting(BOX_EDGE_WORK * len(active))
             order = _common_order(active, top, bottom - 1)

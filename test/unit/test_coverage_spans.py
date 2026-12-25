@@ -129,6 +129,27 @@ def test_the_box_of_a_polygon_with_very_many_rows_is_measured_at_once():
     assert area == 4 * edge**2 - 2 * edge
 
 
+@pytest.mark.parametrize("fill_mode", [1, 2])
+@pytest.mark.parametrize("counts", [(0, 0), (1, -1), (2, -2), (1, 0), (0, 1), (3, -3), (2, 1)])
+def test_figures_that_count_more_than_once_or_not_at_all(counts, fill_mode):
+    figures = (((0, 0), (160, 0), (160, 160), (0, 160)), ((80, 80), (240, 80), (240, 240), (80, 240)))
+    bounds = 0, 0, 16, 16
+    found = {
+        (x, y)
+        for y, start, end in coverage_spans(figures, *bounds, fill_mode=fill_mode, counts=counts)
+        for x in range(start, end)
+    }
+    expected = set()
+    for y in range(16):
+        for x in range(16):
+            winding = sum(
+                count for figure, count in zip(figures, counts, strict=True) if contains((figure,), x, y, fill_mode=2)
+            )
+            if winding if fill_mode == 2 else winding % 2:
+                expected.add((x, y))
+    assert found == expected
+
+
 @pytest.mark.parametrize("seed", range(20))
 def test_bands_have_the_rows_of_the_spans(seed):
     generator = random.Random(seed)

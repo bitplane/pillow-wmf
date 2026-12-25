@@ -31,6 +31,7 @@ from pillow_wmf.emfplus.brushes import (
     TextureBrush,
 )
 from pillow_wmf.emfplus.constants import (
+    CombineMode,
     CompositingMode,
     DriverStringOption,
     FontStyle,
@@ -932,6 +933,22 @@ def test_an_even_alpha_needs_no_pixels_with_one():
     recorder.fill_rectangle(HALF, (10, 10, 640, 640))
     assert (blends(recorder)[-1].src_width, blends(recorder)[-1].src_height) == (1, 1)
     assert len(blends(recorder)[-1].to_bytes()) < 200
+
+
+FAR = 3e6
+FAR_CORNERS = [(-FAR, -FAR), (FAR, 60 - FAR), (35, FAR)]
+
+
+@pytest.mark.parametrize("mode", (CombineMode.UNION, CombineMode.XOR))
+def test_a_clip_with_a_path_that_reaches_far_is_no_refusal(mode):
+    recorder = Recorder(**LARGE)
+    recorder.set_clip_rect((10, 10, 40, 40))
+    recorder.set_clip_path(Path.create(FAR_CORNERS, (0, 1, 0x81)), mode)
+    recorder.fill_rectangle(RED, (0, 0, 100, 100))
+    file = dual(emf.Metafile.from_bytes(recorder.to_bytes()))
+    gdi, plus = halves(file)
+    assert gdi.tobytes() == plus.tobytes()
+    assert len(set(gdi.tobytes())) == 2
 
 
 def green_metafile():

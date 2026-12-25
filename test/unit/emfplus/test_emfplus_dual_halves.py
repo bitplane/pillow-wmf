@@ -8,10 +8,21 @@ import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from pillow_wmf import FontCollection, emf, render
-from pillow_wmf.constants import PS_DASH, PS_INSIDEFRAME, R2_XORPEN, SRCCOPY
+from pillow_wmf.constants import (
+    MM_ANISOTROPIC,
+    PS_DASH,
+    PS_INSIDEFRAME,
+    R2_XORPEN,
+    RGN_COPY,
+    RGN_DIFF,
+    RGN_OR,
+    RGN_XOR,
+    SRCCOPY,
+)
 from pillow_wmf.emf.bitmaps import SetDIBitsToDevice, StretchBlt
 from pillow_wmf.emf.dib import DIB_PAL_INDICES
-from pillow_wmf.emf.fixed import Rectangle
+from pillow_wmf.emf.fixed import Rectangle, SelectClipPath, SetMetaRgn
+from pillow_wmf.emf.records import UnknownRecord
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
@@ -26,6 +37,8 @@ from pillow_wmf.emfplus.constants import (
     WrapMode,
 )
 from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.dual import Fallback
+from pillow_wmf.emfplus.dual_metafiles import DualMetafile
 from pillow_wmf.emfplus.encodings import ClipRects
 from pillow_wmf.emfplus.fixed import Restore, Save
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
@@ -37,6 +50,7 @@ from pillow_wmf.emfplus.writer import Writer
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import BitmapData, UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.objects import FontRequest, RegionGeometry
 
 SIDE = 161
 WHOLE = {"device": ReferenceDevice((160, 160), (160, 160)), "frame": (0, 0, 16000, 16000)}
@@ -48,7 +62,10 @@ TURNED = (25, 20), (140, 45), (10, 130)
 def apart(recorder, drawn="gdi+"):
     """How many of a hundred pixels are of another colour in one half than any near them in the other."""
     data = recorder.to_bytes()
-    first, second = (render(data, (SIDE, SIDE), playback=playback).convert("RGB") for playback in ("gdi", drawn))
+    return far_apart(*(render(data, (SIDE, SIDE), playback=playback).convert("RGB") for playback in ("gdi", drawn)))
+
+
+def far_apart(first, second):
     far = Image.new("L", first.size)
     for one, other in ((first, second), (second, first)):
         above = ImageChops.subtract(one, other.filter(ImageFilter.MaxFilter(3)))
@@ -114,20 +131,140 @@ def test_what_a_program_adjusts_does_not_change_the_images_after_it():
     assert apart(recorder) < 0.1
 
 
+def ellipse_clip(dc, mode, *box):
+    dc.begin_path()
+    dc.ellipse(*box)
+    dc.end_path()
+    dc.select_clip_path(mode)
+
+
+def region_clip(dc, mode, *box):
+    region = dc.create_region(RegionGeometry((box,)))
+    dc.ext_select_clip_region(region, mode)
+    dc.delete_object(region)
+
+
+def painted(dc, color):
+    brush = dc.create_brush(0, color, 0)
+    dc.select_object(brush)
+    dc.rectangle(-300, -300, 500, 500)
+    dc.select_object(dc.get_stock_object(0))
+    dc.delete_object(brush)
+
+
 def confine(dc):
-    dc.intersect_clip_rect(0, 0, 110, 60)
+    dc.intersect_clip_rect(20, 20, 110, 100)
     dc.set_meta_region()
 
 
-def test_a_meta_region_that_a_program_leaves_cannot_be_undone():
-    recorder = Recorder(dual=True, **WHOLE)
-    program(recorder, confine)
-    recorder.fill_rectangle(BLUE, (0, 0, 160, 160))
-    with pytest.raises(UnsupportedOperation, match="clipped to a meta region"):
-        recorder.metafile()
-    # In a metafile, the image becomes pixels.
-    image = metafile(lambda recorder: program(recorder, confine), drawings)
-    assert apart(showing(image, UPRIGHT)) < 0.5
+# What two programs do after another. Each paints the page then, and EMF+ records draw.
+CONFINED = {
+    "alone": (confine, None),
+    "without a clip": (lambda dc: dc.set_meta_region(), confine),
+    "before a clip": (lambda dc: (confine(dc), region_clip(dc, RGN_COPY, 60, 0, 150, 70)), None),
+    "before a path": (lambda dc: (confine(dc), ellipse_clip(dc, RGN_COPY, 60, 40, 150, 150)), None),
+    "before other modes": (
+        lambda dc: (confine(dc), region_clip(dc, RGN_COPY, 0, 0, 50, 50), region_clip(dc, RGN_OR, 80, 60, 150, 150)),
+        lambda dc: region_clip(dc, RGN_XOR, 30, 30, 90, 90),
+    ),
+    "before an exclusion": (confine, lambda dc: (dc.exclude_clip_rect(50, 0, 70, 160), dc.offset_clip_region(9, 9))),
+    "after a path": (lambda dc: (ellipse_clip(dc, RGN_COPY, 20, 20, 140, 140), dc.set_meta_region()), None),
+    "before no clip": (
+        lambda dc: (confine(dc), dc.intersect_clip_rect(0, 0, 50, 50)),
+        lambda dc: dc.ext_select_clip_region(None, RGN_COPY),
+    ),
+    "twice": (
+        lambda dc: (confine(dc), region_clip(dc, RGN_COPY, 60, 0, 150, 70), dc.set_meta_region()),
+        lambda dc: region_clip(dc, RGN_COPY, 0, 40, 160, 160),
+    ),
+    "with nothing left": (
+        lambda dc: (confine(dc), region_clip(dc, RGN_COPY, 120, 120, 150, 150), dc.set_meta_region()),
+        lambda dc: region_clip(dc, RGN_COPY, 0, 0, 160, 160),
+    ),
+    "saved": (
+        lambda dc: (dc.save_dc(), confine(dc), dc.save_dc(), region_clip(dc, RGN_COPY, 0, 0, 60, 60)),
+        lambda dc: (dc.restore_dc(-1), region_clip(dc, RGN_OR, 90, 90, 160, 160)),
+    ),
+    "restored": (
+        lambda dc: (dc.intersect_clip_rect(10, 0, 160, 160), dc.save_dc(), confine(dc)),
+        lambda dc: (dc.restore_dc(-1), region_clip(dc, RGN_COPY, 0, 50, 150, 150)),
+    ),
+    "before a clip that moves": (
+        lambda dc: (confine(dc), region_clip(dc, RGN_COPY, 0, 0, 60, 60)),
+        lambda dc: dc.offset_clip_region(40, 30),
+    ),
+    "that would move without one": (confine, lambda dc: dc.offset_clip_region(40, 30)),
+    "in units": (
+        lambda dc: (dc.set_map_mode(8), dc.set_window_extent(320, 320), dc.set_viewport_extent(160, 160), confine(dc)),
+        lambda dc: (region_clip(dc, RGN_COPY, 0, 0, 40, 40), dc.offset_clip_region(20, 20)),
+    ),
+    "mirrored": (
+        lambda dc: (dc.set_layout(1), confine(dc)),
+        lambda dc: region_clip(dc, RGN_COPY, 0, 40, 90, 160),
+    ),
+}
+
+
+def confined(recorder, programs):
+    for color, draw in zip((0x00AAFF, 0xFFAA00), programs, strict=True):
+        program(recorder, lambda dc, draw=draw, color=color: (draw and draw(dc), painted(dc, color)))
+        drawings(recorder)
+
+
+@pytest.mark.parametrize("programs", CONFINED.values(), ids=CONFINED)
+def test_a_meta_region_ends_what_the_program_draws_and_nothing_else(programs):
+    recorder = Recorder(**WHOLE)
+    confined(recorder, programs)
+    source = recorder.metafile()
+    made = dual(source)
+    shown = [render(source.to_bytes(), (160, 160), playback="gdi+").convert("RGB")]
+    shown += [render(made.to_bytes(), (160, 160), playback=playback).convert("RGB") for playback in ("gdi", "gdi+")]
+    assert far_apart(shown[0], shown[1]) < 0.2
+    assert far_apart(shown[0], shown[2]) == 0
+
+
+@pytest.mark.parametrize("place", (UPRIGHT, (10, 10, 70, 90), TURNED), ids=("upright", "smaller", "turned"))
+@pytest.mark.parametrize("programs", CONFINED.values(), ids=CONFINED)
+def test_a_meta_region_in_a_metafile_ends_what_the_program_draws_there(programs, place):
+    recorder = showing(metafile(lambda recorder: confined(recorder, programs)), place)
+    assert apart(recorder) < 0.4
+    if place is not TURNED:  # Or they are pixels.
+        assert any(isinstance(record, Polygon16) for record in recorder.metafile().records)
+
+
+def test_a_meta_region_reaches_as_far_as_a_picture_larger_than_the_device():
+    recorder = Recorder(frame=(0, 0, 32000, 32000), device=WHOLE["device"])
+    programs = (
+        lambda dc: (region_clip(dc, RGN_DIFF, 40, 40, 90, 90), dc.set_meta_region()),
+        CONFINED["before no clip"][1],
+    )
+    confined(recorder, programs)
+    made = dual(recorder.metafile())
+    shown = [render(made.to_bytes(), (320, 320), playback=playback).convert("RGB") for playback in ("gdi", "gdi+")]
+    assert [image.getpixel((300, 300)) for image in shown] == [(0, 170, 255)] * 2
+
+
+@pytest.mark.parametrize("damaged", (UnknownRecord(emf.RecordType.EXTSELECTCLIPRGN, b""), SelectClipPath(9)))
+def test_a_clip_that_fails_after_a_meta_region_does_so_in_both_halves(damaged):
+    recorder = Recorder(**WHOLE)
+    confined(recorder, CONFINED["alone"])
+    source = recorder.metafile()
+    at = next(index for index, record in enumerate(source.records) if isinstance(record, SetMetaRgn)) + 1
+    source = replace(source, records=(*source.records[:at], damaged, *source.records[at:]))
+    source = emf.Metafile.from_bytes(source.to_bytes())
+    shown = [render(source.to_bytes(), (160, 160), playback="gdi+").convert("RGB")]
+    shown.append(render(dual(source).to_bytes(), (160, 160), playback="gdi").convert("RGB"))
+    assert far_apart(*shown) < 0.2
+
+
+def test_a_file_as_windows_writes_it_keeps_its_meta_regions():
+    recorder = Recorder(**WHOLE)
+    confined(recorder, CONFINED["twice"])
+    kept = [
+        sum(isinstance(record, SetMetaRgn) for record in dual(recorder.metafile(), as_windows=way).records)
+        for way in (False, True)
+    ]
+    assert kept == [0, 2]
 
 
 def test_a_program_may_delete_what_another_has_selected():
@@ -170,13 +307,21 @@ def test_a_damaged_metafile_is_an_omission(at, as_windows):
     assert any(comment_data(record) is None for record in made.records[1:-1])
 
 
-def test_a_metafile_without_equal_records_is_the_only_one_with_pixels():
+def test_a_metafile_without_equal_records_is_the_only_one_with_pixels(monkeypatch):
     """Also if there are many, and where it is drawn a second time."""
-    confined = metafile(lambda recorder: program(recorder, confine), drawings)
+    refused = metafile(drawings, lambda recorder: recorder.fill_rectangle(RED, (0, 0, 9, 9)))
+    record = DualMetafile.record
+
+    def recorded(self, *args):
+        if self.metafile.to_bytes() == refused.data:
+            raise UnsupportedOperation("No GDI records for this")
+        record(self, *args)
+
+    monkeypatch.setattr(DualMetafile, "record", recorded)
     plain = metafile(drawings)
     recorder = Recorder(dual=True, **WHOLE)
     for row in range(3):
-        recorder.draw_image(confined, (0, 50 * row, 50, 50))
+        recorder.draw_image(refused, (0, 50 * row, 50, 50))
         recorder.draw_image(plain, (60, 50 * row, 50, 50))
     assert apart(recorder) < 0.5
     polygons = [record for record in recorder.metafile().records if isinstance(record, Polygon16)]
@@ -197,9 +342,12 @@ def test_the_comments_of_other_programs_stay_where_they_are():
     assert not any(isinstance(record, Rectangle) for record in records)
 
 
-def test_a_recorder_leaves_out_what_it_has_no_records_for_if_asked():
+def test_a_recorder_leaves_out_what_it_has_no_records_for_if_asked(monkeypatch):
+    def refuses(*args):
+        raise UnsupportedOperation("No GDI records for this")
+
+    monkeypatch.setitem(Fallback._DRAW, FillRects, refuses)
     recorder = Recorder(dual=True, **WHOLE)
-    program(recorder, confine)
     recorder.fill_rectangle(BLUE, (0, 0, 160, 160))
     omissions = []
     data = recorder.to_bytes(omissions=omissions)
@@ -299,6 +447,16 @@ def device_lines(dc):
     dc.set_dib_to_device(10, 10, 60, 50, 0, 0, 0, 50, 0, bitmap(60, 50))
 
 
+def letters(dc):
+    """Text on a page that is stretched, which its letters are not."""
+    dc.set_map_mode(MM_ANISOTROPIC)
+    dc.set_window_extent(160, 160)
+    dc.set_viewport_extent(320, 160)
+    dc.select_object(dc.create_font(FontRequest(height=-48, weight=700, face_name="Liberation Sans")))
+    dc.text_out(0, 8, "HEH")
+    dc.text_out(0, 72, "LTL")
+
+
 def sized(width, height):
     """Give the bitmaps of records another size."""
 
@@ -330,6 +488,7 @@ PLAYED = {
     "a bitmap without columns": by_gdi(shapes, transferred, change=sized(0, 7)),
     "a bitmap without rows": by_gdi(shapes, transferred, change=sized(9, 0)),
     "lines without a height": by_gdi(shapes, device_lines, change=sized(60, 0)),
+    "letters": by_gdi(letters),
 }
 
 
@@ -337,6 +496,12 @@ PLAYED = {
 @pytest.mark.parametrize("image", PLAYED.values(), ids=PLAYED)
 def test_the_records_of_gdi_in_a_metafile_look_as_gdi_plus_plays_them(image, place):
     assert apart(showing(image, place)) < 1
+
+
+def test_letters_after_a_metafile_within_theirs_keep_their_size():
+    within = by_gdi(lambda dc: dc.rectangle(100, 100, 150, 150))
+    image = metafile(lambda recorder: recorder.draw_image(within, UPRIGHT), lambda recorder: program(recorder, letters))
+    assert apart(showing(image, UPRIGHT)) < 1
 
 
 @pytest.mark.parametrize("width", (0.7, 1.3, 3.0))

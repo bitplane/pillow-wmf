@@ -136,8 +136,8 @@ class Recorder(Objects, Texts, Shapes, Bitmaps):
         pass  # A recording DC keeps no mapper flags.
 
     def _record_set_font_xform(self, a, state, records):
-        """Playback's scales for the font of one record. A recording DC derives its own unless it is ``as_windows``."""
-        if self._as_windows and a["x_scale"] is not None:
+        """Playback's scales for the font of one record. A recording DC derives its own unless it ``keeps_font_scales``."""
+        if self.keeps_font_scales and a["x_scale"] is not None:
             self._font_xform = float32(a["x_scale"]), float32(a["y_scale"])
         else:
             self._font_xform = None

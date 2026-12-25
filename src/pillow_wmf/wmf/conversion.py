@@ -5,7 +5,7 @@ in pixels of the reference device or fractions of them. So the WMF has no transf
 curves: they are worked out here as they are for drawing.
 """
 
-from dataclasses import replace
+from dataclasses import astuple, replace
 from fractions import Fraction
 from math import floor
 
@@ -104,13 +104,14 @@ def from_emf(
 
 
 def _with_gdi(metafile, fonts, limits, *, strict):
-    """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
+    """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if some are refused."""
     if has_fallback(metafile):
         return metafile, None
     from .. import emfplus  # It imports this package.
 
+    refused = []
     try:
-        return emfplus.dual(metafile, fonts=fonts, limits=limits), None
+        made = emfplus.dual(metafile, fonts=fonts, limits=limits, omissions=None if strict else refused)
     except ResourceLimitError:
         raise
     except (UnsupportedOperation, ValueError) as error:
@@ -118,6 +119,16 @@ def _with_gdi(metafile, fonts, limits, *, strict):
             raise
         reason = f"The EMF+ records are left out, for there are no GDI records for them: {error}"
         return metafile, Omission(0, record_type(metafile.records[0]), reason)
+    if not refused:
+        return made, None
+    names = {kind: kind.name for kind in emfplus.RecordType}
+    places = {}  # The records of the EMF with each kind of loss.
+    for index, kind, reason in map(astuple, refused):
+        places.setdefault(f"{names.get(kind, hex(kind))}, {reason}", {})[index] = None
+    lost = "; ".join(f"{loss} (record {', '.join(map(str, indexes))})" for loss, indexes in places.items())
+    first = refused[0].record_index
+    reason = f"Some EMF+ records are left out, for there are no GDI records for them: {lost}"
+    return made, Omission(first, record_type(metafile.records[first]), reason)
 
 
 def _placeable(origin, extent, fineness, device):
