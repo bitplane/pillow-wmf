@@ -72,12 +72,18 @@ def from_emf(
 
 
 def _placeable(origin, extent, fineness, device):
-    """The header that says how large the picture is, as the units of its window don't."""
-    left, top = origin.x, origin.y
-    if max(left + extent.x, top + extent.y) > 0x7FFF:
+    """The header that says how large the picture is, as the units of its window don't.
+
+    It has one inch for both directions, though a pixel of the device may be higher than wide.
+    """
+    across, down = (Fraction(*pair) for pair in zip(device.pixels, device.millimetres, strict=True))
+    left, top, width, height = origin.x, origin.y, extent.x, max(1, round(extent.y * across / down))
+    if max(left + width, top + height) > 0x7FFF:
         left = top = 0
-    inch = round(Fraction(fineness * device.pixels[0] * 254, device.millimetres[0] * 10))
-    return PlaceableHeader(left, top, left + extent.x, top + extent.y, min(inch, 0xFFFF))
+    height = min(height, 0x7FFF)
+    return PlaceableHeader(
+        left, top, left + width, top + height, min(round(fineness * across * Fraction(127, 5)), 0xFFFF)
+    )
 
 
 def _fineness(header, device):

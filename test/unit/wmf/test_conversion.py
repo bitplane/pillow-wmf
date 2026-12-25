@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageOps
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, render, wmf
+from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, play, render, wmf
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.wmf import fixed as wmf_fixed
@@ -183,6 +183,14 @@ def test_a_header_tells_the_size(make, embed):
     assert held == (metafile.to_bytes() if embed else None)
     assert wmf.from_emf(metafile, embed=embed, as_windows=True).placeable is None
     assert wmf.from_emf(metafile, embed=embed, mode=2).placeable is None  # Its units are 0.1 mm.
+
+
+def test_the_size_stays_when_a_picture_goes_back_and_forth(make):
+    """A pixel of the reference device is a little higher than wide, which adds up."""
+    first = metafile = make(fixed.Rectangle(10, 20, 110, 70))
+    for _ in range(5):
+        metafile = emf.from_wmf(wmf.from_emf(metafile, embed=False))
+    assert metafile.header.frame == pytest.approx(first.header.frame, abs=2)
 
 
 @pytest.mark.parametrize("mode", range(1, 9))
