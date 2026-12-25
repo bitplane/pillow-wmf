@@ -132,8 +132,13 @@ class Regions(RecorderBase):
                 state.clip, state.clip_box = ClipRegion(), None
             return
         entry = self._object(state, a["region"])
-        if self.picture_pixel != (1, 1):
-            self._select_clip(state, records, entry.region.rectangles, a["mode"])
+        mirrored = self._as_drawn and state.mapping.rtl
+        if mirrored or self.picture_pixel != (1, 1):
+            rectangles = entry.region.rectangles
+            if mirrored:
+                width = self._page_width
+                rectangles = [(width - right, top, width - left, bottom) for left, top, right, bottom in rectangles]
+            self._select_clip(state, records, rectangles, a["mode"])
             return
         records.append(variable.ExtSelectClipRgn(a["mode"], entry.region.data))
         if entry.mask is None:

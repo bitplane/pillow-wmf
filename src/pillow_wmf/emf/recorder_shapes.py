@@ -40,7 +40,7 @@ from .recorder_bounds import (
 )
 from .recorder_paths import arc_to_path, box_figures, path_context
 from .recorder_regions import Regions
-from .recorder_state import EMPTY_BOX
+from .recorder_state import EMPTY_BOX, Rect
 
 PT_MOVETO = 6
 
@@ -105,16 +105,24 @@ class Shapes(Regions):
         box, points = (None, points) if strokes_wide(state) else (pixels_across(points), ())
         self._draw(state, stroked_box(state, box, frame=name == "rectangle", fixed_points=points))
 
+    def _shape_box(self, state, a, *, twice=False) -> tuple[dict, Rect | None]:
+        """The arguments of a shape with the box that its record is to draw, and that box as the record holds it."""
+        if self._as_drawn and state.mapping.rtl:  # Which playback doesn't move as GDI does.
+            left, right = state.mapping.shape_edges(a["left"], a["right"], twice=twice)
+            a = {**a, "left": left, "right": right}
+        return a, shape_box(state, a)[1]
+
     def _record_box(self, a, state, records, record_type, *extra):
-        outer, inner = shape_box(state, a)
+        rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
+        wide = state.wide_pen
+        outer, _ = shape_box(state, a)
+        _, inner = self._shape_box(state, a, twice=rectangle and wide)
         self._arc_direction(state, records)  # Drawn the same either way, but recorded.
         if inner is not None:
             records.append(record_type(*inner, *extra))
         style = state.pen_object.style
         if style == PS_NULL and state.brush_null:
             return  # Neither outline nor interior is drawn.
-        rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
-        wide = state.wide_pen
         advanced = state.mapping.graphics_mode == GM_ADVANCED
         left, top, right, bottom = outer
         left, right = state.mapping.shape_edges(left, right, twice=rectangle and wide)
@@ -157,7 +165,7 @@ class Shapes(Regions):
 
     def _radial(self, a, state, records, record_type, name):
         """Arcs, chords and pies count only the drawn sweep, and a pie its centre."""
-        _, inner = shape_box(state, a)
+        placed, inner = self._shape_box(state, a)
         self._arc_direction(state, records)
         if inner is not None:
             radials = a["start_x"], a["start_y"], a["end_x"], a["end_y"]
@@ -165,7 +173,7 @@ class Shapes(Regions):
                 if inner[0] == inner[2] or inner[1] == inner[3]:
                     self._flat_arc(a, state, records, name)
                     return
-                radials = self._moved_radials(a, inner)
+                radials = self._moved_radials(placed, inner)
             records.append(record_type(*inner, *radials))
         self._draw_figure(state, name, a)
 
@@ -218,7 +226,7 @@ class Shapes(Regions):
         state.ended_at(path.commands[-1][-1])
 
     def _record_arc_to(self, a, state, records):
-        _, inner = shape_box(state, a)
+        placed, inner = self._shape_box(state, a)
         self._arc_direction(state, records)
         if inner is None:
             return
