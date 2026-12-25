@@ -89,8 +89,18 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1):
     return best[1], kept
 
 
-def distances(drawn, layout):
-    """How far each letter of a layout lies from the same one as it is ``drawn``, or None if they are others."""
+def distances(drawn, layout, *, blank=True):
+    """How far each letter of a layout, or each that isn't ``blank``, lies from the same one as it is ``drawn``, or None
+    if they are others."""
+    pair = _paired(drawn, layout)
+    if pair is None:
+        return None
+    drawn, layout = pair
+    return _misses(*(_places(each, ends=False, blank=blank) for each in (layout, drawn)))
+
+
+def _paired(drawn, layout):
+    """Both with the same letters in the same order, without those that don't show if need be, or None."""
     drawn = _in_order(drawn, layout)
     if [glyph.index for *_, glyph in drawn.glyphs] != [glyph.index for *_, glyph in layout.glyphs]:
         drawn, layout = (
@@ -101,7 +111,31 @@ def distances(drawn, layout):
         # The first glyph stands for what a font lacks, and is a box or nothing.
         if one is None or other is None or one.index != other.index or not one.index and _shows(one) != _shows(other):
             return None
-    return _misses(*(_places(each, ends=False, blank=True) for each in (layout, drawn)))
+    return drawn, layout
+
+
+def strays(drawn, layout, *, ends=True):
+    """How many pixels away from where they are ``drawn`` a layout has its letters and, if asked, its ``ends``, at most."""
+    if layout is None:
+        return 0
+    pair = _paired(drawn, layout)
+    if pair is None or any(
+        _turned(one, other) for (*_, one), (*_, other) in zip(*(each.glyphs for each in pair), strict=True)
+    ):
+        return float("inf")
+    missed = _score(distances(drawn, layout))[0]
+    if missed > 1:  # Which ones are blank takes drawing them.
+        missed = min(missed, _score(distances(drawn, layout, blank=False))[0])
+    return max(missed, _score(_misses(_ends(drawn), _ends(layout)))[0]) if ends else missed
+
+
+def _turned(one, other):
+    """Whether two boxes of the same letter differ by more than hints make up. One that is empty has no direction."""
+    if not (any(one.size) and any(other.size)):
+        return False
+    ours, theirs = ((*glyph.bearing, *glyph.size) for glyph in (one, other))
+    most = max(3, *(size / 8 for size in (*one.size, *other.size)))
+    return any(abs(first - second) > most for first, second in zip(ours, theirs, strict=True))
 
 
 def _in_order(drawn, layout):

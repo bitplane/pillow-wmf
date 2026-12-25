@@ -361,8 +361,10 @@ class RecorderBase(TraceContext):
         if edges != -state.edge_shift:
             state.edge_shift = -edges
             result.append(shifted_viewport(state))
+        saved = 0  # A text between these has a page of its own.
         for record in records:
-            if isinstance(record, text.ExtTextOutW):
+            saved += isinstance(record, fixed.SaveDC) - isinstance(record, fixed.RestoreDC)
+            if isinstance(record, text.ExtTextOutW) and not saved:
                 alignment, options = written_reading(state, record.options)
                 if alignment != state.written_alignment:
                     state.written_alignment = alignment

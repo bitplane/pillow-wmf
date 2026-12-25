@@ -14,21 +14,28 @@ SIZE = 320, 240
 UPWARD = {"window": SIZE, "viewport": (320, -240)}
 MIRRORED = {"window": (160, 120), "viewport": (-320, 240)}
 WIDE = {"window": (400, 200), "viewport": SIZE}
+FINE = {"window": (32000, 24000), "viewport": SIZE}
+LARGE = {"height": -2000}
+READ_BACKWARDS = {"window": SIZE, "layout": 1}
 
 
 @pytest.fixture(scope="module")
 def fonts():
     files = sorted((ROOT / "src/pillow_wmf/fonts").rglob("*.ttf"))
-    files += [ROOT / "test/fonts" / name for name in ("hangul.ttf", "hebrew.ttf", "cp932.ttf")]
-    raster = BitmapFontFace.from_path(ROOT / "test/fonts/raster.fon")
-    raster = raster if isinstance(raster, tuple) else (raster,)
-    return FontCollection([*map(FontFace.from_path, files), *raster])
+    files += [ROOT / "test/fonts" / name for name in ("hangul.ttf", "hebrew.ttf", "cp932.ttf", "upright.ttf")]
+    faces = [*map(FontFace.from_path, files)]
+    for name in ("raster.fon", "hebrew-raster.fon"):
+        raster = BitmapFontFace.from_path(ROOT / "test/fonts" / name)
+        faces += raster if isinstance(raster, tuple) else (raster,)
+    return FontCollection(faces)
 
 
 def written(recorder, text, *, page=None, font=None, alignment=0, opaque=False, extra=0, several=False, **fields):
     """A text on a page, by a recorder of either format."""
     if page or isinstance(recorder, wmf.Recorder):
         page = page or {"window": SIZE}
+        if "layout" in page:
+            recorder.set_layout(page["layout"])
         recorder.set_map_mode(MM_ANISOTROPIC)
         recorder.set_window_extent(*page["window"])
         recorder.set_window_origin(0, 0)
@@ -112,6 +119,55 @@ TO_EMF = {
         {"alignment": TA_RTLREADING, "font": {"charset": 177}},
     ),
     "spaced-tab-on-a-turned-line": (b"a\tb", {"extra": 3, "font": {"escapement": 1800, "orientation": 1800}}),
+    "font-without-outlines-on-a-mirrored-page": (
+        b"{a",
+        {"page": READ_BACKWARDS, "font": {"charset": 177, "face_name": "Pillow WMF Hebrew Raster"}},
+    ),
+    "font-without-outlines-whose-letters-are-turned": (
+        b"gl",
+        {"page": FINE, "opaque": True, "font": {"orientation": 300, "face_name": "Pillow WMF Raster"} | LARGE},
+    ),
+    "control-in-an-upright-font-on-a-mirrored-page": (
+        b"0\x05",
+        {"page": READ_BACKWARDS, "font": {"height": -80, "face_name": "@Pillow WMF Upright"}},
+    ),
+    "font-without-outlines-cut-and-filled-on-a-mirrored-page": (
+        b"{a",
+        {
+            "page": READ_BACKWARDS,
+            "opaque": True,
+            "options": 6,
+            "rectangle": (55, 50, 75, 72),
+            "font": {"charset": 177, "face_name": "Pillow WMF Hebrew Raster"},
+        },
+    ),
+    "text-outside-of-the-empty-rectangle-that-cuts-it": (
+        b"{a",
+        {
+            "page": READ_BACKWARDS,
+            "options": 6,
+            "rectangle": (55, 50, 55, 72),
+            "font": {"charset": 177, "face_name": "Pillow WMF Hebrew Raster"},
+        },
+    ),
+    "hangul-on-a-mirrored-page": ("og", {"page": READ_BACKWARDS, "font": {"face_name": "Pillow WMF Hangul"}}),
+    "background-of-slanted-text-on-a-mirrored-page": (
+        b"g",
+        {"page": READ_BACKWARDS, "opaque": True, "font": {"height": -40, "italic": 1}},
+    ),
+    "background-of-slanted-text-that-rises": (
+        b"t",
+        {
+            "opaque": True,
+            "options": 0x2000,
+            "advances": (9, -6),
+            "font": {"escapement": 900, "italic": 1, "quality": 5},
+        },
+    ),
+    "large-letters-on-a-slope-on-a-mirrored-page": (
+        "g",
+        {"page": READ_BACKWARDS, "font": {"height": -100, "escapement": 300, "face_name": "Pillow WMF Hebrew"}},
+    ),
 }
 
 

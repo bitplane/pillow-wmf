@@ -8,6 +8,7 @@ from fontTools.ttLib import TTFont
 from PIL import ImageChops
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext, SystemFontCollection
+from pillow_wmf.complex_text import fallback_ratio
 from pillow_wmf.constants import ETO_GLYPH_INDEX, GM_ADVANCED, OPAQUE, TA_UPDATECP
 from pillow_wmf.emf.recorder import Recorder
 from pillow_wmf.gdi import UnsupportedOperation
@@ -288,3 +289,20 @@ def test_recorded_bounds_hold_another_faces_glyph():
 
     # Down the page, along the run; across it the box is the run's own face's.
     assert recorded(BASE)[1::2] == recorded(LINK)[1::2]
+
+
+@pytest.mark.parametrize(
+    "size, own, other, drawn",
+    (
+        (110, (90, 20), (70, 20), 115),
+        (-32, (28, 4), (32, 8), -24),
+        (-1280, (1088, 192), (1184, 288), -960),
+        (-50, (46, 10), (46, 12), -45),
+        (-80, (86, 24), (74, 18), -93),
+        (-20, (21, 7), (20, 5), -21),
+        (-400, (720, 40), (370, 90), -300),
+    ),
+)
+def test_letters_that_a_font_lacks_have_the_size_that_windows_gives_them(size, own, other, drawn):
+    """As a Windows run recorded it, whose font for them can't be kept here: the cells are in units of the page."""
+    assert int(size * fallback_ratio(own, other) / 1024) == drawn
