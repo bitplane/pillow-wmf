@@ -64,6 +64,12 @@ class Run:
     outlines: tuple = ()
 
 
+def clip_to(box):
+    """The record that clips to the rectangle of a text, whose edges may be in any order."""
+    (left, right), (top, bottom) = sorted(box[::2]), sorted(box[1::2])
+    return fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left)
+
+
 class Letters:
     """Finds and draws those of the letters of a text in a DC that need another font than the rest, or their outlines.
 
@@ -281,8 +287,7 @@ class Letters:
             dc.write(variable.ExtTextOut(*place, run.data, options, box if clipped else None, run.advances))
         outlines = tuple(polygon for run in runs for polygon in run.outlines)
         if outlines and clipped and box is not None:
-            left, top, right, bottom = box
-            dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
+            dc.write(clip_to(box))
         dc._pen = pen
         if outlines:
             self.fill(outlines, dc.state.text_color, thin=True)
