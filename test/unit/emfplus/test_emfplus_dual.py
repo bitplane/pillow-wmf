@@ -17,7 +17,14 @@ from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Points, Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
+from pillow_wmf.emfplus.brushes import (
+    BlendColors,
+    HatchBrush,
+    LinearGradientBrush,
+    PathGradientBrush,
+    SolidBrush,
+    TextureBrush,
+)
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
     LineCap,
@@ -545,6 +552,24 @@ def test_copied_colours_are_those_of_a_window(draw):
     for x, y in (0, 0), (40, 30), (42, 34):
         one, other = (image.getpixel((x, y)) for image in halves)
         assert all(abs(a - b) <= 3 for a, b in zip(one, other, strict=True))
+
+
+@pytest.mark.parametrize("blend", (((0.6, 1.0), (0xFFFF0000, 0xFF00FF00)), ((0.3,), (0xFFFF0000,))))
+def test_the_ends_of_opaque_gradients_are_not_lost(blend):
+    brush = LinearGradientBrush(0, (0, 0, 80, 80), (RED, RED, RED, RED), preset_colors=BlendColors(*blend))
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.fill_rectangle(brush, (0, 0, 80, 80))
+    halves = [Image.frombytes("RGB", (100, 100), data) for data in pictures(recorder, "gdi", "gdi+window")]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 6
+
+
+def test_the_pixels_of_enlarged_images_blend():
+    image = Bitmap.create(2, 2, PixelFormat.RGB_32BPP, struct.pack("<4I", 0xFF0000, 0xFF00, 0xFF, 0xFFFFFF))
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.draw_image(image, (10, 10, 60, 60))
+    # Further on they lose their opacity towards the edges.
+    halves = [Image.frombytes("RGB", (100, 100), data).crop((12, 12, 40, 40)) for data in pictures(recorder)]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 16
 
 
 @pytest.mark.parametrize(

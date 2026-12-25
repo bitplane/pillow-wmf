@@ -14,6 +14,7 @@ from dataclasses import astuple, dataclass, replace
 from functools import partial
 from itertools import groupby, pairwise
 from math import atan2, ceil, degrees, floor, hypot
+from operator import or_
 from struct import unpack
 
 from ..binary import Limits
@@ -46,6 +47,7 @@ from ..objects import BitmapData, FontRequest, GlyphIndices, RegionGeometry, Uni
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from ..world import MWT_LEFTMULTIPLY
 from . import aliased, drawing, fixed, system
+from .antialias import grid_of
 from .areas import REACH, UNLIMITED, Area, Box
 from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .clipping import Clipping, Figures, Shape, UnknownNode, region_area
@@ -713,6 +715,10 @@ class Fallback:
                 return
             raise UnsupportedOperation("No GDI records for a dual file yet: a brush that paints nothing")
         source, rows, copied = ink.source, [], self._copied(state, box)
+        if not self.as_windows and ink.copies(
+            grid_of(state.smoothing)
+        ):  # Even pixels that turn out to have no opacity.
+            copied = partial(or_, 0xFF000000)
         if isinstance(source, LinearGradient) and not (source.across and source.down):
             self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box, copied)
             return
@@ -1478,6 +1484,10 @@ class Fallback:
         state: State,
         attributes: ImageAttributes | None,
     ) -> None:
+        if not self.as_windows and enlarged_visibly(matrix):
+            # GDI+ blends large pixels with those beside them, up to half a pixel from the edges.
+            self._image_pixels(source, record, matrix, area, state, attributes)
+            return
         (x, y), _, (right, bottom), _ = (
             (pixel_edge(across), pixel_edge(down)) for across, down in matrix.transform(area.corners)
         )
@@ -1554,7 +1564,7 @@ class Fallback:
         )
         if copied := self._copied(state, visible.box):
             rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
-        if not any(map(any, rows)):
+        if not any(pixel >> 26 for row in rows for pixel in row):  # GDI+ takes less for nothing.
             return False
         left, top, right, bottom = visible.box
         with self._clip(state, visible.box):
