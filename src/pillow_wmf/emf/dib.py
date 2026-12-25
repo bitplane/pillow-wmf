@@ -520,3 +520,8 @@ def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
         header = dib_header(layout.width, layout.height, layout.depth, image_size=len(bits))
         return header + table.ljust(size, b"\0"), bits
     return with_fields(bitmap.data[: layout.offset], height=layout.height, image_size=len(bits)), bits
+
+
+def info_depth(info: bytes) -> int:
+    """The bits for each pixel of a bitmap with an information header."""
+    return int.from_bytes(info[14:16], "little")

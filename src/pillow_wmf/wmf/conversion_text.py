@@ -7,6 +7,7 @@ from itertools import accumulate, pairwise
 from math import hypot
 from unicodedata import normalize
 
+from ..bidi import reorders
 from ..bitmap_font import OEM_CHARSET
 from ..clip import PolygonRegion
 from ..constants import (
@@ -92,8 +93,8 @@ class Texts:
         x, y = a["x"], a["y"]
         moved = state.alignment & TA_UPDATECP
         if moved:
-            self.dc.started()
-            x, y = self.dc.mapping.text_end(self.dc._start_point())
+            x, y = self._start(a)
+            self.dc.started(self.dc.places.at(x, y))
         form, along, lost = self.dc.fitting_font()
         if lost or not self._reached(x, y, steps, form):
             polygons = self.letters.of_text(a | {"x": x, "y": y}, layout)
@@ -115,8 +116,11 @@ class Texts:
             else:  # The code page of OEM text is up to who plays the file, more than that of others.
                 form = replace(form, charset=0)
         self.dc.show_font(form)
-        lacked = self._lacked(text, page)
-        if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
+        lacked, order = self._lacked(text, page), 0
+        given = a["options"] & ETO_IGNORELANGUAGE and isinstance(text, UnicodeText) and len(text.text) > 1
+        if given and reorders(text.text, False):  # A WMF's player would order the letters as they are read.
+            lacked, order = range(len(text.text)), ETO_IGNORELANGUAGE
+        if lacked and not order and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
             page, lacked = codepage(charset), ()
             form = replace(form, charset=charset)
             self.dc.show_font(form)
@@ -129,7 +133,7 @@ class Texts:
         with self._ground(a, options, rectangle) as (options, box):
             runs, apart = (), ()
             if lacked:
-                runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
+                runs = self._apart(a | {"x": x, "y": y, "options": options | order}, lacked, steps, form, along)
                 apart = {place for run in runs for place in range(run.start, run.end)}
             data, steps = self._encoded(text, steps, page, apart)
             left, top = self.dc.places.at(x, y)
@@ -143,6 +147,21 @@ class Texts:
                 self.dc.lose("Where the text ends is not known")
             else:
                 self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    def _start(self, a):
+        """The logical point where a text starts that goes on from the current position. It may be a broken one."""
+        mapping = self.dc.mapping
+        x, y = mapping.text_end(self.dc._start_point())
+        m11, m12, m21, m22 = mapping.device_world[:4]
+        area = m11 * m22 - m12 * m21
+        try:
+            point = self.dc._text_preparation().current_point(a)
+        except UnsupportedOperation:
+            return x, y
+        if not area:
+            return x, y
+        right, down = ((to - by) / 16 for to, by in zip(point, mapping.fixed_point(x, y), strict=True))
+        return x + (right * m22 - down * m21) / area, y + (down * m11 - right * m12) / area
 
     @contextmanager
     def _ground(self, a, options, rectangle):
@@ -194,7 +213,7 @@ class Texts:
                 (tuple(map(whole_point, map(dc.units.exact, layout.background))),), dc.state.background_color
             )
         if polygons:
-            self.letters.fill(polygons, dc.state.text_color)
+            self.letters.fill(polygons, dc.state.text_color, thin=True)
         if clipped:
             dc.write(fixed.RestoreDC(-1))
 
@@ -230,11 +249,31 @@ class Texts:
             data, spread = b"", steps[part]
             if run.charset is not None:
                 data, spread = self._encoded(UnicodeText(text[part]), spread, codepage(run.charset))
-            advances = self._spaced(a["x"] + across, a["y"] - up, spread, along, options)
+            given = options
+            if run.charset is None and run.end - run.start == len(text) and self._reshaped(a, spread):
+                given |= ETO_PDY
+            advances = self._spaced(a["x"] + across, a["y"] - up, spread, along, given)
             run = replace(run, text=text[part], place=pens[run.start], data=data, advances=advances)
-            if (run := self.letters.prepared(run, form, options)) is not None:
+            if (run := self.letters.prepared(run, form, given)) is not None:
                 runs.append(run)
         return runs
+
+    def _reshaped(self, a, steps):
+        """Whether letters without advances get other glyphs with them, but not with advances in both directions."""
+        if a["advances"] or not steps:
+            return False
+
+        def glyphs(options, advances):
+            layout, _ = self.dc.prepare_text(a | {"options": options, "advances": advances, "rectangle": None})
+            return [glyph.index for _, _, glyph in layout.glyphs]
+
+        options = a["options"] & ~(ETO_OPAQUE | ETO_CLIPPED)
+        pairs = tuple(value for step in steps for value in step)
+        try:
+            alone = glyphs(options, ())
+            return alone != glyphs(options, pairs[::2]) and alone == glyphs(options | ETO_PDY, pairs)
+        except UnsupportedOperation:
+            return False
 
     def _line(self, x, y, steps, along):
         """Where each letter of a line would start if that started at this point, and where it would end."""
