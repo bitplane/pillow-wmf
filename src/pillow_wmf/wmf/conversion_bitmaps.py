@@ -187,10 +187,7 @@ class Transfers:
                 self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
                 return
         left, top, width, height = box
-        both = None
-        if ground is not None:
-            below = sampled(ground, (left, top, left + width, top + height), self.dc._bounds, width, height)
-            both = self._drawn(call, (left, top), width, height, rop=None, paper=below, clip=self.dc.state.clip)
+        both = None if ground is None else self._stamped(call, left, top, width, height, ground)
         self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
 
     def _write_mixed(self, rows, place, mode=COLORONCOLOR):
@@ -217,7 +214,10 @@ class Transfers:
         return {"x": x, "y": y, "width": far[0] - x, "height": far[1] - y}
 
     def _stamped(self, call, left, top, width, height, paper):
-        """What a call draws there. Where the dither of its colours starts depends on the place in the picture."""
+        """What a call draws there on a grey paper, or on a surface that is as large as the page.
+
+        Where the dither of its colours starts depends on the place in the picture.
+        """
         near, far = (left, top), (left + width, top + height)
         clip = self.dc.state.clip.within(self.dc._bounds)
         if clip.bounds and clip.rectangle is None:  # It matters how many rectangles it has, also elsewhere.
@@ -229,6 +229,8 @@ class Transfers:
             for edge, first, start, size in zip((left, top), near, self.dc._bounds, DITHER_SIZE, strict=False)
         )
         across, down = far[0] - left + x, far[1] - top + y
+        if not isinstance(paper, int):
+            paper = sampled(paper, (left - x, top - y, *far), self.dc._bounds, across, down)
         pixels = self._drawn(call, (left - x, top - y), across, down, rop=None, paper=paper, clip=self.dc.state.clip)
         rows = range(3 * (across * y + x), 3 * across * (y + height), 3 * across)
         return b"".join(pixels[at : at + 3 * width] for at in rows)

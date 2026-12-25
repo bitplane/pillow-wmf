@@ -428,6 +428,7 @@ def far(first, second):
         "emf-transfer-refused-sources",
         "emf-rare-objects",  # Pens that can't be made, and texts in a given order.
         "emf-syllable-orders-unit",  # Boxes for letters, which they are only without advances.
+        "emf-extreme-transform-range",  # Letters that are nearly lines, in a font that can't be made larger.
     ],
 )
 def test_a_sheet_is_the_same_as_a_wmf(fonts, name):
@@ -520,6 +521,12 @@ def test_text_turns_with_the_transform(make, script):
 def test_what_mixes_with_the_ground_is_written_in_its_final_colours(script, name):
     metafile = Metafile.from_bytes(dict(script["cases"]())[name])
     assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
+
+
+def test_the_colours_of_a_mixture_are_those_with_all_of_the_clip():
+    path = ROOT / "test/compatibility/emf/emf-alphablend-flag1-complex-clip.emf"
+    metafile = Metafile.from_bytes(path.read_bytes())
+    assert drawn(wmf.from_emf(metafile, embed=False), (128, 128)) == drawn(metafile, (128, 128))
 
 
 def icon(script, size, *alphas):
