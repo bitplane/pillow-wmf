@@ -2,6 +2,7 @@
 
 import ctypes
 import math
+import struct
 from ctypes import wintypes
 from functools import partial
 from pathlib import Path
@@ -559,6 +560,9 @@ LEFT = {
         ("SetWindowOrgEx", 20, 10, None),
         ("SetViewportOrgEx", 5, 3, None),
         ("IntersectClipRect", 10, 10, 70, 70),
+    ),
+    "adjusted": (
+        ("SetColorAdjustment", struct.pack("<2H4H2H4h", 24, 0, 0, 10000, 10000, 10000, 0, 10000, 60, -50, 0, 0)),
     ),
 }
 
