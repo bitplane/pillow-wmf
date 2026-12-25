@@ -602,10 +602,12 @@ def test_a_pattern_without_a_background_cannot_be_moved(make, script):
     wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
 
 
-def test_a_number_beyond_16_bits_is_reported(script):
-    omissions = []
-    wmf.from_emf(Metafile.from_bytes(dict(script["cases"]())["polygon-many-points"]), omissions=omissions)
-    assert [omission.reason[:20] for omission in omissions] == ["A WMF has only 16 bi"]
+@pytest.mark.parametrize("figure", [variable.Polyline, variable.Polygon])
+def test_figures_with_too_many_points_are_split(make, script, figure):
+    zigzag = [(10 + index // 400, 20 + index % 2 * 90) for index in range(0, 70000)]
+    metafile = make(*script["brush"](), figure(ALL, (*zigzag, (185, 140), (10, 140))))
+    found = wmf.from_emf(metafile)
+    assert drawn(found).tobytes() == drawn(metafile).tobytes()
 
 
 FAR = (-90000, -20000), (60, 70), (120000, 40), (90000, 90000)

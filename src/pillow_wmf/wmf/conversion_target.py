@@ -58,7 +58,7 @@ from .conversion_objects import (
     stock_font,
     stock_record,
 )
-from .conversion_reach import LEAST, MOST, cut_area, cut_line, end_within_reach, reached
+from .conversion_reach import LEAST, MANY, MOST, cut_area, cut_line, end_within_reach, in_parts, reached
 from .conversion_text import Texts
 from .conversion_units import FARTHEST, LARGEST_CLIP, Places, Units
 from .objects import Palette
@@ -135,6 +135,7 @@ class Target(RasterContext):
         self._stock = {}
         self._palette, self._unsized, self.changes_palette = None, [], False
         self._pen = None  # The handle of the pen that is selected.
+        self._own_objects = False  # The WMF has others selected than the EMF.
         self._brush = None  # Likewise, but None for a stock brush, which has no pattern.
         self._font = None
         self._makers = {}  # What gives the record for the pen of a handle under the transform of the moment.
@@ -290,9 +291,10 @@ class Target(RasterContext):
     @contextmanager
     def own_objects(self):
         """Draw with what the WMF has selected, whatever the pen and the brush of the EMF are."""
-        kept, self._pen, self._brush = (self._pen, self._brush), None, None
+        kept = self._pen, self._brush, self._own_objects
+        self._pen, self._brush, self._own_objects = None, None, True
         yield
-        self._pen, self._brush = kept
+        self._pen, self._brush, self._own_objects = kept
 
     def _fit_brush(self, *, opaque):
         """Select a brush whose pattern starts where that of the EMF does now. A WMF can't set its origin."""
@@ -344,7 +346,7 @@ class Target(RasterContext):
                 and self.places.widest(a["width"]) > 1
                 and style not in (PS_NULL, PS_INSIDEFRAME)
                 and self.places.warped
-            ):
+            ) or (width > MOST and not self.as_windows and style != PS_NULL):
                 return NO_PEN
             return fixed.CreatePenIndirect(style, width, 0, a["color"])
 
@@ -400,6 +402,8 @@ class Target(RasterContext):
                     )
                 )
             ):
+                return NO_PEN
+            if width > MOST and not self.as_windows:
                 return NO_PEN
             return fixed.CreatePenIndirect(style, width, 0, color)
 
@@ -648,6 +652,10 @@ class Target(RasterContext):
     def _polyline(self, points):
         points = tuple(points)
         if self.as_windows or reached(*points):
+            if len(points) > MANY and not self.as_windows and self._state.pen.style not in DASHED:
+                for first in range(0, len(points) - 1, MANY - 1):
+                    self.write(variable.Polyline(points[first : first + MANY]))
+                return
             self.write(variable.Polyline(points))
             return
         if not self._cuts(points):
@@ -730,7 +738,7 @@ class Target(RasterContext):
     def _apply_polygon(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
             points = self.places.all(call.kwargs["points"])
-            if self.as_windows or reached(*points):
+            if self.as_windows or len(points) < MANY and reached(*points):
                 self.write(variable.Polygon(points))
             else:
                 self._polygons((points,))
@@ -745,15 +753,16 @@ class Target(RasterContext):
             for figure in figures
             if figure
         )
-        if self.as_windows or all(reached(*figure) for figure in figures):
+        within = self.as_windows or all(reached(*figure) for figure in figures)
+        if self.as_windows or within and all(len(figure) <= MANY for figure in figures):
             if figures:
                 self.write(variable.PolyPolygon(figures))
             return
         # The area is cut, and then the outline, which has no line along the cut.
-        if not self._cuts(*figures):
+        if not within and not self._cuts(*figures):
             return
-        areas = [area for area in map(cut_area, figures) if len(area) > 2]
-        outlined = self._pen is not None and self._state.pen.style != PS_NULL
+        areas = [part for area in map(cut_area, figures) for part in in_parts(area) if len(part) > 2]
+        outlined = not self._own_objects and self._state.pen.style != PS_NULL
         if areas:
             with self._no_pen() if outlined else nullcontext():
                 self.write(variable.PolyPolygon(tuple((*area, area[0]) for area in areas)))

@@ -30,7 +30,7 @@ from ..surface import Surface
 from ..transfer import TransferMask, is_monochrome
 from . import bitmaps, fixed
 from .conversion_ground import is_even, mixed, sampled
-from .conversion_reach import reached
+from .conversion_reach import COARSE, reached
 from .conversion_units import LARGEST_CLIP
 
 BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
@@ -93,6 +93,10 @@ class Transfers:
             return a["source"] is None and (left < page[0] or top < page[1] or right > page[2] or bottom > page[3])
         if source is None or not uses_source(a.get("rop", SRCCOPY)):
             return False
+        if "width" in a and self.dc.units.fineness <= COARSE:
+            place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"]).values()
+            if not reached((*place, *(a.get(name, 0) for name in ("src_x", "src_y", "src_width", "src_height")))):
+                return True
         adjusted = self.dc.state.color_adjustment != NEUTRAL and self.dc.state.stretch_mode == HALFTONE
         return adjusted or self.dc.mapping.rotated or _is_run_length(source)
 

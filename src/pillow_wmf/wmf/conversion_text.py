@@ -29,10 +29,8 @@ from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
 from .conversion_letters import DRIFT, Letters, codepage, pen, whole_point
-from .conversion_reach import LEAST, MOST, reached
+from .conversion_reach import COARSE, LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
-
-COARSE = 8  # How many units a pixel has at least before text that starts too far away is drawn as outlines.
 
 
 class Texts:

@@ -7,6 +7,8 @@ from math import floor
 from operator import ge, le
 
 LEAST, MOST = -0x8000, 0x7FFF
+MANY = 0x7FFF  # The most points that a figure has.
+COARSE = 8  # How many units a pixel has at least before what goes too far is drawn in another way.
 _HALF = Fraction(1, 2)
 
 
@@ -43,6 +45,22 @@ def area_within(points, low, high):
                     left.append(end)
             points = left
     return points
+
+
+def in_parts(points):
+    """A closed figure as areas that have no more points than a WMF has numbers for."""
+    points = [point for point, before in zip(points, (None, *points), strict=False) if point != before]
+    if len(points) <= MANY:
+        return [tuple(points)]
+    low, high = (tuple(map(edge, zip(*points, strict=True))) for edge in (min, max))
+    axis = int(high[1] - low[1] > high[0] - low[0])
+    middle = (low[axis] + high[axis]) // 2
+    if middle == low[axis]:
+        return []  # It is no wider than the smallest unit.
+    first, second = list(high), list(low)
+    first[axis] = second[axis] = middle
+    halves = area_within(points, low, first), area_within(points, second, high)
+    return [part for half in halves for part in in_parts([(floor(x + _HALF), floor(y + _HALF)) for x, y in half])]
 
 
 def cut_line(points, period=0):
