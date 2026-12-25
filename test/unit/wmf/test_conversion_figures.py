@@ -205,3 +205,12 @@ def test_a_pie_on_a_large_scale_keeps_its_sweep(width):
     # From the corner above on the right to that below on the left.
     assert 2 * pie.start_x > middle[0] and 2 * pie.start_y < middle[1]
     assert 2 * pie.end_x < middle[0] and 2 * pie.end_y > middle[1]
+
+
+@pytest.mark.parametrize("points", [(), ((150, 150),)])
+def test_polygons_of_which_one_has_no_line_are_not_drawn(points):
+    def draw(dc):
+        dc.rectangle(10, 10, 60, 60)
+        dc.poly_polygon((((80, 80), (200, 80), (140, 200)), points))
+
+    assert off(drawing(draw)) == 0

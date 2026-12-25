@@ -357,8 +357,13 @@ class Figures(Objects):
                 self._polygons((points,))
 
     def _apply_poly_polygon(self, call, prepared, result):
-        if not self._recorded(call, prepared, result):
-            self._polygons(map(self._places, call.kwargs["polygons"]))
+        if self._recorded(call, prepared, result):
+            return
+        polygons = call.kwargs["polygons"]
+        if self.as_windows or all(
+            len(points) > 1 for points in polygons
+        ):  # GDI draws none if one is no more than that.
+            self._polygons(map(self._places, polygons))
 
     def _polygons(self, figures, *, mode=None):
         figures = tuple(
