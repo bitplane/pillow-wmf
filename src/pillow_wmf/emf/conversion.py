@@ -35,6 +35,7 @@ def from_wmf(
     device: ReferenceDevice = RECORDING_DEVICE,
     fonts: FontCollection | None = None,
     as_windows: bool = False,
+    omissions: list | None = None,
 ) -> Metafile:
     """The picture of a WMF as an EMF.
 
@@ -50,11 +51,12 @@ def from_wmf(
     letters. An EMF in the comments of the WMF, as ``GetWinMetaFileBits`` puts
     it there, is returned as it is.
 
-    A record that cannot be converted raises ``UnsupportedOperation``. With
-    ``as_windows`` the EMF is what ``SetWinMetaFileBits`` makes: it has no use
-    for the page or the place of the placeable box, takes only extents above
-    zero in the modes 7 and 8, or else the size of the device, and leaves out
-    calls that fail.
+    What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
+    list of ``omissions``, goes into that and is left out. With ``as_windows``
+    the file is the one that Windows writes, without a word about what it loses.
+    That is what ``SetWinMetaFileBits`` makes: it has no use for the page or the
+    place of the placeable box, takes only extents above zero in the modes 7 and
+    8, or else the size of the device, and leaves out calls that fail.
     """
     from ..wmf import embedded, loader
     from ..wmf.player import Playback
@@ -104,7 +106,10 @@ def from_wmf(
         recorder.set_window_extent(right - left, bottom - top)
     else:
         recorder.set_window_extent(*(max(1, side) for side in pixels))
-    _play(Playback(metafile, recorder, strict=not as_windows), recorder)
+    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows)
+    _play(playback, recorder)
+    if omissions is not None:
+        omissions.extend(playback.omissions.result())
     result = recorder.metafile(frame=frame)
     if commented:
         total = sum(struct.unpack(f"<{result.header.size // 4}I", result.to_bytes()))
