@@ -284,6 +284,8 @@ class Target(RasterContext):
 
     def _made(self, result, prepared, record):
         self._objects[result] = prepared
+        if prepared is None and not self.as_windows:
+            return
         self.slots.make(result, record)
 
     def _fit_pen(self, handle):
@@ -538,6 +540,8 @@ class Target(RasterContext):
     def _apply_select_object(self, call, prepared, result):
         super()._apply_select_object(call, prepared, result)
         handle = call.kwargs["handle"]
+        if not self.as_windows and self.is_null_object(handle):
+            return  # What was selected before stays, as GDI couldn't make this one.
         slot = self._slot_of(handle)
         if slot is not None:
             self.write(fixed.SelectObject(slot))
@@ -733,9 +737,9 @@ class Target(RasterContext):
     def _starts_or_goes_too_far(self, *points):
         return not self.as_windows and not reached(self._start_place(), *points)
 
-    def started(self):
+    def started(self, start=None):
         """Move the WMF's position to where the EMF's is, unless it is there."""
-        start = self._start_place()
+        start = start or self._start_place()
         if start != self.position:
             self._move(*start)
         return start

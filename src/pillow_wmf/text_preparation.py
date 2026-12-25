@@ -177,6 +177,16 @@ class TextPreparation(LanguagePackText):
         box = (min(xs) // 16 + shift, min(ys) // 16, -(-max(xs) // 16) + shift, -(-max(ys) // 16))
         return TurnedRectangle(box, corners)
 
+    def current_point(self, args):
+        """The 28.4 point where a text that updates the current position starts."""
+        origin, point = self._reference_point(args, True)
+        return self.mapping.fixed_point(*origin) if self._starts_whole(args) else point
+
+    def _starts_whole(self, args):
+        request, face, _ = self._selected()
+        characters = self._text(args, request, face)[0]
+        return self._language_pack(args.get("options", 0), characters, face)[0] and not self.measuring and face.outline
+
     def _layout(self, args, alignment):
         """Lay out a call's run; ``UnrealizedFont`` where GDI cannot realize its font."""
         if not args["text"]:

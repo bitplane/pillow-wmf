@@ -426,6 +426,8 @@ def far(first, second):
         "emf-malformed-text",  # Playback ends at a font of the wrong size.
         "emf-transfer-refused-blends",  # Operations that need a brush without one, or that don't read their picture.
         "emf-transfer-refused-sources",
+        "emf-rare-objects",  # Pens that can't be made, and texts in a given order.
+        "emf-syllable-orders-unit",  # Boxes for letters, which they are only without advances.
     ],
 )
 def test_a_sheet_is_the_same_as_a_wmf(fonts, name):
@@ -735,6 +737,14 @@ def test_a_point_too_far_for_gdi_takes_numbers_of_the_one_before(make, record):
     )
     assert len(drawn(metafile).getcolors()) > 1
     assert far(drawn(metafile), drawn(wmf.from_emf(metafile, embed=False))) < 0.05
+
+
+def test_a_pen_that_cannot_be_made_leaves_the_one_before(make):
+    failed = emf_bitmaps.ExtCreatePen(2, 0, 0, 0, 0, 0, 1, 1, RED, 0, ()), fixed.SelectObject(2)
+    metafile = make(*pen(0x200, 12), *failed, fixed.MoveToEx(40, 30), fixed.LineTo(90, 30))
+    picture = drawn(metafile)
+    assert picture.getpixel((60, 30)) == (255, 0, 0)
+    assert drawn(wmf.from_emf(metafile, embed=False)) == picture
 
 
 @pytest.mark.parametrize("as_windows", (False, True))
