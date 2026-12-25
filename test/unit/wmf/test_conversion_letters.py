@@ -149,14 +149,15 @@ def test_a_letter_is_outlined_where_the_font_does_not_cover_its_code_page(make):
     assert drawn(result, fonts) == drawn(metafile, fonts)
 
 
-def test_a_letter_without_charset_and_outline_stays_a_named_omission(make, fonts):
+def test_a_letter_that_the_font_lacks_is_drawn_as_its_box_and_reported(make, fonts):
     metafile = make("aΔ\u0915b")
-    with pytest.raises(UnsupportedOperation, match="code page"):
+    with pytest.raises(UnsupportedOperation, match="font has no"):
         wmf.from_emf(metafile, fonts=fonts)
     omissions = []
     result = wmf.from_emf(metafile, fonts=fonts, embed=False, omissions=omissions)
-    assert [omission.reason for omission in omissions] == ["The code page of the font has no '\\u0915'"]
-    assert texts(result) == [(0, b"a ?b"), (161, "Δ".encode("cp1253"))]
+    assert [omission.reason for omission in omissions] == ["The font has no '\\u0915', which another may have"]
+    assert len(shapes(result)) == 1
+    assert texts(result) == [(0, b"a  b"), (161, "Δ".encode("cp1253"))]
 
 
 def test_outline_turns_with_the_font(make, fonts):

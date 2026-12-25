@@ -58,7 +58,7 @@ from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
 from .dual_bitmaps import Rows
-from .fixed import GetDC, StrokeFillPath
+from .fixed import EndContainer, GetDC, Restore, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .image_geometry import Extent, bounding_box, pixels_around, reaches, source_to_world
@@ -489,7 +489,10 @@ class Drawings(Player):
             self.started = undone[-1]
 
     def drawings(self) -> Iterator[Record | DrawnBitmap]:
-        """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in."""
+        """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in.
+
+        And those that restore a state, after which GDI+ makes its font again.
+        """
         clip, gdi = self.state.clip, self.gdi
         if self.bitmap is not None:
             gdi = self.on_bitmap
@@ -511,7 +514,7 @@ class Drawings(Player):
                     yield item
                     continue
                 self.play_emf_plus(index, item)
-                if isinstance(item, GetDC):
+                if isinstance(item, (GetDC, Restore, EndContainer)):
                     yield item
             if self.choosing and self.lent:
                 yield GetDC()  # It counts though it does not play.

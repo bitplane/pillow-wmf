@@ -16,6 +16,7 @@ from ..emf.dib import DIB_PAL_COLORS, has_two_bits
 from ..emf.objects import region_rectangles
 from ..emf.player import HANDLERS, EmbeddedPlayback, Playback, culling_box, embedded_metafile, record_type
 from ..emf.text import SmallTextOut
+from ..emf.validation import accepted
 from ..gdi import UnsupportedOperation
 from ..numeric import float32
 from ..objects import BitmapData, PlayedSource
@@ -53,7 +54,8 @@ class _Records:
         if self.backend.as_windows and isinstance(record, emf_fixed.SetArcDirection) and record.direction != 2:
             record = replace(record, direction=1)  # Also for a direction that GDI doesn't know.
         handler = OWN_HANDLERS.get(type(record))
-        if handler is not None:
+        # Playback ends at a record of the wrong size, but Windows' conversion doesn't.
+        if handler is not None and (self.backend.as_windows or accepted(record, self.transform.page.mode)):
             return handler(self, index, record.kind, record) is not False
         return super().play_record(index, record)
 

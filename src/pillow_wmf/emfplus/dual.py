@@ -487,6 +487,10 @@ def follow(gdi: Recorder, record: EmfRecord) -> None:
     del gdi.records[before:]
 
 
+# What a font was asked for, and its handle.
+MadeFont = tuple[tuple[FontRequest, float | None], Handle]
+
+
 class Fallback:
     """Draws EMF+ records on a ``Recorder`` as GDI+ does, keeping its brushes from one to the next.
 
@@ -518,7 +522,7 @@ class Fallback:
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
         self._stock: dict[int, Handle] = {}
-        self._font: tuple[tuple[FontRequest, float | None], Handle] | None = None
+        self._font: MadeFont | None = None
         # Around the texts, whose letters can go beyond the bounds that are recorded for them.
         self._texts: Box | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
@@ -608,15 +612,23 @@ class Fallback:
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
+        fonts: list[MadeFont | None] = []
+        played = False
         for record in records:
             self.started = player.started
             if isinstance(record, fixed.GetDC):
+                if played and self.as_windows:
+                    continue  # GDI has had the device context for the last drawing, a metafile, already.
                 self.lend()
                 player.started = False
                 continue
+            if self.as_windows:
+                self._keep_font(len(player.saved), fonts)
+            if isinstance(record, (fixed.Restore, fixed.EndContainer)):
+                continue
             if isinstance(record, DrawnBitmap):
                 self._drawn_bitmap(record)
-                player.started, self.clipped = self.started, None
+                player.started, self.clipped, played = self.started, None, False
                 continue
             chosen = (player.gdi.selected.get(item.kind, item) for item in (self.pen, self.brush, self.font))
             self.pen, self.brush, self.font = chosen
@@ -625,14 +637,26 @@ class Fallback:
                 if isinstance(image, Bitmap):
                     if changed := self.changed_image(record, image, effect, player.state):
                         self.draw_bitmap(*changed, player.state, player.objects)
-                    player.started, self.clipped = self.started, None
+                    player.started, self.clipped, played = self.started, None, False
                     continue
             self.draw(record, player.state, player.objects)
+            played = isinstance(player.objects.get(getattr(record, "image", None), Image), MetafileImage)
             player.started, self.clipped = self.started, None
+        self._keep_font(0, fonts)
         made, saves = self._font, self.saves
         self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within = before
         self.surface = outer
         return saves, made and made[1]
+
+    def _keep_font(self, depth: int, outer: list[MadeFont | None]) -> None:
+        """Go to the font of the state at this depth: each saved state has its own, which Windows deletes with it."""
+        while len(outer) < depth:
+            outer.append(self._font)
+            self._font = None
+        while len(outer) > depth:
+            if self._font is not None:
+                self.gdi.delete_object(self._font[1])
+            self._font = outer.pop()
 
     # The device context
 
@@ -817,8 +841,9 @@ class Fallback:
                 self.gdi.delete_object(hatch)
             return
         colour = self._prepare(color)
-        with self._clip(state, box, end=inner if self.as_windows and _level(color) != OPAQUE else None):
-            if _level(color) == OPAQUE:
+        even = _level(color) == OPAQUE
+        with self._clip(state, inner if self.as_windows and not even else box):
+            if even:
                 with self._scaled(scale):
                     self.gdi.select_object(
                         self.stock(WHITE_BRUSH) if colour == white and not self._made else self._solid(colour)
@@ -843,16 +868,17 @@ class Fallback:
 
     # Figures
 
-    def _path(self, figures) -> None:
-        """Draw figures into a path."""
+    def _path(self, figures, *, shut: bool = False) -> None:
+        """Draw figures into a path. ``shut`` tells if a line closes the only one."""
         self.gdi.begin_path()
-        self._trace(figures)
+        self._trace(figures, shut=shut)
         self.gdi.end_path()
 
-    def _trace(self, figures) -> None:
+    def _trace(self, figures, *, shut: bool = False) -> None:
         gdi = self.gdi
         for points, types, closed in figures:
-            if len(figures) == 1 and len(points) > 1 and all(kind & KIND == BEZIER for kind in types[1:]):
+            alone = len(figures) == 1 and len(points) > 1 and not shut
+            if alone and all(kind & KIND == BEZIER for kind in types[1:]):
                 gdi.poly_bezier(points)
                 break
             gdi.move_to(*points[0])
@@ -1473,9 +1499,12 @@ class Fallback:
                 raise UnsupportedOperation(
                     "No GDI records for a dual file yet: an inset pen with dashes or several lines"
                 )
-            polygons = aliased.inset_area(outline, style, stage)
-            area = polygons and (
-                polyline(((x / SCALE, y / SCALE) for x, y in _joined(points)), closed=True) for points in polygons
+            parts = aliased.inset_area(outline, style, stage)
+            area = parts and (
+                part
+                if isinstance(part, Outline)
+                else polyline(((x / SCALE, y / SCALE) for x, y in _joined(part)), closed=True)
+                for part in parts
             )
         else:
             area = aliased.stroke_area(outline, style, stage)
@@ -1542,6 +1571,7 @@ class Fallback:
     def _stroked(self, lines: _Lines) -> None:
         figures = lines.figures()
         points, types, closed = figures[0]
+        shut = len(figures) == 1 and closed and lines.outline.curved and points[0] != points[-1]
         if len(figures) > 1 and not lines.outline.curved:
             every = tuple(points for points, _, _ in figures)
             if not any(closed for _, _, closed in figures):
@@ -1551,8 +1581,8 @@ class Fallback:
             else:
                 for points, _, closed in figures:
                     self.gdi.polygon(_shut(points)) if closed else self.gdi.polyline(points)
-        elif len(figures) > 1 or len({kind & KIND for kind in types[1:]}) > 1:
-            self._path(figures)
+        elif len(figures) > 1 or len({kind & KIND for kind in types[1:]}) > 1 or shut:
+            self._path(figures, shut=shut)
             self.gdi.stroke_path()
         elif lines.outline.curved:
             self.gdi.poly_bezier(points)
@@ -1591,6 +1621,11 @@ class Fallback:
             format = objects.get(record.format, StringFormat)
             characters = record.text
             first, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
+            if not self.as_windows and any(isinstance(item, Rule) for item in items):
+                # The lines as GDI+ draws them, which can be longer than those that it records.
+                _, others, _ = placed_string(self.engine, record, format, font, stage, mode, page)
+                items = [item for item in items if not isinstance(item, Rule)]
+                items += [item for item in others if isinstance(item, Rule)]
             if box is not None:
                 clip = state.clip.set_rectangle(box, CombineMode.INTERSECT, coordinates.matrix)
                 boxed = replace(state, clip=clip)
@@ -1882,8 +1917,10 @@ class Fallback:
         gdi.set_background_mode(1)
         gdi.set_text_color(color)
         gdi.set_text_alignment(TA_BASELINE)
-        # Windows makes a font again for another size, even one that comes to the same request.
-        asked = request, text.size if self.as_windows else None
+        asked = request, None
+        if self.as_windows:
+            # Windows makes one again for another size, even if it comes to the same request, but not for another hint.
+            asked = replace(request, quality=0), text.size
         if self._font is None or self._font[0] != asked:
             if self._font is not None:
                 gdi.delete_object(self._font[1])
@@ -2149,8 +2186,8 @@ class Fallback:
         if not self.as_windows and exact:
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
-        if (limits & Area((left - 1, top - 1, right + 1, bottom + 1))).empty:
-            return  # GDI+ still writes an image that only touches the clip.
+        if not limits.overlaps(pixels_around(bounds(matrix.transform(area.corners), IDENTITY))):
+            return
         rows = turned_rows(source, area, matrix, attributes, pixel_offset=coordinates.pixel_offset)
         if copied := self._copied(state, box):
             rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
@@ -2513,7 +2550,7 @@ class _Conversion:
             moved, made = changed
             if self.as_windows:  # It writes that drawing, too, so that a player draws both.
                 (named,) = self.places.use(moved)
-                slot, objects = self.places.add(written(made, self.header.version, as_windows=True), once=False)
+                slot, objects = self.places.add(written(made, self.header.version, as_windows=True))
                 self.places.touch(record.image)
                 self.writer.add(*objects, replace(named, image=slot))
             self.writer.gdi(*self.fallback.draw_bitmap(moved, made, state, player.objects))
@@ -2552,7 +2589,7 @@ class _Conversion:
             return
         path, region = (written(value, self.header.version, as_windows=True) for value in self.fallback.clipped)
         self.fallback.clipped = None
-        slot, objects = self.places.add(path, once=False)
+        slot, objects = self.places.add(path, owner="clip path")
         self.writer.add(*objects, fixed.SetClipPath(path=slot, combine=CombineMode.INTERSECT))
         slot, objects = self.places.add(region, once=True)
         self.writer.add(*objects, fixed.SetClipRegion(region=slot, combine=CombineMode.REPLACE))

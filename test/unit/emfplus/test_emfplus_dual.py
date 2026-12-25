@@ -82,6 +82,8 @@ FONTS = FontCollection(
 )
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 OWN_FONTS = {
+    "held-239": ("composite.ttf",),
+    "held-330": ("layout.ttf",),
     "text-shaped-turned": ("layout.ttf",),
     "text-shaped-units": ("layout.ttf",),
     "text-shaped-upright": [f"upright-vert{table}.ttf" for table in ("", "-gdef", "-gpos", "-gsub", "-kern")],
@@ -104,13 +106,15 @@ STARTS = (
         "veiled-49": 44,
         "veiled-27": 1,
         "held-245": 5,
+        "held-330": 11,
         "again-21": 1,
         "held-349": 3,
         "held-213": 15,
         "held-228": 15,
         "held-230": 13,
+        "held-261": 11,
     }
-    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16"), 1)
+    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16", "left-19", "left-21"), 1)
 )
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
@@ -460,7 +464,7 @@ def test_a_destination_is_cut_with_its_source(length, first, last, size, expecte
     assert cut_axis(length, first, last, size) == expected
 
 
-def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_longest():
+def test_the_clip_paths_of_turned_images_take_one_place():
     recorder = Recorder()
     matrix = 0.0, 1.0, -1.0, 0.0, 50.0, 0.0
     for left in range(40):
@@ -474,7 +478,7 @@ def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_lo
             objects[record.object_id] = record.object_type
         elif isinstance(record, (DrawImage, DrawImagePoints)):
             drawn.append(objects[record.image])
-    assert len(objects) > 40
+    assert objects == {0: ObjectType.IMAGE, 1: ObjectType.PATH, 2: ObjectType.REGION}
     assert drawn == [ObjectType.IMAGE] * 40
 
 
@@ -1127,6 +1131,26 @@ def test_a_line_under_text_goes_through_the_transform():
     assert abs(left - text.x) < 1 and right > text.x + 20
 
 
+@pytest.mark.parametrize("style", (FontStyle.UNDERLINE, FontStyle.STRIKEOUT))
+def test_a_line_is_as_long_as_the_one_that_gdi_plus_draws(style):
+    """It records a shorter one, as wide as the text is before it is hinted."""
+
+    def draw(recorder, font, format):
+        font = replace(font, style=FontStyle.BOLD | style, em_size=13.0)
+        recorder.draw_string("illi illi illi", font, (4, 4, 0, 0), 0xFF000000, format)
+
+    def length(metafile):
+        (line,) = (record for record in metafile.records if isinstance(record, emf.variable.Polyline16))
+        return (line.points[1][0] - line.points[0][0]) / 16
+
+    metafile, _, _ = drawn(draw)
+    rights = [image.point(lambda level: 255 * (level < 128)).getbbox()[2] for image in halves(metafile)]
+    assert abs(rights[0] - rights[1]) <= 1
+    recorder = Recorder(dual=True, as_windows=True)
+    draw(recorder, Font(9.0, UnitType.PIXEL, 0, "Liberation Sans"), StringFormat())
+    assert length(metafile) > length(recorder.metafile()) + 1
+
+
 def test_clusters_are_on_their_own_where_a_glyph_is_off_the_line():
     def draw(text):
         return lambda recorder, font, format: recorder.draw_string(text, font, (0, 0, 0, 0), 0xFF000000, format)
@@ -1267,6 +1291,64 @@ def test_half_transparent_text_in_a_metafile_has_records():
     recorder = Recorder(dual=True)
     recorder.draw_image(image, (0, 0, 100, 100))
     assert recorder.metafile().records
+
+
+def saved(recorder, draw):
+    state = recorder.save()
+    draw()
+    recorder.restore(state)
+
+
+def contained(recorder, draw):
+    state = recorder.begin_container()
+    draw()
+    recorder.end_container(state)
+
+
+@pytest.mark.parametrize(
+    "way, as_windows, by_default",
+    (
+        (lambda recorder, draw: draw(), "+30 -30 +20 -20", "+30 -30 +20 -20"),
+        (saved, "+30 +20 -20 +20 -20 -30", "+30 -30 +20 -20"),
+        (contained, "+30 +20 -20 +20 -20 -30", "+30 -30 +20 -20"),
+    ),
+)
+def test_a_state_of_a_metafile_in_a_dual_file_has_its_own_font(way, as_windows, by_default):
+    """Windows deletes it with the state, but not the font of the state around it."""
+    inner = Recorder()
+
+    def draw(size=20.0):
+        font = Font(size, UnitType.PIXEL, 0, "Liberation Sans")
+        inner.draw_string("FL", font, (0, 0, 0, 0), 0xFF000000, StringFormat())
+
+    draw(30.0)
+    way(inner, draw)
+    way(inner, draw)
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+    for how, expected in ((True, as_windows), (False, by_default)):
+        recorder = Recorder(dual=True, as_windows=how)
+        recorder.draw_image(image, (0, 0, 100, 100))
+        fonts, seen = {}, []
+        for record in recorder.metafile().records:
+            if isinstance(record, ExtCreateFontIndirectW) and record.font.height < 0:
+                fonts[record.object_index] = -record.font.height
+                seen.append(f"+{-record.font.height}")
+            elif isinstance(record, emf.fixed.DeleteObject) and record.object_index in fonts:
+                seen.append(f"-{fonts.pop(record.object_index)}")
+        assert " ".join(seen) == expected
+
+
+def test_windows_keeps_a_font_for_another_hint():
+    inner = Recorder()
+    for hint in (TextRenderingHint.ANTIALIAS, TextRenderingHint.CLEAR_TYPE_GRID_FIT):
+        inner.set_text_rendering_hint(hint)
+        sentence("FL")(inner, Font(20.0, UnitType.PIXEL, 0, "Liberation Sans"), StringFormat())
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+    for as_windows, qualities in ((True, [4]), (False, [4, 5])):
+        recorder = Recorder(dual=True, as_windows=as_windows)
+        recorder.draw_image(image, (0, 0, 100, 100))
+        fonts = [r.font for r in recorder.metafile().records if isinstance(r, ExtCreateFontIndirectW)]
+        assert [font.quality for font in fonts if font.height < 0] == qualities
 
 
 def test_white_in_a_metafile_has_a_brush_of_its_own():

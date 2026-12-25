@@ -121,6 +121,8 @@ def font_form(font, simple, preparation, places, lose):
     """
     mapping, per_pixel = places.mapping, places.units.per_pixel
     try:
+        if preparation.stands_upright():
+            return simple, (abs(float(mapping.linear_scale[0])), 0.0)
         request, face, em = preparation.device_em()
     except UnsupportedOperation:
         em = None

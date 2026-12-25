@@ -468,6 +468,15 @@ class TextRealization:
         along = float(m11) * cosine - float(m21) * sine, float(m12) * cosine - float(m22) * sine
         return request, face, (across, up, along)
 
+    def stands_upright(self):
+        """Whether the selected font's text stays level though the page is turned."""
+        return self.mapping.rotated and self._selected()[2] == 0
+
+    def em_height(self):
+        """The height of an em of the selected font in logical units."""
+        request, face, _ = self._selected()
+        return self._logical_em(request, face)[0]
+
     def _stand_ins(self, request, face, characters):
         """The face drawing each character that an outline ``face`` lacks under a transform, and its font request.
 
