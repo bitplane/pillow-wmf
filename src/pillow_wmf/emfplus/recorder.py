@@ -361,19 +361,21 @@ class Recorder:
         frame = self._frame if self._frame is not None else gdi.frame(self.bounds)
         # What the GDI recorder adds to its own records at the end closes this file too.
         ending = gdi.metafile(frame=frame).records[len(gdi.records) :]
-        records = (*self._writer.records(self._reaching()), *ending)
+        reaching, bounds = self._reaching()
+        records = (*self._writer.records(reaching), *ending)
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
-        result = Metafile.build(records, bounds=self.bounds, frame=frame, device=self.device, description=description)
+        result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
         return with_fallback(result, fonts=self.fonts, as_windows=self._as_windows) if self._dual else result
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
         return self.metafile(description=description).to_bytes()
 
-    def _reaching(self) -> tuple:
-        """A transfer that changes nothing, by which GDI+ makes GDI find the bounds."""
+    def _reaching(self) -> tuple[tuple, Box]:
+        """A transfer that changes nothing, by which GDI+ makes GDI find the bounds, and what they are with it."""
+        bounds = self.bounds
         if not self._as_windows or self._drawn is None:
-            return ()
+            return (), bounds
         left, top, right, bottom = self._drawn
         values = dict.fromkeys(gdi_bitmaps.BitBlt.fields, 0) | {
             "bounds_left": left,
@@ -391,30 +393,28 @@ class Recorder:
         transfer = gdi_bitmaps.BitBlt(**values, data=b"")
         undone = self._left.undone(as_windows=True)
         if self._gdi is not None:
-            transfer = self._placed(transfer, undone)
-        return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)
+            transfer, bounds = self._placed(transfer, undone)
+        return (gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)), bounds
 
-    def _placed(self, transfer: gdi_bitmaps.BitBlt, undone: tuple) -> gdi_bitmaps.BitBlt:
+    def _placed(self, transfer: gdi_bitmaps.BitBlt, undone: tuple) -> tuple[gdi_bitmaps.BitBlt, Box]:
         """The transfer with its bounds under the clip, the layout and the world transform that the program left.
 
-        They come from its records, as a replayed file is drawn with a state of its own.
+        They come from its records, as a replayed file is drawn with a state of its own. The other
+        bounds are those of the header, which count it. They are not kept for a later file.
         """
         gdi = self._gdi
-        before = len(gdi.records)
-        gdi.save_dc()
-        for record in undone:
-            follow(gdi, record)
-        gdi.set_layout(self._left.layout)
-        gdi.set_graphics_mode(GM_ADVANCED)
-        gdi.set_world_transform(*self._left.world)
-        gdi.set_map_mode(MM_TEXT)
-        gdi.set_viewport_origin(0, 0)
-        gdi.set_window_origin(0, 0)
-        gdi.pat_blt(transfer.x, transfer.y, transfer.width, transfer.height, transfer.rop)
-        bounds = {name: value for name, value in vars(gdi.records[-1]).items() if name.startswith("bounds_")}
-        gdi.restore_dc(-1)
-        del gdi.records[before:]
-        return replace(transfer, **bounds)
+        with gdi.trial():
+            for record in undone:
+                follow(gdi, record)
+            gdi.set_layout(self._left.layout)
+            gdi.set_graphics_mode(GM_ADVANCED)
+            gdi.set_world_transform(*self._left.world)
+            gdi.set_map_mode(MM_TEXT)
+            gdi.set_viewport_origin(0, 0)
+            gdi.set_window_origin(0, 0)
+            gdi.pat_blt(transfer.x, transfer.y, transfer.width, transfer.height, transfer.rop)
+            bounds = {name: value for name, value in vars(gdi.records[-1]).items() if name.startswith("bounds_")}
+            return replace(transfer, **bounds), self.bounds
 
     def _ready(self, call: str = "play") -> None:
         if self._lent:
