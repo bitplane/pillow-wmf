@@ -10,11 +10,13 @@ outside which the pixels of a path do not matter. They are left out there.
 """
 
 from dataclasses import dataclass, replace
+from math import ceil, floor
 
 from ..budget import charge_painting, recall
 from ..constants import ALTERNATE, WINDING
 from ..geometry import coverage_bands
-from .areas import BAND_WORK, EMPTY, UNLIMITED, Area, Box
+from ..world import Transform
+from .areas import BAND_WORK, EMPTY, REACH, UNLIMITED, Area, Box
 from .constants import CombineMode, RegionNodeType
 from .outline import Outline, path_outline, rectangle
 from .paths import Path
@@ -23,6 +25,8 @@ from .scan import fill, flattened, polygons
 from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, f32, pixel_edge, sixteenth, sub
 
 NEAREST, LARGEST = -4194304.0, 8388608.0  # Rectangles of GDI+'s regions begin at and extend to this at most.
+FEW_ROWS = 1 << 16  # Of a target. A window that is higher is looked at only where the rows change.
+MARGIN = 4096  # Around a picture, pixels that a reader could still show are at least this many.
 MOVE_WORK = 8  # What transforming or moving a point counts as, in painted pixels.
 
 
@@ -131,11 +135,11 @@ def figures_area(outline: Outline, matrix: Matrix, window: Box) -> Area:
     if len(figures) == 1 and (corners := _upright(figures[0])) is not None:
         return Area.rectangle(*(value + 15 >> 4 for value in corners))
     charge_painting(sum(map(len, figures)))
-    if window != UNLIMITED.box:
+    if window[3] - window[1] <= FEW_ROWS:
         return Area.rows(fill(figures, outline.winding, window))
     mode = WINDING if outline.winding else ALTERNATE
     return recall(
-        ("clip", tuple(map(tuple, figures)), mode),
+        ("clip", tuple(map(tuple, figures)), window, mode),
         lambda: Area.banded(coverage_bands(figures, *window, fill_mode=mode)),
         lambda area: sum(map(len, figures)) + area.size // 8,
     )
@@ -267,17 +271,43 @@ class Clipping:
     area: Area
     shape: Shape = RegionNodeType.INFINITE
     inner: Area = UNLIMITED  # The pixels of the shape, as far as the outer area can show them.
+    picture: Box | None = None  # What can be seen, if the outer area doesn't tell.
 
     @classmethod
-    def within(cls, outer: Area) -> "Clipping":
-        return cls(outer, outer)
+    def within(cls, outer: Area, picture: Box | None = None) -> "Clipping":
+        """The clip of a target. For one without limits, the pixels of paths end some way around the ``picture``."""
+        return cls(outer, outer, picture=picture)
+
+    def nested(self, fit: Transform, around: Transform | None = None) -> "Clipping":
+        """The clip without limits of a metafile that is drawn in this picture with pixels of its own.
+
+        ``fit`` takes them to the device, and ``around`` those of this clip, if they are others.
+        """
+        back = Matrix(*fit).inverse()
+        if self.picture is None or back is None:
+            return Clipping.within(UNLIMITED)
+        left, top, right, bottom = self.picture
+        corners = (left, top), (right, top), (left, bottom), (right, bottom)
+        if around is not None:
+            corners = Matrix(*around).transform(corners)
+        columns, rows = zip(*back.transform(corners), strict=True)
+        box = min(columns), min(rows), max(columns), max(rows)
+        # A size that is not a number fails here, too.
+        if not all(abs(edge) < REACH for edge in box):
+            return Clipping.within(UNLIMITED)
+        return Clipping.within(UNLIMITED, (floor(box[0]), floor(box[1]), ceil(box[2]), ceil(box[3])))
+
+    @property
+    def window(self) -> Box:
+        """The box outside which the pixels of a path do not matter."""
+        return (self.outer if self.picture is None else self.outer & Area(_around(self.picture))).box
 
     def contain(self) -> "Clipping":
         """The clip that a container begins with."""
-        return Clipping(self.outer & self.inner, self.area)
+        return Clipping(self.outer & self.inner, self.area, picture=self.picture)
 
     def reset(self) -> "Clipping":
-        return Clipping.within(self.outer)
+        return Clipping(self.outer, self.outer, picture=self.picture)
 
     def limit(self, area: Area) -> "Clipping":
         """Leave only these pixels of the target, also to the records that follow."""
@@ -290,11 +320,11 @@ class Clipping:
         return sum(area.size for key, area in ours.items() if key not in theirs)
 
     def _with(self, shape: Shape, inner: Area) -> "Clipping":
-        return Clipping(self.outer, inner & self.outer, shape, inner)
+        return Clipping(self.outer, inner & self.outer, shape, inner, self.picture)
 
     def _combine(self, shape: Shape, mode: int) -> "Clipping":
         """Combine a shape with the one there is. If GDI+ can make no pixels of it, there is no clip any more."""
-        window = self.outer.box
+        window = self.window
         try:
             if mode == CombineMode.REPLACE:
                 return self._with(shape, shape_area(shape, window))
@@ -337,7 +367,13 @@ class Clipping:
         if not (across or down):
             return self._with(self.shape, self.inner)
         shape = _moved(self.shape, (across, down))
-        return self._with(shape, shape_area(shape, self.outer.box))
+        return self._with(shape, shape_area(shape, self.window))
+
+
+def _around(picture: Box) -> Box:
+    left, top, right, bottom = picture
+    across, down = max(MARGIN, right - left), max(MARGIN, bottom - top)
+    return left - across, top - down, right + across, bottom + down
 
 
 def _simplified(mode: int, before: Shape, last: Shape) -> Shape | None:
