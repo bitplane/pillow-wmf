@@ -198,6 +198,7 @@ class GdiPlusRecords:
         if (
             extent not in (None, size)
             and min(size) > 1
+            and rows  # GDI draws nothing of a bitmap without any.
             and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS
             and self.interpolation != dib_scaling.LEFT_TO_GDI
         ):

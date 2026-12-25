@@ -138,6 +138,7 @@ class Line(Layout):
         if self.leading:
             self.height = add(f32(self.size * 0.125), self.height)
         self.hotkey = None
+        self.letters = characters
         glyphs = self.font.cmap(characters)
         if format.hotkey_prefix and not self._remove_hotkeys(glyphs):
             return False
@@ -166,12 +167,14 @@ class Line(Layout):
             return True
         if at == len(characters) - 1:
             glyphs.pop()
+            self.letters = characters[:at]
             return True
         if characters[at + 1] != "&":
             self.hotkey = at
         if characters.find("&", at + 2) >= 0:
             return False
         del glyphs[at]
+        self.letters = characters[:at] + characters[at + 1 :]
         return True
 
     def _slack(self, alignment: int, leading: float, trailing: float) -> int:
@@ -269,12 +272,18 @@ class Line(Layout):
             if styles & style:
                 yield self.rule(self.font, line, start, end)
 
+    def _placed(self, glyphs: tuple[int, ...], points: Sequence[PointF], first: int) -> Drawn:
+        placed = self.font.text.placed(glyphs, points)
+        placed.characters, placed.clusters = self.letters[first : first + len(glyphs)], range(len(glyphs))
+        placed.every, placed.shown, placed.track = glyphs, range(len(glyphs)), points
+        return placed
+
     def _nominal(self, format: StringFormat) -> list[Drawn]:
         """Glyphs at unrounded advances."""
         x, y = self._baseline()
         widths = [f32(f32(width * self.scale) * 2.0**-16) for width in self.advances]
         points = [(x, y) for x in accumulate(widths[:-1], add, initial=x)]
-        return [self.font.text.placed(tuple(self.glyphs), points), *self._styled(format, points, widths, 0)]
+        return [self._placed(tuple(self.glyphs), points, 0), *self._styled(format, points, widths, 0)]
 
     def _fitted(self, format: StringFormat) -> list[Drawn]:
         """Glyphs at whole pixels."""
@@ -289,7 +298,7 @@ class Line(Layout):
         glyphs = tuple(self.glyphs[first : first + len(widths)])
         if not glyphs:
             return []
-        return [self.font.text.placed(glyphs, points), *self._styled(format, points, list(map(float, widths)), first)]
+        return [self._placed(glyphs, points, first), *self._styled(format, points, list(map(float, widths)), first)]
 
     def _adjusted(self, pixels: list[int]) -> tuple[int, int, list[int]]:
         """Advances that sum up to the unrounded length, or nearly.

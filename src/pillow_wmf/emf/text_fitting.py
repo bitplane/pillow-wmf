@@ -6,7 +6,8 @@ or the language pack lays it out, and a replay by the advances.
 """
 
 from collections import Counter
-from itertools import pairwise
+from dataclasses import replace
+from itertools import pairwise, zip_longest
 from math import ceil, hypot
 
 PROBE = 32  # Pixels
@@ -22,6 +23,7 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1):
     followed by its rise, which stays.
     """
     layout = replay(advances)
+    drawn = _in_order(drawn, layout)
     # Where the blank ones are right as well there is no need to look which show, for which they'd have to be drawn.
     if not drawn.glyphs or any(
         _score(_misses(_places(drawn, blank=blank), _places(layout, blank=blank)))[0] <= 1 for blank in (True, False)
@@ -85,6 +87,35 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1):
             break
         best, kept = found, layout
     return best[1], kept
+
+
+def distances(drawn, layout):
+    """How far each letter of a layout lies from the same one as it is ``drawn``, or None if they are others."""
+    drawn = _in_order(drawn, layout)
+    if [glyph.index for *_, glyph in drawn.glyphs] != [glyph.index for *_, glyph in layout.glyphs]:
+        drawn, layout = (
+            replace(each, glyphs=tuple(entry for entry in each.glyphs if _shows(entry[2]))) for each in (drawn, layout)
+        )
+        drawn = _in_order(drawn, layout)
+    for (*_, one), (*_, other) in zip_longest(drawn.glyphs, layout.glyphs, fillvalue=(None,)):
+        # The first glyph stands for what a font lacks, and is a box or nothing.
+        if one is None or other is None or one.index != other.index or not one.index and _shows(one) != _shows(other):
+            return None
+    return _misses(*(_places(each, ends=False, blank=True) for each in (layout, drawn)))
+
+
+def _in_order(drawn, layout):
+    """What is ``drawn`` with its glyphs in the order in which a ``layout`` has the same ones, if it does."""
+    order, wanted = ([glyph.index for *_, glyph in each.glyphs] for each in (drawn, layout))
+    if order == wanted or Counter(order) != Counter(wanted):
+        return drawn
+    # The same letter comes as often in both, one after the other along the line.
+    ours, theirs = (
+        sorted(range(len(order)), key=lambda place: (each.glyphs[place][2].index, *each.glyphs[place][:2]))
+        for each in (drawn, layout)
+    )
+    placed = dict(zip(theirs, ours, strict=True))
+    return replace(drawn, glyphs=tuple(drawn.glyphs[placed[place]] for place in range(len(order))))
 
 
 def _in_a_row(layout, all_wider, ever_wider, wider, ends):

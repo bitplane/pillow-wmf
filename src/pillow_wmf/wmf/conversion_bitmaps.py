@@ -515,6 +515,7 @@ class Transfers:
         mapping = mapping or self.dc.mapping
         x, y = mapping.viewport_origin
         mapping = replace(mapping, viewport_origin=(x - origin[0], y - origin[1]))
+        context._font_xform = self.dc._font_xform
         context._state = replace(self.dc.state, mapping=mapping, clip=_moved_clip(clip, origin))
         if stretch is not None:
             context._state.stretch_mode = stretch

@@ -30,7 +30,8 @@ from ..limits import DEFAULT_LIMITS, Limits
 from ..mapping import ReferenceDevice
 from ..numeric import float32
 from ..options import check_options
-from ..playback import PlaybackError
+from ..playback import Omission, PlaybackError
+from ..system_fonts import SystemFontCollection
 from ..text import FontCollection
 from . import drawing, fixed
 from .brushes import Brush, SolidBrush
@@ -299,15 +300,17 @@ class Recorder:
     ``dpi`` and ``display`` say of the device what ``Writer`` says of them.
     ``frame`` is the picture frame in 0.01 mm, and is found from the bounds if
     there is none. It is given first since a region without an end stops there.
-    ``fonts`` lay out texts, only for their bounds. ``limits`` are for the
-    metafiles that it has to read, and for making the GDI records of ``dual``.
+    ``fonts`` lay out texts, for their bounds and the GDI records of a ``dual``
+    file, which has those of the system by default. ``limits`` are for the
+    metafiles that it has to read, and for making those GDI records.
 
     With ``as_windows`` the file is what Windows writes. Without it, equal
     objects share a slot, points and bitmaps keep the form they are given in,
     and what only makes GDI find the bounds is left out.
 
     A ``dual`` file also has GDI records of the drawing, for programs that don't
-    know EMF+. ``metafile`` makes them, and refuses a drawing for which it can't.
+    know EMF+. ``metafile`` makes them, and refuses a drawing for which it can't,
+    or puts it into a list of ``omissions`` and leaves it without them.
     They show what the EMF+ records do, also where those of Windows don't.
 
     What GDI+ takes but does not draw, like an empty path or the restoring of
@@ -345,6 +348,8 @@ class Recorder:
         self._token = 0  # The last one given
         self._drawn: Box | None = None  # The right and bottom edges are not in it.
         self.limits = limits if limits is not None else DEFAULT_LIMITS
+        if dual and fonts is None:
+            fonts = SystemFontCollection()
         self.fonts = fonts
         self.text = TextEngine(fonts if fonts is not None else FontCollection())
         self._gdi: GdiRecorder | None = None
@@ -364,8 +369,9 @@ class Recorder:
         return EMPTY_BOX if box is None else box
 
     @_call()
-    def metafile(self, *, description: str | None = None) -> Metafile:
+    def metafile(self, *, description: str | None = None, omissions: list[Omission] | None = None) -> Metafile:
         """The file so far. More can be recorded afterwards, for another one."""
+        check_options(omissions=omissions)
         gdi = self._gdi if self._gdi is not None else GdiRecorder(device=self.device)
         frame = self._frame if self._frame is not None else gdi.frame(self.bounds)
         # What the GDI recorder adds to its own records at the end closes this file too.
@@ -377,10 +383,12 @@ class Recorder:
         result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
         if not self._dual:
             return result
-        return with_fallback(result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows)
+        return with_fallback(
+            result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows, omissions=omissions
+        )
 
-    def to_bytes(self, *, description: str | None = None) -> bytes:
-        return self.metafile(description=description).to_bytes()
+    def to_bytes(self, *, description: str | None = None, omissions: list[Omission] | None = None) -> bytes:
+        return self.metafile(description=description, omissions=omissions).to_bytes()
 
     def _reaching(self) -> tuple[tuple, Box]:
         """A transfer that changes nothing, by which GDI+ makes GDI find the bounds, and what they are with it."""

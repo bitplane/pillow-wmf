@@ -197,11 +197,13 @@ class Canvas:
         if not self.started:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            undone = self.left.undone(self.as_windows)
+            undone = self.left.undone(self.as_windows, within=self.within is not None)
             if self.as_windows:
                 for record in undone:
                     follow(self.gdi, record)
             self.gdi.records += undone
+            if self.within and not self.as_windows:
+                self.within.gdi.undo()
             self.saves += 1
             self.started = True
 
@@ -223,17 +225,21 @@ class Canvas:
             return
         self.gdi.save_dc()
         self._limit(clip.area, clip.shape, end or box)
-        yield
-        self.gdi.restore_dc(-1)
+        try:
+            yield
+        finally:
+            self.gdi.restore_dc(-1)
 
     @contextmanager
     def _saved(self, state: State, box: Box) -> Iterator[None]:
         """Save the device context for one more clip in a box, unless ``_clip`` has done so."""
         if whole := state.clip.area.encloses(box):
             self.gdi.save_dc()
-        yield
-        if whole:
-            self.gdi.restore_dc(-1)
+        try:
+            yield
+        finally:
+            if whole:
+                self.gdi.restore_dc(-1)
 
     def _limit(self, area: Area, shape: Shape | None, box: Box | None = None) -> None:
         """Clip to an area, by its path if it is that of only one, or by its pixels.
@@ -272,9 +278,11 @@ class Canvas:
         mode = self.gdi.mapping.graphics_mode  # That of a metafile around the drawing stays.
         self.gdi.set_graphics_mode(GM_ADVANCED)
         self.gdi.modify_world_transform(1 / scale, 0, 0, 1 / scale, 0, 0, MWT_LEFTMULTIPLY)
-        yield
-        self.gdi.modify_world_transform(scale, 0, 0, scale, 0, 0, MWT_LEFTMULTIPLY)
-        self.gdi.set_graphics_mode(mode)
+        try:
+            yield
+        finally:
+            self.gdi.modify_world_transform(scale, 0, 0, scale, 0, 0, MWT_LEFTMULTIPLY)
+            self.gdi.set_graphics_mode(mode)
 
     def stock(self, index: int) -> Handle:
         if index not in self._stock:
@@ -284,14 +292,18 @@ class Canvas:
     @contextmanager
     def _without_pen(self) -> Iterator[None]:
         self.gdi.select_object(self.stock(NULL_PEN))
-        yield
-        self.gdi.select_object(self.pen)
+        try:
+            yield
+        finally:
+            self.gdi.select_object(self.pen)
 
     @contextmanager
     def _fill_mode(self, winding: bool) -> Iterator[None]:
         self.gdi.set_polygon_fill_mode(WINDING if winding else ALTERNATE)
-        yield
-        self.gdi.set_polygon_fill_mode(self.kept.filling)
+        try:
+            yield
+        finally:
+            self.gdi.set_polygon_fill_mode(self.kept.filling)
 
     # Brushes
 

@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import replace
 from operator import index, is_
 
+from .constants import MM_ANISOTROPIC, MM_TEXT
+
 type Check = Callable[[object], object]
 
 # The widths GDI gives to integers, for signatures: any other is a signed one of 32 bits.
@@ -41,6 +43,17 @@ def integer(bits: int, *, signed: bool = False) -> Check:
         return value
 
     return check
+
+
+def mapping_mode(mode) -> int:
+    """The mode of a page in which a picture is to be, of those that a DC can be put into."""
+    try:
+        mode = integer(32, signed=True)(mode)
+    except (TypeError, ValueError) as error:
+        raise located(error, "mode") from None
+    if not MM_TEXT <= mode <= MM_ANISOTROPIC:
+        raise ValueError(f"Unknown mapping mode: {mode}")
+    return mode
 
 
 def number(value):
