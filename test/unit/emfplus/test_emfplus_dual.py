@@ -1116,6 +1116,16 @@ def test_thin_dashes_are_at_most_a_pixel_apart_in_both_halves(draw):
         assert ImageChops.lighter(image, other.filter(ImageFilter.MinFilter(3))).tobytes() == image.tobytes()
 
 
+@pytest.mark.parametrize("width", [1.0, 1.5, 1.9])
+@pytest.mark.parametrize("scale", [(20, 1), (1, 20), (1.9, 1)])
+def test_a_thin_pen_is_as_uneven_as_the_scale(scale, width):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.scale_world_transform(*scale)
+    corners = (10, 20), (50, 20), (50, 80), (10, 40)
+    recorder.draw_lines(Pen(width, SolidBrush(RED)), [(x / scale[0], y / scale[1]) for x, y in corners])
+    assert apart(recorder) < 5
+
+
 def test_a_thin_dashed_pen_keeps_its_width_under_a_scale():
     recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
     recorder.scale_world_transform(30.0, 30.0)
