@@ -343,7 +343,6 @@ def test_text_turns_with_the_transform(make, script):
 @pytest.mark.parametrize(
     ("name", "reason"),
     [
-        ("alpha-blend-24-800000", "alpha_blend"),
         ("text-surrogates", "code page"),
     ],
 )
@@ -355,6 +354,33 @@ def test_what_a_wmf_cannot_hold_is_reported(script, name, reason):
     wmf.from_emf(metafile, omissions=omissions)
     assert any(re.search(reason, omission.reason) for omission in omissions)
     wmf.from_emf(metafile, as_windows=True)  # Windows says nothing.
+
+
+@pytest.mark.parametrize("name", ["alpha-blend-32-1ff0000", "alpha-blend-24-800000", "alpha-blend-on-drawing"])
+def test_what_mixes_with_the_ground_is_written_in_its_final_colours(script, name):
+    metafile = Metafile.from_bytes(dict(script["cases"]())[name])
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
+
+
+def icon(script, size, *alphas):
+    """An AlphaBlend at (20, 30) of a blue picture of 16 by 16 pixels with a column for each alpha in turn."""
+    pixels = [((alphas[x % len(alphas)] * 0x01000001).to_bytes(4, "little")) for x in range(16)] * 16
+    info, bits = script["dib"](32, 16, 16, bits=b"".join(pixels))
+    return script["blit"]("AlphaBlend", 20, 30, *size, 0x1FF0000, 0, 0, info=info, bits=bits, tail=(16, 16))
+
+
+def test_an_icon_stays_sharp_in_a_larger_picture(make, script):
+    metafile = make(icon(script, (16, 16), 0, 128, 255))
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found, (800, 600)) == drawn(metafile, (800, 600))
+    assert found.placeable.inch > 3000
+
+
+def test_what_mixes_with_an_unknown_ground_is_dithered(make, script, monkeypatch):
+    metafile = make(icon(script, (16, 16), 128))
+    monkeypatch.setattr("pillow_wmf.wmf.conversion_ground.Ground.before", lambda *_: None)
+    colors = dict((color, count) for count, color in drawn(wmf.from_emf(metafile, embed=False)).getcolors())
+    assert colors == {(255, 255, 255): 200 * 150 - 128, (0, 0, 255): 128}
 
 
 def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():

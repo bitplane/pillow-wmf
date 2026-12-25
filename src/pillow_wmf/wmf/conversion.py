@@ -47,7 +47,9 @@ def from_emf(
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
-    refuses is such a loss. With ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
+    refuses is such a loss. A bitmap that AlphaBlend mixes with what is below gets the colours that it has on what the
+    picture draws before, on white paper. With ``as_windows`` the file is the one that Windows writes, without a word
+    about what it loses.
     """
     if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
         raise ValueError(f"Unknown mapping mode: {mode}")

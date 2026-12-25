@@ -119,6 +119,8 @@ class Target(RasterContext):
         self.lost = None  # The first thing that it was told.
         self.too_far = False  # Some number was too large for a WMF.
         self._page_box = None  # The pixels of the picture.
+        self.ground = None  # What it shows so far.
+        self.place = None  # The number of the record that is played, unless that is in a metafile within the EMF.
         self._state.mapping = Mapping.pixels(
             device=self.units.screen, graphics_mode=GM_ADVANCED, surface_width=self.units.screen.pixels[0]
         )
@@ -519,6 +521,7 @@ class Target(RasterContext):
 
     def start_nested(self):
         """A metafile within the EMF starts from a state of its own. Windows doesn't write all of it."""
+        self.place = None
         if self.as_windows:
             self.write(fixed.SetMapMode(self.units.mode))
             self.write(fixed.SaveDC())

@@ -63,18 +63,18 @@ def _color(pixel: int) -> int:
     return pixel & WHITE
 
 
-def color_bitmap(rows: Rows, *, image: bool = False) -> BitmapData:
-    """The colours of pixels, with a palette if there are few of them."""
+def color_bitmap(rows: Rows, *, image: bool = False, exact: bool = False) -> BitmapData:
+    """The colours of pixels, with a palette if there are few of them. With ``exact`` many are kept as they are."""
     color = _color if image else straight
-    return _bitmap([[color(pixel) for pixel in row] for row in rows], image)
+    return _bitmap([[color(pixel) for pixel in row] for row in rows], image, exact)
 
 
 def masked_bitmaps(
-    rows: Rows, *, image: bool = False, start: tuple[int, int] = (0, 0)
+    rows: Rows, *, image: bool = False, start: tuple[int, int] = (0, 0), exact: bool = False
 ) -> tuple[BitmapData, BitmapData]:
     """Where to paint pixels that are not opaque, in white, and their colours, with white where not to.
 
-    The dither begins at its column and row ``start``.
+    The dither begins at its column and row ``start``. With ``exact`` many colours are kept as they are.
     """
     column, line = start
     painted = [
@@ -86,11 +86,13 @@ def masked_bitmaps(
         [color(pixel) if kept else WHITE for pixel, kept in zip(row, places, strict=True)]
         for row, places in zip(rows, painted, strict=True)
     ]
-    return _dib(painted, 1, MASK_COLORS, 0), _bitmap(colors, image)
+    return _dib(painted, 1, MASK_COLORS, 0), _bitmap(colors, image, exact)
 
 
-def _bitmap(rows: list[list[int]], image: bool) -> BitmapData:
+def _bitmap(rows: list[list[int]], image: bool, exact: bool) -> BitmapData:
     palette = dict.fromkeys((BLACK, WHITE)) | dict.fromkeys(color for row in rows for color in row)
+    if len(palette) > 256 and exact:
+        return _dib(rows, 24, b"", 0)
     if len(palette) > 256:
         first = 3 if image else 0  # The row of the dither that an image starts with.
         return _dib(
@@ -124,6 +126,8 @@ def _dib(rows: list[list[int]], depth: int, palette: bytes, used: int) -> Bitmap
 def _packed(row: list[int], depth: int) -> bytes:
     if depth == 16:
         return pack(f"<{len(row)}H", *row)
+    if depth == 24:
+        return b"".join(color.to_bytes(3, "little") for color in row)
     count = 8 // depth
     row = [*row, *[0] * (-len(row) % count)]
     parts = (row[start::count] for start in range(count))
