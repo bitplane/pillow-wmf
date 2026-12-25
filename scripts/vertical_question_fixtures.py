@@ -1,8 +1,9 @@
 """Text for what nobody had asked Windows: replaced and low letters of vertical fonts, and mirrored parts of letters.
 
-At the top text in faces for vertical text: letters that a font replaces in three ways, then ideographs of a variable
-font whose tables disagree about their heights. In the middle a font whose cell is lower than its em, on its paper.
-Below them are letters whose parts are mirrored: level at two sizes, and turned.
+At the top text in faces for vertical text: letters that fonts replace in three ways, then ideographs of a variable
+font whose tables disagree about their heights. Below them
+are letters whose parts are mirrored: level at two sizes, and turned. At the lower left is a font whose cell is lower
+than its em, on its paper, level and in vertical text.
 """
 
 import sys
@@ -16,7 +17,7 @@ import parts_font
 from composite_fixtures import SQUARE, ink
 from moves_fixtures import BLACK, BOLD, CLEAR, GRAY, Sheet
 from vertical_axis_font import FAMILY as AXIS
-from vertical_font import LOW_CELL, REPLACED
+from vertical_font import BACK, CODED, LISTED, LOW_CELL
 
 from pillow_wmf.emf import Metafile, fixed
 
@@ -27,17 +28,18 @@ MIRRORED = "GHBC"
 
 def questions():
     sheet = Sheet()
-    sheet.cell(4, 24, BLACK, face=f"@{REPLACED}", height=20, run="ABCDE")
+    for x, face, run in ((4, BACK, "AC"), (52, LISTED, "AC"), (100, CODED, "A")):
+        sheet.cell(x, 24, BLACK, face=f"@{face}", height=20, run=run)
     sheet.records += fixed.SetBkMode(OPAQUE), fixed.SetBkColor(PAPER)
     for x, style in ((4, {}), (66, BOLD)):
         sheet.cell(x, 50, BLACK, face=f"@{AXIS}", height=20, run="\u4e00\u4e00", **style)
-    for x, face in ((84, LOW_CELL), (104, f"@{LOW_CELL}")):
-        sheet.cell(x, 24, BLACK, face=face, height=20, run="A")
+    for y, face in ((98, LOW_CELL), (122, f"@{LOW_CELL}")):
+        sheet.cell(2, y, BLACK, face=face, height=20, run="A")
     sheet.records.append(fixed.SetBkMode(TRANSPARENT))
     font = parts_font.FAMILY
     sheet.cell(2, 74, BLACK, face=font, height=20, run=MIRRORED[:3])
     sheet.cell(50, 74, BLACK, face=font, height=27, run=MIRRORED[:3])
-    for x, quality in ((30, BLACK), (60, GRAY), (90, CLEAR)):
+    for x, quality in ((50, BLACK), (80, GRAY), (110, CLEAR)):
         sheet.cell(x, 124, quality, 900, face=font, height=20, run=MIRRORED[:2])
     sheet.cell(98, 88, BLACK, 300, face=font, height=20, run=MIRRORED[:2])
     return Metafile.build(ink(*sheet.records), frame=(0, 0, 3200, 3200), device=SQUARE)

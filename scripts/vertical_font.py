@@ -23,7 +23,8 @@ OUTLINES = f"{VERTICAL} Outlines"
 OVER, OVER_CURVED = "Pillow WMF Over", "Pillow WMF Curved Over"
 LARGE, INSIDE = "Pillow WMF Large Box", "Pillow WMF Inside Box"
 LATIN_FIRST, JAPANESE_ONLY = f"{VERTICAL} Latin", f"{VERTICAL} Japanese"
-REPLACED, LOW_CELL = f"{VERTICAL} Replaced", f"{VERTICAL} Low"
+LOW_CELL = f"{VERTICAL} Low"
+BACK, LISTED, CODED = (f"{VERTICAL} {name}" for name in ("Back", "Listed", "Coded"))
 LATIN, JAPANESE, KOREAN = (1 << bit for bit in (0, 17, 19))
 # The numbers of glyphs of one byte.
 PADDED = 256
@@ -155,11 +156,11 @@ OUTLINE_METRICS = {
 }
 
 
-def outlines_font_bytes(family=OUTLINES, **metrics):
+def outlines_font_bytes(family=OUTLINES, *, glyphs=OUTLINE_GLYPHS, features=OUTLINE_FEATURES, **metrics):
     return font_bytes(
         family,
-        OUTLINE_GLYPHS,
-        OUTLINE_FEATURES,
+        glyphs,
+        features,
         pages=LATIN | JAPANESE,
         strikeout=(280, 50),
         cells={"ideograph": (940, 220), "kana": (800, 640), "comma.vert": (700, 40), "C.side": (700, 100)},
@@ -168,39 +169,21 @@ def outlines_font_bytes(family=OUTLINES, **metrics):
     )
 
 
-# Letters that lie down in vertical text, by replacements that a table says in three ways: how much further the number of
-# the other glyph is, a list of the others, and again how much further, but by less than nothing.
-REPLACED_GLYPHS = {
-    **{name: OUTLINE_GLYPHS[name] for name in (".notdef", "space", "A", "ideograph")},
-    "first.side": (None, 700, (0, 440, 640, 780)),
-    "B": (0x42, 600, (60, 0, 160, 700)),
-    "C": (0x43, 600, (60, 0, 260, 700)),
-    "D": (0x44, 600, (60, 0, 360, 700)),
-    "E": (0x45, 600, (60, 0, 460, 700)),
-    "last.side": (None, 700, (0, 640, 640, 780)),
+# The replacements of fonts like the one above: a glyph by the one before it, two glyphs by ones a different number
+# before them, and a glyph by one after it that has a character of its own. Windows loads none with several lookups.
+REPLACED = {
+    BACK: (("C.side", "C"), "sub C by C.side;"),
+    LISTED: (("C.side", "C", "comma.vert", "A", "comma"), "sub C by C.side; sub comma by comma.vert;"),
+    CODED: ((), "sub A by C;"),
 }
-REPLACED_FEATURES = """
-languagesystem DFLT dflt;
-languagesystem hani dflt;
-languagesystem latn dflt;
-lookup forward { sub E by last.side; } forward;
-lookup listed { sub C by first.side; sub D by last.side; } listed;
-lookup back { sub B by first.side; } back;
-feature vert { lookup forward; lookup listed; lookup back; } vert;
-feature vrt2 { lookup forward; lookup listed; lookup back; } vrt2;
-"""
 
 
-def replaced_font_bytes(family=REPLACED):
-    return font_bytes(
-        family,
-        REPLACED_GLYPHS,
-        REPLACED_FEATURES,
-        pages=LATIN | JAPANESE,
-        cells={"ideograph": (940, 220), "first.side": (700, 40), "last.side": (700, 40)},
-        cff=True,
-        **(OUTLINE_METRICS | {"origins": {None: 820}}),
-    )
+def replaced_font_bytes(family):
+    first, rules = REPLACED[family]
+    names = [".notdef", "space", *first]
+    names += [name for name in OUTLINE_GLYPHS if name not in names]
+    features = OUTLINE_FEATURES[: OUTLINE_FEATURES.index("feature")] + f"feature vrt2 {{ {rules} }} vrt2;"
+    return outlines_font_bytes(family, glyphs={name: OUTLINE_GLYPHS[name] for name in names}, features=features)
 
 
 def overhanging_font_bytes(family, *, curved, tags=("vert", "vrt2"), heights=True):
@@ -315,7 +298,9 @@ FILES = {
     "vertical.ttf": lambda: vertical_font_bytes(),
     "vertical-bare.ttf": lambda: vertical_font_bytes(BARE, features="", heights=False),
     "vertical-outlines.otf": outlines_font_bytes,
-    "vertical-replaced.otf": replaced_font_bytes,
+    "vertical-back.otf": partial(replaced_font_bytes, BACK),
+    "vertical-listed.otf": partial(replaced_font_bytes, LISTED),
+    "vertical-coded.otf": partial(replaced_font_bytes, CODED),
     # Its cell is 650 units high, less than the em.
     "vertical-low.otf": partial(outlines_font_bytes, LOW_CELL, windows=(500, 150)),
     "vertical-over.ttf": partial(overhanging_font_bytes, OVER, curved=False),
