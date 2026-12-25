@@ -15,7 +15,6 @@ from math import isfinite
 from ..budget import GeometryBudget, WorkClock, hold_memory
 from ..constants import GM_ADVANCED
 from ..emf import RecordType as EmfRecordType
-from ..emf import bitmaps as gdi_bitmaps
 from ..emf import fixed as gdi_fixed
 from ..emf.constants import CREATION_TYPES, public_comment
 from ..emf.file import Metafile, object_capacity
@@ -23,7 +22,7 @@ from ..emf.player import LOST, Playback
 from ..emf.recorder import Recorder as GdiRecorder
 from ..emf.records import record_type as emf_record_type
 from ..emf.transform import natural_size
-from ..emf.variable import Comment, ExtSelectClipRgn
+from ..emf.variable import Comment
 from ..gdi import Handle, InvalidOperation, UnsupportedOperation
 from ..limits import CHARACTER_BYTES, GLYPH_BYTES, Limits
 from ..mapping import IDENTITY_TRANSFORM
@@ -34,6 +33,7 @@ from . import aliased, drawing, fixed, system
 from .constants import VERSION_1, CombineMode, MetafileType, RecordType, SmoothingMode, UnitType
 from .coordinates import Device
 from .drawn_bounds import image_bounds, shape_bounds, text_bounds
+from .dual_leftovers import CLOSING, closing_transfer
 from .effects import EFFECT_CLASSES
 from .gdi_records import too_short
 from .graphics import Graphics
@@ -43,7 +43,7 @@ from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
 from .placement import Rect, recorded_transform
-from .recorder import FARTHEST, KEEP_DESTINATION, SMOOTH, Recorder
+from .recorder import FARTHEST, SMOOTH, Recorder
 from .records import Record, UnknownRecord, record_type
 from .regions import Region
 from .saves import SavedStates
@@ -53,16 +53,6 @@ from .table import ObjectTable
 from .validation import NO_OBJECT, file_header
 from .wmf_picture import as_enhanced, placeable_bounds
 
-# By which GDI+ undoes what a program left, once each.
-UNDOING = (
-    gdi_fixed.SetMapMode,
-    gdi_fixed.SetViewportOrgEx,
-    gdi_fixed.SetWindowOrgEx,
-    gdi_fixed.SetROP2,
-    ExtSelectClipRgn,
-)
-# How many records at most make GDI find the bounds, before the last comment of a file of Windows.
-CLOSING = 4 + len(UNDOING)
 MODES = (
     fixed.SetAntiAliasMode,
     fixed.SetInterpolationMode,
@@ -83,14 +73,6 @@ CLIPS = {
     fixed.OffsetClip: None,
     system.SetTSClip: None,
 }
-
-
-def _closes(records: list) -> bool:
-    """Whether these GDI records are those of ``CLOSING``, for which a recorder writes its own."""
-    match records:
-        case [gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(), *undone, gdi_bitmaps.BitBlt(rop=rop), gdi_fixed.RestoreDC()]:
-            return rop == KEEP_DESTINATION and all(isinstance(record, UNDOING) for record in undone)
-    return False
 
 
 def _of_another_program(record) -> bool:
@@ -180,7 +162,8 @@ class Replay(Interpreter):
             held.append((index, record))
             if len(held) > CLOSING:
                 yield held.popleft()
-        while held and not _closes([record for _, record in held]):
+        # A recorder writes closing ones of its own.
+        while held and closing_transfer([record for _, record in held]) is None:
             yield held.popleft()
 
     def draws_with_gdi(self) -> bool:

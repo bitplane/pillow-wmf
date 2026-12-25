@@ -54,7 +54,7 @@ from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
 from .dual import dual as with_fallback
 from .dual_canvas import follow
-from .dual_leftovers import Leftovers
+from .dual_leftovers import KEEP_DESTINATION, Leftovers
 from .effects import Effect
 from .encodings import Points
 from .image_files import image_size
@@ -79,7 +79,6 @@ type Rect = tuple[float, float, float, float]
 type Transform = tuple[float, float, float, float, float, float]
 type Box = tuple[int, int, int, int]
 
-KEEP_DESTINATION = 0x00AA0029  # The raster operation that leaves everything as it is.
 SMOOTH = (SmoothingMode.HIGH_QUALITY, SmoothingMode.ANTI_ALIAS_8X4, SmoothingMode.ANTI_ALIAS_8X8)
 INTERPOLATIONS = {
     InterpolationMode.DEFAULT: InterpolationMode.BILINEAR,

@@ -44,9 +44,10 @@ from pillow_wmf.emfplus.constants import (
     WrapMode,
 )
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
-from pillow_wmf.emfplus.dual import NOTHING, Fallback
+from pillow_wmf.emfplus.dual import Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
 from pillow_wmf.emfplus.dual_images import cut_axis
+from pillow_wmf.emfplus.dual_leftovers import KEEP_DESTINATION
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.effects import RedEyeCorrection, Tint
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
@@ -145,7 +146,7 @@ def without_gdi(windows):
     end = next(
         index
         for index in range(len(windows.records) - 1, 0, -1)
-        if isinstance(windows.records[index], emf.bitmaps.BitBlt) and windows.records[index].rop == NOTHING
+        if isinstance(windows.records[index], emf.bitmaps.BitBlt) and windows.records[index].rop == KEEP_DESTINATION
     )
     extra = emf.fixed.SaveDC(), emf.fixed.SetICMMode(1), windows.records[end], emf.fixed.RestoreDC(-1)
     comments = [record for record in windows.records if (comment_data(record) or b"")[:4] == b"EMF+"]
@@ -322,6 +323,36 @@ def pictures(recorder, *playbacks, size=(100, 100)):
         image = render(recorder.to_bytes(), size, playback=playback)
         page = Image.new("RGB", image.size, "white")
         yield Image.composite(image, page, image.info.get("wmf_alpha", Image.new("L", image.size, 255))).tobytes()
+
+
+def test_a_dual_file_keeps_a_transfer_of_the_program_that_changes_nothing():
+    def draw(dc):
+        dc.rectangle(1, 1, 5, 5)
+        dc.ellipse(2, 2, 9, 9)
+        dc.pat_blt(0, 0, 4, 4, KEEP_DESTINATION)
+        dc.rectangle(3, 3, 8, 8)
+
+    recorder = Recorder(dual=True)
+    recorder.fill_rectangle(RED, (10, 10, 50, 40))
+    with recorder.get_dc() as dc:
+        draw(dc)
+    program = emf.Recorder()
+    draw(program)
+    kinds = [type(record) for record in recorder.metafile().records]
+    drawn = [type(record) for record in program.metafile().records[:-1]]
+    assert any(kinds[start : start + len(drawn)] == drawn for start in range(len(kinds)))
+
+
+def test_the_closing_transfer_after_a_changed_state_is_written_once():
+    recorder = Recorder(dual=True, as_windows=True)
+    recorder.fill_rectangle(RED, (10, 10, 50, 40))
+    with recorder.get_dc() as dc:
+        dc.set_rop2(7)
+        dc.set_viewport_origin(3, 3)
+    kinds = [type(record) for record in recorder.metafile().records]
+    assert kinds.count(emf.fixed.SetICMMode) == 2  # For the rectangle and for the transfer.
+    assert kinds.count(emf.fixed.SaveDC) == kinds.count(emf.fixed.RestoreDC) == 2
+    assert kinds.count(emf.bitmaps.BitBlt) == 1
 
 
 def test_a_recorder_makes_both_drawings():

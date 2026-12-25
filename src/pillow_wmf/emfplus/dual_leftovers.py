@@ -1,21 +1,19 @@
 """What a program leaves behind on the device context on which the GDI records of a dual file draw after it."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
-from ..constants import (
-    ALTERNATE,
-    LAYOUT_RTL,
-    MM_ANISOTROPIC,
-    MM_TEXT,
-    R2_COPYPEN,
-    RGN_COPY,
-)
+from ..constants import ALTERNATE, LAYOUT_RTL, MM_ANISOTROPIC, MM_TEXT, R2_COPYPEN, RGN_COPY
 from ..emf import RecordType
+from ..emf.bitmaps import BitBlt
 from ..emf.fixed import (
     AbortPath,
     ModifyWorldTransform,
+    RestoreDC,
+    SaveDC,
     SetBkColor,
     SetBrushOrgEx,
+    SetICMMode,
     SetLayout,
     SetMapMode,
     SetROP2,
@@ -30,6 +28,20 @@ from ..world import IDENTITY_TRANSFORM, MWT_IDENTITY, modified
 ORIGIN = 0, 0
 DEFAULT_MITER_LIMIT = 10
 WHITE, BLACK = 0xFFFFFF, 0
+KEEP_DESTINATION = 0x00AA0029  # The raster operation that leaves everything as it is.
+# By which GDI+ undoes what a program left, once each.
+UNDOING = SetMapMode, SetViewportOrgEx, SetWindowOrgEx, SetROP2, ExtSelectClipRgn
+# How many records at most make GDI find the bounds, before the last comment of a file of Windows.
+CLOSING = 4 + len(UNDOING)
+
+
+def closing_transfer(records: Sequence[Record]) -> BitBlt | None:
+    """The transfer by which GDI finds the bounds, if the records are those of ``CLOSING`` and nothing else."""
+    match records:
+        case [SaveDC(), SetICMMode(), *undone, BitBlt(rop=rop) as transfer, RestoreDC()]:
+            if rop == KEEP_DESTINATION and all(isinstance(record, UNDOING) for record in undone):
+                return transfer
+    return None
 
 
 @dataclass(frozen=True, slots=True)
