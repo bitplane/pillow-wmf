@@ -1,0 +1,184 @@
+"""Letters of an EMF's text that the code page of its font lacks, in a WMF made of it.
+
+The letters of the font are boxes that lie on whole pixels at the size of the tests, so that their outlines are drawn
+as the font is.
+"""
+
+from io import BytesIO
+
+import pytest
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from PIL import ImageOps
+
+from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, wmf
+from pillow_wmf.emf import Metafile, fixed
+from pillow_wmf.wmf import variable as wmf_variable
+
+FAMILY = "Letters"
+LETTERS = "abc xΔДЖқשל\U0001f600"
+LATIN, CYRILLIC, GREEK, HEBREW = (1 << bit for bit in (0, 2, 3, 5))
+ALL = LATIN | CYRILLIC | GREEK | HEBREW
+
+
+def face(letters=LETTERS, codepages=ALL):
+    """A font 20 pixels high at 50 units to a pixel. Each letter is a box with a hole and has a height of its own."""
+    names = [".notdef", *(f"letter{ord(letter):x}" for letter in letters)]
+    builder = FontBuilder(1000, isTTF=True)
+    builder.setupGlyphOrder(names)
+    builder.setupCharacterMap(dict(zip(map(ord, letters), names[1:], strict=True)))
+    glyphs = {}
+    for index, name in enumerate(names):
+        pen = TTGlyphPen(None)
+        top = 300 + 50 * (index % 9)
+        for box in ((50, 0, 450, top), (350, 100, 150, top - 50)) if name != "letter20" else ():
+            left, bottom, right, height = box
+            pen.moveTo((left, bottom))
+            for point in ((left, height), (right, height), (right, bottom)):
+                pen.lineTo(point)
+            pen.closePath()
+        glyphs[name] = pen.glyph()
+    builder.setupGlyf(glyphs)
+    builder.setupHorizontalMetrics({name: (500, 0 if name == "letter20" else 50) for name in names})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupOS2(
+        version=1, usWinAscent=800, usWinDescent=200, usWeightClass=400, ulCodePageRange1=codepages, ulCodePageRange2=0
+    )
+    builder.setupNameTable({"familyName": FAMILY, "styleName": "Regular"})
+    builder.setupPost(underlinePosition=-100, underlineThickness=50)
+    data = BytesIO()
+    builder.save(data)
+    return FontFace(data.getvalue())
+
+
+@pytest.fixture(scope="module")
+def fonts():
+    return FontCollection([face()])
+
+
+@pytest.fixture
+def script(load_script):
+    return load_script("wmf_conversion_cases.py")
+
+
+@pytest.fixture
+def make(script):
+    """An EMF with a text in the font of the tests after some records."""
+
+    def make(string, *records, after=(), font=None, **fields):
+        chosen = script["font"](face=FAMILY, quality=3, **(font or {}))
+        return Metafile.from_bytes(script["emf"](*chosen, *records, script["words"](string, **fields), *after))
+
+    return make
+
+
+def drawn(metafile, fonts, size=(200, 150)):
+    dc = RasterContext(*size, fonts=fonts)
+    play(metafile, dc, rect=(0, 0, *size))
+    return dc.image.convert("RGB")
+
+
+def texts(metafile):
+    """The charset and the bytes of each text of a WMF."""
+    found, charset = [], None
+    for record in metafile.records:
+        if type(record) is wmf_variable.CreateFontIndirect:
+            charset = record.font.charset
+        elif type(record) is wmf_variable.ExtTextOut:
+            found.append((charset, record.text))
+    return found
+
+
+def shapes(metafile):
+    return [record for record in metafile.records if type(record) is wmf_variable.PolyPolygon]
+
+
+def test_text_that_fits_in_another_code_page_stays_whole(make, fonts):
+    metafile = make("ДaЖ")
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert texts(result) == [(204, "ДaЖ".encode("cp1251"))]
+    assert drawn(result, fonts) == drawn(metafile, fonts)
+
+
+STYLES = {
+    "plain": ((), {}),
+    "without-advances": ((), {"advances": ()}),
+    "right-underlined": ((fixed.SetTextAlign(2),), {"x": 150, "font": {"underline": 1, "strikeout": 1}}),
+    "centred-on-baseline": ((fixed.SetTextAlign(30),), {"x": 90, "y": 60}),
+    "opaque": ((fixed.SetBkMode(2), fixed.SetBkColor(0x80FFFF), fixed.SetTextColor(0x0000FF)), {}),
+    "clipped": ((fixed.SetBkColor(0x80FFFF),), {"options": 6, "rectangle": (10, 35, 75, 46)}),
+    "raised": ((), {"options": 0x2000, "advances": (12, 0, 14, 5, 12, 5, 13, -5, 12, 0, 12, 2)}),
+    "moving": ((fixed.SetTextAlign(1), fixed.MoveToEx(20, 30)), {}),
+    "raster-operation": ((fixed.SetROP2(7), fixed.SetPolyFillMode(1)), {}),
+}
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_letters_come_from_other_charsets_or_as_outlines(make, script, fonts, style):
+    records, fields = STYLES[style]
+    # What is drawn next has the state of before.
+    after = script["words"]("cab", x=30, y=90), fixed.Rectangle(100, 100, 130, 130)
+    metafile = make("aΔbДқc", *records, after=after, **fields)
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert texts(result)[:3] == [(0, b"a b  c"), (161, "Δ".encode("cp1253")), (204, "Д".encode("cp1251"))]
+    assert len(shapes(result)) == 1
+    assert drawn(result, fonts) == drawn(metafile, fonts)
+
+
+def test_right_to_left_text_of_two_code_pages_is_drawn_as_outlines(make, fonts):
+    metafile = make("של Δab", fixed.SetTextAlign(2), x=150, font={"underline": 1})
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert [text.strip() for _, text in texts(result)] == [b""]
+    assert drawn(result, fonts) == drawn(metafile, fonts)
+
+
+def test_a_letter_of_two_units_is_drawn_once(make, fonts):
+    metafile = make("a\U0001f600b", advances=(12, 14, 0, 12))
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert texts(result) == [(0, b"a  b")]
+    assert drawn(result, fonts) == drawn(metafile, fonts)
+
+
+def test_a_letter_is_outlined_where_the_font_does_not_cover_its_code_page(make):
+    """Windows would take another font for the charset."""
+    fonts = FontCollection([face(codepages=LATIN)])
+    metafile = make("aДb")
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert texts(result) == [(0, b"a b")]
+    assert len(shapes(result)) == 1
+    assert drawn(result, fonts) == drawn(metafile, fonts)
+
+
+def test_a_letter_without_charset_and_outline_stays_a_named_omission(make, fonts):
+    metafile = make("aΔ\u0915b")
+    with pytest.raises(UnsupportedOperation, match="code page"):
+        wmf.from_emf(metafile, fonts=fonts)
+    omissions = []
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False, omissions=omissions)
+    assert [omission.reason for omission in omissions] == ["The code page of the font has no '\\u0915'"]
+    assert texts(result) == [(0, b"a ?b"), (161, "Δ".encode("cp1253"))]
+
+
+def test_outline_turns_with_the_font(make, fonts):
+    metafile = make("қ", x=60, y=120, font={"escapement": 900, "orientation": 900})
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert len(shapes(result)) == 1
+    boxes = (ImageOps.invert(drawn(each, fonts)).getbbox() for each in (result, metafile))
+    # An edge of a turned letter is rounded otherwise than that of a polygon.
+    assert all(abs(outline - text) <= 1 for outline, text in zip(*boxes, strict=True))
+
+
+def test_windows_way_keeps_the_question_marks(make, fonts):
+    result = wmf.from_emf(make("aΔb"), fonts=fonts, embed=False, as_windows=True)
+    assert [text for _, text in texts(result)] == [b"a?b"]
+
+
+@pytest.mark.parametrize("mode", [2, 3, 4, 5, 6])
+def test_turned_and_raised_text_goes_up_on_a_page_that_counts_upwards(make, fonts, mode):
+    """The angles of a font run the way the page does, but a rise is up on any."""
+    result = wmf.from_emf(make("ab", font={"escapement": 300, "orientation": 300}), fonts=fonts, embed=False, mode=mode)
+    fonts_made = [r.font for r in result.records if type(r) is wmf_variable.CreateFontIndirect]
+    assert (fonts_made[-1].escapement, fonts_made[-1].orientation) == (-300, -300)
+    result = wmf.from_emf(make("ab", options=0x2000, advances=(12, 4, 12, 0)), fonts=fonts, embed=False, mode=mode)
+    (text,) = (record for record in result.records if type(record) is wmf_variable.ExtTextOut)
+    assert text.advances[1] > 0

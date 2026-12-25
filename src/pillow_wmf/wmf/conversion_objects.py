@@ -16,6 +16,7 @@ from ..constants import (
 )
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
+from ..palette import PaletteIndex
 from . import fixed, variable
 from .objects import Font
 
@@ -128,8 +129,7 @@ def font_form(font, simple, preparation, places, lose):
         turn, whole = _text_turn(places)
         if not whole:
             lose(SLANTED)
-        turned = {"escapement": simple.escapement + turn, "orientation": simple.orientation + turn}
-        return replace(simple, **turned), _along(mapping, font.escapement)
+        return _turned(simple, simple.escapement + turn, places.units), _along(mapping, font.escapement)
     across, up, along = em
     wide, high = hypot(*across), hypot(*up)
     upright = _along(mapping, 0)[1] == 0 and _along(mapping, 0)[0] > 0
@@ -160,8 +160,20 @@ def font_form(font, simple, preparation, places, lose):
     elif width and average > 0:
         width = max(1, round_half_away(wide * average))
     turn = angle if angle or font.escapement else 0
-    form = replace(simple, height=height, width=width, escapement=turn, orientation=turn)
+    form = _turned(replace(simple, height=height, width=width), turn, places.units)
     return form, None if not angle and upright else along
+
+
+def _turned(font, angle, units):
+    """A font of a WMF at an angle on the device. Where the page counts upwards, its angles run the other way."""
+    if units.page is not None and units.page.upward:
+        angle = -angle
+    return replace(font, escapement=angle, orientation=angle)
+
+
+def color_number(color):
+    """A colour of the DC as the number of a record."""
+    return 0x01000000 | color.index if isinstance(color, PaletteIndex) else int.from_bytes(bytes(color), "little")
 
 
 def _along(mapping, escapement):

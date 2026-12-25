@@ -6,15 +6,16 @@ from itertools import accumulate, pairwise
 from math import hypot
 from unicodedata import normalize
 
-from ..bitmap_font import SYMBOL_CHARSET, font_codepage
 from ..clip import PolygonRegion
 from ..constants import (
     ETO_CLIPPED,
     ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
+    ETO_RTLREADING,
     GM_COMPATIBLE,
     RGN_AND,
+    TA_RTLREADING,
     TA_UPDATECP,
     WINDING,
 )
@@ -25,6 +26,7 @@ from ..raster import RasterContext
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
+from .conversion_letters import Letters, codepage
 from .conversion_units import LARGEST_CLIP
 
 DRIFT = 1  # How many pixels too far a line may end before its letters are placed one by one.
@@ -35,13 +37,14 @@ class Texts:
 
     def __init__(self, dc):
         self.dc = dc
+        self.letters = Letters(dc)
 
     def write_as_windows(self, a):
         text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
         steps = [(advance, 0) for advance in a["advances"]]
         if options & ETO_PDY:
             steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
-        data, steps = self._encoded(text, steps)
+        data, steps = self._encoded(text, steps, self._page())
         x, y = a["x"], a["y"]
         if not steps and self.dc.mapping.rotated:
             steps = [(advance, 0) for advance in self.dc.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
@@ -85,12 +88,21 @@ class Texts:
         if steps and state.character_extra:
             extra = self._extra(steps)
             steps = [(across + extra, up) for across, up in steps]
-        data, steps = self._encoded(text, steps)
+        page = self._page()
+        lacked = self._lacked(text, page)
+        if not lacked:
+            data, steps = self._encoded(text, steps, page)
         form, along = self.dc.fit_font()
+        if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
+            page, lacked = codepage(charset), ()
+            data, steps = self._encoded(text, steps, page)
+            form = replace(form, charset=charset)
+            self.letters.select(form)
         if not steps:
             measured = [(advance, 0) for advance in self.dc.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
             spaced = any(state.justification) or state.character_extra
-            if spaced or self.dc.mapping.rotated or self.dc.places.warped or self._strays(a, layout, form):
+            rotated = self.dc.mapping.rotated or self.dc.places.warped
+            if lacked or spaced or rotated or self._strays(a, layout, form):
                 steps = measured
         x, y = a["x"], a["y"]
         moved = state.alignment & TA_UPDATECP
@@ -111,12 +123,16 @@ class Texts:
             else:
                 left, top, right, bottom = a["rectangle"]
                 box = *self.dc.places.at(left, top), *self.dc.places.at(right, bottom)
+        runs = ()
+        if lacked:
+            runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
+            apart = {place for run in runs for place in range(run.start, run.end)}
+            data, steps = self._encoded(text, steps, page, apart)
         left, top = self.dc.places.at(x, y)
-        if along is None:
-            advances = self._advances(x, y, steps, single=not options & ETO_PDY)
-        else:
-            advances = self._lengths(steps, along, options)
+        advances = self._spaced(x, y, steps, along, options)
         self.dc.write(variable.ExtTextOut(left, top, data, options, box, advances))
+        if any(run.data or run.outlines for run in runs):
+            self.letters.draw(runs, form, options, box)
         if clipped:
             self.dc.write(fixed.RestoreDC(-1))
         if moved:
@@ -125,6 +141,62 @@ class Texts:
                 self.dc.lose("Where the text ends is not known")
             else:
                 self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    def _upward(self):
+        page = self.dc.units.page
+        return page is not None and page.upward
+
+    def _page(self):
+        font = self.dc.state.text_state.font
+        return codepage(font.charset if font else 0)
+
+    def _lacked(self, text, page):
+        """The places in a text of the characters that the code page of its font doesn't have."""
+        if not isinstance(text, UnicodeText):
+            return ()
+        if page is not None:
+            return [place for place, character in enumerate(text.text) if _character(character, page) is None]
+        face = self.letters.face()
+        if face is None or self.dc.fonts.symbolic(face):
+            return ()
+        # A font of letters stands in for one of symbols, and draws them.
+        return [place for place, character in enumerate(text.text) if ord(character) >> 8 not in (0, 0xF0)]
+
+    def _apart(self, a, lacked, steps, form, along):
+        """The runs of a text that are drawn apart from it, as the code page of its font lacks letters in them."""
+        text, options = a["text"].text, a["options"]
+        reversed_reading = bool(options & ETO_RTLREADING or self.dc.state.text_state.alignment & TA_RTLREADING)
+        pens = self.letters.pens(self._line(a["x"], a["y"], steps, along))
+        runs = []
+        for run in self.letters.runs(text, lacked, reversed_reading):
+            part = slice(run.start, run.end)
+            across, up = (sum(step[axis] for step in steps[: run.start]) for axis in (0, 1))
+            data, spread = b"", steps[part]
+            if run.charset is not None:
+                data, spread = self._encoded(UnicodeText(text[part]), spread, codepage(run.charset))
+            advances = self._spaced(a["x"] + across, a["y"] - up, spread, along, options)
+            run = replace(run, text=text[part], place=pens[run.start], data=data, advances=advances)
+            if (run := self.letters.prepared(run, form, options)) is not None:
+                runs.append(run)
+        return runs
+
+    def _line(self, x, y, steps, along):
+        """Where each letter of a line would start if that started at this point, and where it would end."""
+        sums = [(0, 0), *accumulate(steps, lambda sums, step: (sums[0] + step[0], sums[1] + step[1]))]
+        if along is None:
+            return [self.dc.places.at(x + across, y - up) for across, up in sums]
+        (left, top), length = self.dc.places.at(x, y), hypot(*along)
+        (right, down), (wide, high) = along, map(float, self.dc.units.per_pixel)
+        if self._upward():
+            high = -high
+        return (
+            [
+                (left + (across * right + up * down) * wide, top + (across * down - up * right) * high)
+                for across, up in sums
+            ]
+            if length
+            else [(left, top)] * len(sums)
+        )
 
     def _extra(self, advances):
         """What the space between letters adds to these advances. A WMF's font would always add it."""
@@ -153,6 +225,12 @@ class Texts:
         pairs = zip(placed.glyphs, layout.glyphs, strict=True)
         return any(abs(ours[0] - theirs[0]) > DRIFT for ours, theirs in pairs)
 
+    def _spaced(self, x, y, steps, along, options):
+        """The advances of a line, or of a part of it that starts here."""
+        if along is None:
+            return self._advances(x, y, steps, single=not options & ETO_PDY)
+        return self._lengths(steps, along, options)
+
     def _lengths(self, steps, along, options):
         """The advances along a line that is turned, and away from it."""
         length = hypot(*along) * float(self.dc.units.per_pixel[0])
@@ -161,20 +239,17 @@ class Texts:
         rounded = [value for start, end in pairwise(ends) for value in (end[0] - start[0], end[1] - start[1])]
         return tuple(rounded if options & ETO_PDY else rounded[::2])
 
-    def _encoded(self, text, steps):
-        """The bytes of the text in the code page of its font, and an advance for each."""
+    def _encoded(self, text, steps, page, apart=()):
+        """The bytes of the text in a code page, and an advance for each. Blanks stand for letters drawn ``apart``."""
         if isinstance(text, GlyphIndices):
             if self.dc.as_windows:
                 return bytes(index & 0xFF for index in text.indices), steps
             return b"".join(index.to_bytes(2, "little") for index in text.indices), steps + [(0, 0)] * len(steps)
         if not isinstance(text, UnicodeText):
             return text.data, steps
-        font = self.dc.state.text_state.font
-        charset = font.charset if font else 0
-        page = None if charset == SYMBOL_CHARSET else font_codepage(charset)
         data, spread, lost = bytearray(), [], []
         for index, character in enumerate(text.text):
-            code = _character(character, page)
+            code = b" " if index in apart else _character(character, page)
             if self.dc.as_windows and page is None and ord(character) < 0xF000:
                 code = b"\0"
             if code is None:
@@ -194,7 +269,8 @@ class Texts:
         for across, up in steps:
             x, y = x + across, y - up
             places.append(self.dc.places.at(x, y))
-        rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], start[1] - end[1])]
+        up = 1 if self._upward() else -1  # A rise is up on any page.
+        rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], (end[1] - start[1]) * up)]
         return tuple(rounded[::2] if single else rounded)
 
 
