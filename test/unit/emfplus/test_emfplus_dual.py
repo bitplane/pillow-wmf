@@ -2,6 +2,7 @@
 
 The files in ``recordings/dual`` are those of the cases with the same names in
 ``scripts/emfplus_dual_cases.py`` and ``probe-windows-emfplus-recording.py``.
+A ``sheet-`` is the metafile of that name in ``test/compatibility``, drawn as an image.
 """
 
 import struct
@@ -34,6 +35,7 @@ from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings"
+COMPATIBILITY = FilePath(__file__).resolve().parents[2] / "compatibility"
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
 STARTS = {"gdi": 1, "pens": 1, "regions": 27}
@@ -111,6 +113,24 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
     ours = dual(Metafile.from_bytes(data.replace(STORED_CORNERS, CORNERS)))
     written = Metafile.from_bytes(ours.to_bytes().replace(CORNERS, STORED_CORNERS))
     assert list(map(cleaned, written.records)) == list(map(cleaned, windows.records))
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    (
+        ("emf-palettes-unit", "that changes a palette"),
+        ("emf-state-color-space-unit", "with a colour space"),
+        ("emf-scan-bands-unit", "with SetDIBitsToDevice for more lines than its bitmap has"),
+        ("emf-state-color-match-unit", "whose playback fails"),
+        ("emfplus-antialias-borders", "transparent colours in a metafile"),
+    ),
+)
+def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
+    (path,) = COMPATIBILITY.rglob(f"{name}.emf")
+    recorder = Recorder(dual=True)
+    recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 100, 100))
+    with pytest.raises(UnsupportedOperation, match=message):
+        recorder.metafile()
 
 
 def pictures(recorder):
@@ -249,10 +269,6 @@ def rectangle(content):
         ),
         (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
         (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
-        (
-            metafile_image(lambda content: (content.set_pixel(1, 1, 0), rectangle(content))),
-            "a metafile with other records",
-        ),
     ),
 )
 def test_what_has_no_records_yet_is_refused(draw, message):

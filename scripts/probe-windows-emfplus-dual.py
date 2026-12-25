@@ -1,9 +1,11 @@
 """Which GDI records GDI+ writes beside its own in a dual file, for the drawings of emfplus_dual_cases.py.
 
+The drawings of emfplus_dual_metafile_cases.py come after them, and take files that those left.
+
 Each is recorded into a 128x128 metafile twice, as a dual file and as an
 EMF+-only one, and kept as CASE-dual.emf and CASE-only.emf in the output
-directory. All text is in the project's own fonts. Nothing is rendered, and no
-reference image is written.
+directory. All text is in the project's own fonts, where a file of the tests
+names no other. Nothing is rendered, and no reference image is written.
 """
 
 import ctypes
@@ -14,8 +16,9 @@ from ctypes import wintypes
 from pathlib import Path
 
 from emfplus_dual_cases import CASES, SIGNATURES, floats
-from emfplus_fonts import FOLDER, installed_fonts
-from windows_wmf_render import bind, module_versions
+from emfplus_dual_metafile_cases import SHEETS
+from emfplus_fonts import FOLDER, fonts_for, installed_fonts
+from windows_wmf_render import bind, module_versions, private_fonts
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path("emfplus-dual")
@@ -75,7 +78,9 @@ def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     print(f"GDI+ dual file probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
-    with installed_fonts(FONTS) as families:
+    fonts = [*(path for suffix in ("ttf", "otf", "fon") for path in sorted(FOLDER.glob(f"*.{suffix}"))), FONTS[0]]
+    needed = fonts_for((path.read_bytes() for path in SHEETS.values()), fonts)
+    with installed_fonts([*FONTS, *(path for path in needed if path not in FONTS)]) as families, private_fonts(fonts):
         print(f"Families: {sorted(families)}")
         failed = record_all(recording_probe())
     print(f"{failed} failed")
