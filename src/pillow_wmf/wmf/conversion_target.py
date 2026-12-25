@@ -196,7 +196,8 @@ class Target(RasterContext):
             self.lose("The outline that this pen draws has too many points")
             return
         figures = [self.places.figure(figure, close=True) for figure in state.path_figures(close=True)]
-        figures = [figure for figure in figures if len(figure) > 2]
+        # The same one again adds nothing, and tiny dashes have thousands of them.
+        figures = [figure for figure in dict.fromkeys(figures) if len(figure) > 2]
         if not figures:
             return
         self.write(fixed.SaveDC())

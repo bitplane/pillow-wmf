@@ -22,6 +22,7 @@ from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOpera
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.wmf import bitmaps as wmf_bitmaps
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
 from pillow_wmf.wmf.embedded import enhanced_metafile
@@ -544,3 +545,41 @@ def test_a_frame_beyond_16_bits_is_refused(script):  # Windows gives ERROR_ARITH
     for as_windows in (False, True):
         with pytest.raises(UnsupportedOperation, match="no window as large"):
             wmf.from_emf(huge, as_windows=as_windows)
+
+
+def pictures(metafile):
+    """The width, the height and the depth of each bitmap."""
+    bitmaps = [record.source.data for record in metafile.records if isinstance(record, wmf_bitmaps.DibStretchBlt)]
+    return [struct.unpack_from("<iiHH", data, 4)[::3] + struct.unpack_from("<i", data, 8) for data in bitmaps]
+
+
+def test_a_gradient_takes_one_row_of_its_pixels(script):
+    metafile = Metafile.from_bytes(dict(script["cases"]())["gradient-0"])
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found) == drawn(metafile)
+    ((width, _, height),) = pictures(found)
+    assert (width > 60) and height == 1
+
+
+def test_a_turned_picture_has_a_table_of_its_colours(script):
+    metafile = Metafile.from_bytes(dict(script["cases"]())["world-turn-stretch-dib"])
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found) == drawn(metafile)
+    assert [depth for _, depth, _ in pictures(found)] == [1, 8]  # Which pixels stay, and the colours of the others.
+
+
+def test_a_bitmap_of_16_bits_stays_as_it_is(make, script):
+    info, bits = script["dib"](16)
+    metafile = make(script["stretch_dib"](10, 20, 80, 60, (0, 0, 8, 6), info, bits))
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found) == drawn(metafile)
+    assert pictures(found) == [(8, 16, 6)] and found.records[-2].source.data == info + bits
+
+
+def test_the_outline_of_dashes_has_each_figure_once(make, script):
+    tiny_unit = fixed.SetWorldTransform(0.01, 0, 0, 1, 40, 20)
+    line = fixed.MoveToEx(0, 0), fixed.LineTo(3000, 0)
+    metafile = make(tiny_unit, *script["ext_pen"](style=0x10201, width=9), *line)
+    found = wmf.from_emf(metafile, embed=False)
+    ((figures,),) = ([record.polygons] for record in found.records if isinstance(record, wmf_variable.PolyPolygon))
+    assert len(set(figures)) == len(figures)
