@@ -16,7 +16,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from emfplus_dual_cases import CASES, SIGNATURES, floats
-from emfplus_dual_metafile_cases import SHEETS
+from emfplus_dual_metafile_cases import SHEETS, TEXTS
 from emfplus_fonts import FOLDER, fonts_for, installed_fonts
 from windows_wmf_render import bind, module_versions, private_fonts
 
@@ -79,7 +79,7 @@ def main():
     print(f"GDI+ dual file probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
     fonts = [*(path for suffix in ("ttf", "otf", "fon") for path in sorted(FOLDER.glob(f"*.{suffix}"))), FONTS[0]]
-    needed = fonts_for((path.read_bytes() for path in SHEETS.values()), fonts)
+    needed = fonts_for((path.read_bytes() for path in (*SHEETS.values(), *TEXTS.values())), fonts)
     with installed_fonts([*FONTS, *(path for path in needed if path not in FONTS)]) as families, private_fonts(fonts):
         print(f"Families: {sorted(families)}")
         failed = record_all(recording_probe())
