@@ -7,8 +7,9 @@ import pytest
 from PIL import ImageChops, ImageFilter
 
 from pillow_wmf import RasterContext, emf, play, wmf
+from pillow_wmf.constants import RGN_COPY
 from pillow_wmf.mapping import ReferenceDevice
-from pillow_wmf.objects import BitmapData
+from pillow_wmf.objects import BitmapData, RegionGeometry
 
 SIZE = 319, 239
 COPY, INVERT, XOR_PEN, COPY_PEN = 0xCC0020, 0x660046, 7, 13
@@ -172,3 +173,18 @@ def test_a_pen_becomes_an_outline_only_if_it_is_visibly_oval(width, extended):
     red = small.image.convert("RGB").split()[1].point(lambda value: 255 * (value < 128))
     left, _, right, _ = red.getbbox()
     assert all(red.crop((x, 0, x + 1, 60)).getbbox() for x in range(left, right))
+
+
+@pytest.mark.parametrize("path", [False, True])
+def test_a_clip_to_nothing_hides_what_follows(path):
+    def draw(dc):
+        dc.rectangle(10, 10, 60, 60)
+        if path:
+            dc.begin_path()
+            dc.end_path()
+            dc.select_clip_path(RGN_COPY)
+        else:
+            dc.ext_select_clip_region(dc.create_region(RegionGeometry(())), RGN_COPY)
+        dc.rectangle(80, 80, 200, 200)
+
+    assert off(drawing(draw)) == 0

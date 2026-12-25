@@ -122,7 +122,9 @@ class Regions(Objects):
 
         A box has the nearest pixels, but a path those whose middles are in it, and these are at whole numbers.
         """
-        rounding = 15 if path else 8
+        rounding, points = 15 if path else 8, tuple(points)
+        if not points:
+            return
         self._clip_edges = tuple(
             edges | {place + rounding >> 4: place for place in places}
             for edges, places in zip(self._clip_edges, zip(*points, strict=True), strict=True)
