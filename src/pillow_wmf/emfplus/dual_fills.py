@@ -111,19 +111,46 @@ class Fills(Canvas):
         color: Paint,
         state: State,
         box: Box,
-        shape: Callable[[int], tuple[Box, Callable[[], None]]],
-        white: int | None = WHITE,
-        *,
-        scale: int | None = None,
+        shape: Callable[[int], list[Lines]],
+        parts: int = 1,
     ) -> None:
-        """Fill within a box what ``shape`` returns for a scale, after the box that its transparent colour takes.
+        """Fill within a box the lines that ``shape`` returns for a scale, those with many figures in ``parts``."""
+        if not pattern_level(color) or not state.clip.area.overlaps(box):
+            return
+        scale = finest_scale(box)
+        shapes = shape(scale)
+
+        def draw():
+            for lines in shapes:
+                self._filled(lines, parts)
+
+        def draw_one(lines):
+            with self._scaled(scale):
+                self._filled(lines, parts)
+
+        if self.as_windows or pattern_level(color) == OPAQUE:
+            whole = Lines(tuple(point for lines in shapes for point in lines.points), shapes[0].outline)
+            self._fill_inside(color, state, box, scale, whole.pixels(scale), draw)
+            return
+        with self._clip(state, box):
+            for lines in shapes:
+                shown, clip = partial(draw_one, lines), partial(self._clip_lines, lines, scale)
+                self._blend(color, [lines.pixels(scale)], shown, clip)
+
+    def _fill_inside(
+        self,
+        color: Paint,
+        state: State,
+        box: Box,
+        scale: int,
+        inner: Box,
+        draw: Callable[[], None],
+        white: int | None = WHITE,
+    ) -> None:
+        """Fill within a box what is drawn in a scale, in the ``inner`` box if its colour is transparent.
 
         The colour ``white`` needs no brush of its own.
         """
-        if not pattern_level(color) or not state.clip.area.overlaps(box):
-            return
-        scale = scale or finest_scale(box)
-        inner, draw = shape(scale)
         if isinstance(color, HatchBrush):
             with self._clip(state, box):
                 with self._scaled(scale):
@@ -192,8 +219,13 @@ class Fills(Canvas):
         rows = [] if strips and self.as_windows else self._rows(source, box)
         if copied:
             rows = [tuple(map(copied, row)) for row in rows]
-        if strips and (opaque(rows) or self._strip_scale(source, box) > 1):
+        if strips and opaque(rows):
             self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box, copied)
+        elif strips:
+            start, end = (left, box[2]) if source.across else (top, box[3])
+            pixels = tuple(source.strips(start, end, self._strip_scale(source, box)))
+            rows = [pixels] if source.across else [(pixel,) for pixel in pixels]
+            self._blend_pixels(rows, (left, top, box[2] - left, box[3] - top))
         elif not self.as_windows:
             for x, y, right, bottom in [box] if parts is None else parts:
                 self._draw_pixels([row[x - left : right - left] for row in rows[y - top : bottom - top]], x, y)
@@ -277,9 +309,7 @@ class Fills(Canvas):
                 return
 
             def turned(scale):
-                shapes = [Lines.of(outline, matrix, scale) for outline in outlines]
-                whole = Lines(tuple(point for lines in shapes for point in lines.points), outlines[0])
-                return whole.pixels(scale), lambda: [self._filled(lines) for lines in shapes]
+                return [Lines.of(outline, matrix, scale) for outline in outlines]
 
             box = pixels_around(around)
             self._fill(self._shown(color, state, box), state, box, turned)
@@ -312,7 +342,9 @@ class Fills(Canvas):
     def _fill_places(
         self, places: list[Box], color: Paint, state: State, box: Box, scale: int = 1, white: int | None = WHITE
     ) -> None:
-        if pattern_level(color) != OPAQUE:
+        if not pattern_level(color) or not state.clip.area.overlaps(box):
+            return
+        if self.as_windows and pattern_level(color) != OPAQUE:
             self._fill_masked_rectangles(color, state, box, scale, places)
             return
 
@@ -321,7 +353,11 @@ class Fills(Canvas):
                 for left, top, right, bottom in places:
                     self.gdi.polygon(((left, top), (left, bottom), (right, bottom), (right, top), (left, top)))
 
-        self._fill(color, state, box, lambda _: (box, draw), white, scale=scale)
+        if pattern_level(color) == OPAQUE:
+            self._fill_inside(color, state, box, scale, box, draw, white)
+            return
+        with self._clip(state, box), self._scaled(scale):
+            self._blend(color, places, draw)
 
     def _fill_region(self, region: Region, color: Paint, state: State) -> None:
         if aliased.unmeasured(region, state.clip.area):
@@ -365,6 +401,18 @@ class Fills(Canvas):
                 return
             if pattern_level(color) == OPAQUE:
                 fill(self.stock(WHITE_BRUSH) if colour == WHITE and not self._made else self._solid(colour))
+            elif not self.as_windows:
+
+                def draw():
+                    with self._without_pen():
+                        self._polygons(figures)
+
+                def clip():
+                    with self._clip_path(False):
+                        self._polygons(figures)
+
+                figures = area_figures(area)
+                self._blend(color, [area.box], draw, clip)
             else:
                 with self._masked(colour, pattern_level(color), area.box):
                     fill(self._halftone_brush(color))

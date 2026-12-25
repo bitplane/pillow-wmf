@@ -272,10 +272,9 @@ class Strokes(Fills):
         if not self.as_windows or isinstance(color, HatchBrush) or pattern_level(color) != OPAQUE:
 
             def masked(scale):
-                lines = Lines.of(whole, IDENTITY, scale)
-                return lines.pixels(scale), lambda: self._filled(lines, 1 if style.inset else 8)
+                return [Lines.of(whole, IDENTITY, scale)]
 
-            self._fill(color, state, box, masked)
+            self._fill(color, state, box, masked, 1 if style.inset else 8)
             return True
         scale = finest_scale(box)
         lines = Lines.of(whole, IDENTITY, scale)

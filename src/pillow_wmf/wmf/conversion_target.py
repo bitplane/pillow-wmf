@@ -22,6 +22,7 @@ from ..constants import (
     PS_INSIDEFRAME,
     PS_NULL,
     PS_SOLID,
+    R2_NOP,
     RGN_AND,
     RGN_DIFF,
     WINDING,
@@ -98,6 +99,8 @@ PEN_RECORDS = (
 )
 EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
 FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.Arc}) + (fixed.PaintRegion,)
+# Those with a pen or a brush that change nothing else, so that one in the mode R2_NOP does nothing.
+ROP2_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo}) + (fixed.PaintRegion, fixed.FillRegion)
 TRANSFER_RECORDS = fixed.PatBlt, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitmaps.StretchDib
 
 
@@ -246,6 +249,8 @@ class Target(RasterContext):
         """Add a record. Windows leaves out what is too far away for one."""
         try:
             if isinstance(record, self.unwritten):
+                return False
+            if not self.as_windows and self._state.rop2 == R2_NOP and isinstance(record, ROP2_RECORDS):
                 return False
             record.to_bytes()
             if isinstance(record, PEN_RECORDS) and not self.as_windows:

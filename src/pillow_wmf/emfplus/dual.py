@@ -178,8 +178,7 @@ class Fallback(Texts, Pictures):
                 elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
 
                     def filled(scale):
-                        lines = Lines.of(figures, matrix, scale)
-                        return lines.pixels(scale), lambda: self._filled(lines)
+                        return [Lines.of(figures, matrix, scale)]
 
                     around = pixels_around(box)
                     if isinstance(color, PatternInk):

@@ -8,7 +8,7 @@ from itertools import groupby
 from struct import unpack
 
 from ..budget import charge_bitmap_work
-from ..constants import ALTERNATE, GM_ADVANCED, SRCCOPY, WINDING
+from ..constants import ALTERNATE, GM_ADVANCED, R2_COPYPEN, R2_NOP, SRCCOPY, WINDING
 from ..constants import HALFTONE as HALFTONE_MODE
 from ..emf import RecordType as EmfRecordType
 from ..emf.objects import region_rectangles
@@ -17,13 +17,25 @@ from ..emf.records import Record as EmfRecord
 from ..emf.records import record_type as emf_record_type
 from ..gdi import Handle, UnsupportedOperation
 from ..objects import BitmapData, RegionGeometry
+from ..saving import AC_SRC_OVER_ALPHA
 from ..world import MWT_LEFTMULTIPLY
 from .areas import REACH, Area, Box
 from .brushes import HatchBrush
 from .clipping import Figures, Shape, Tree
 from .constants import RegionNodeType
-from .dual_bitmaps import DITHER, Rows, color_bitmap, masked_bitmaps, multiplied, on_screen, opaque
-from .dual_compact import pixel_parts
+from .dual_bitmaps import (
+    DITHER,
+    Rows,
+    alpha_image,
+    color_bitmap,
+    masked_bitmaps,
+    multiplied,
+    on_paper,
+    on_screen,
+    opaque,
+    rgb_image,
+)
+from .dual_compact import blended, half_transparent, pixel_parts, smooth_bitmap
 from .dual_leftovers import Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
@@ -350,6 +362,49 @@ class Canvas:
             self.gdi.end_path()
             self.gdi.select_clip_path(1)
 
+    # Mixing with what is below
+
+    def _blend(
+        self,
+        color: int,
+        places: Iterable[Box],
+        draw: Callable[[], None],
+        clip: Callable[[], None] | None = None,
+    ) -> None:
+        """Mix a colour with what is below in some boxes, or in the part of them that a ``clip`` leaves.
+
+        Readers without AlphaBlend may show what ``draw`` does, as on white paper. GDI draws nothing in this mode.
+        """
+        self.gdi.select_object(self._solid(self._prepare(on_paper(color))))
+        self.gdi.set_rop2(R2_NOP)  # After the brush, as LibreOffice shows one that is selected later.
+        draw()
+        self.gdi.set_rop2(R2_COPYPEN)
+        self.gdi.select_object(self.brush)
+        if clip is not None:
+            self.gdi.save_dc()
+            clip()
+        for left, top, right, bottom in places:
+            if left < right and top < bottom:
+                place = left, top, right - left, bottom - top
+                self._mix((1, 1), place, smooth_bitmap(rgb_image([(color,)])), color >> 24)
+        if clip is not None:
+            self.gdi.restore_dc(-1)
+
+    def _mix(self, size: tuple[int, int], place: Box, colors: BitmapData, alpha: int | None) -> None:
+        """Mix pixels with what is below, by the alpha of all or else of each."""
+        blend = AC_SRC_OVER_ALPHA if alpha is None else alpha << 16
+        self.gdi.alpha_blend(*place, 0, 0, *size, blend=blend, source=colors)
+
+    def _blend_pixels(self, rows: Rows, place: Box, *, image: bool = False) -> None:
+        """Mix pixels with what is below in a place, x, y, width and height, that may be mirrored."""
+        x, y, width, height = place
+        if width < 0:  # AlphaBlend mirrors nothing.
+            x, width, rows = x + width, -width, [row[::-1] for row in rows]
+        if height < 0:
+            y, height, rows = y + height, -height, rows[::-1]
+        size, colors, alpha = blended(rows, (width, height), image=image)
+        self._mix(size, (x, y, width, height), colors, alpha)
+
     # Pixels
 
     @staticmethod
@@ -380,8 +435,8 @@ class Canvas:
         for part in pixel_parts(rows, image=image):
             box = left + part.left, top + part.top, part.width, part.height
             whole = 0, 0, *part.size
-            if part.alpha is not None:
-                self._stretch_evenly(part.size, box, pattern_level(part.alpha << 24), part.colors)
+            if part.blended:
+                self._mix(part.size, box, part.colors, part.alpha)
             elif part.mask is None:
                 self.gdi.stretch_dib(*box, *whole, SRCCOPY, 0, part.colors)
             elif part.beyond:  # What is not painted has colours, too, and takes them twice.
@@ -403,6 +458,9 @@ class Canvas:
         size = len(rows[0]), len(rows)
         if not self.as_windows and place[2:] == size:
             self._draw_pixels(rows, *place[:2], image=image)
+            return
+        if not self.as_windows and half_transparent(alpha_image(rows)):
+            self._blend_pixels(rows, place, image=image)
             return
         self.gdi.set_stretch_mode(HALFTONE_MODE)
         self.gdi.set_stretch_mode(HALFTONE_MODE)
