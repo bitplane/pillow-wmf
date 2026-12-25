@@ -240,6 +240,11 @@ PROBES = {
     "opengl": Probe("probe-windows-opengl.py", ("--output", "opengl"), "opengl"),
     "face-metrics": Probe("probe-windows-face-metrics.py", output="face-metrics"),
     **_family("probe-windows-wmf-conversion.py", "wmf-conversion", {"wmf-conversion": ()}),
+    "wmf-conversion-limits": Probe(
+        "probe-windows-wmf-conversion.py",
+        ("--output", "wmf-conversion-limits", "--limits"),
+        "wmf-conversion-limits",
+    ),
     "wmf-to-emf": Probe("probe-windows-wmf-to-emf.py", output="wmf-to-emf"),
     "wmf-to-emf-edges": Probe(
         "probe-windows-wmf-to-emf.py",

@@ -2,6 +2,7 @@
 
 from ..binary import Limits
 from ..budget import GeometryBudget
+from .brushes import Brush, SolidBrush
 from .objects import GraphicsObject
 from .records import Record, UnknownRecord
 from .stream import ObjectAssembler
@@ -51,3 +52,7 @@ class ObjectTable:
             return None
         value = self._read(self._slots, index)
         return value if isinstance(value, kind) else self._read(self._defaults, kind.object_type)
+
+    def brush(self, record: Record) -> Brush | None:
+        """The brush of a drawing record, which may have a colour in its place."""
+        return SolidBrush(record.brush) if getattr(record, "color_brush", False) else self.get(record.brush, Brush)

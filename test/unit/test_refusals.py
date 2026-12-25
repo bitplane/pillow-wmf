@@ -69,47 +69,47 @@ REFUSALS = {
     (
         "emfplus/dual_metafiles.py",
         "unknown",
-        "No GDI records for a dual file yet: a metafile {} drawn as an image",
+        "a metafile {} drawn as an image",
     ): "#699",
     (
         "emfplus/dual_pictures.py",
         "Pictures.changed_image",
-        "No GDI records for a dual file yet: red eyes corrected by what is in memory",
+        "red eyes corrected by what is in memory",
     ): "#699",
     (
         "emfplus/dual_canvas.py",
         "Canvas._stretch_pixels",
-        "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns",
+        "the dither of a cut image that GDI+ mirrors or turns",
     ): "#699",
     (
         "emfplus/dual_objects.py",
         "ObjectPlaces.use",
-        "No GDI records for a dual file yet: an object that the file lacks",
+        "an object that the file lacks",
     ): "#699",
     (
         "emfplus/dual_strokes.py",
         "Strokes._stroke",
-        "No GDI records for a dual file yet: a thin line that covers no area",
+        "a thin line that covers no area",
     ): "#699",
     (
         "emfplus/dual_program.py",
         "Program._replace",
-        "No GDI records for a dual file yet: a damaged object that is deleted while it is selected",
+        "a damaged object that is deleted while it is selected",
     ): "#699",
     (
         "emfplus/dual_strokes.py",
         "Strokes._stroke_area",
-        "No GDI records for a dual file yet: an inset pen with several lines",
+        "an inset pen with several lines",
     ): "#699",
     (
         "emfplus/dual.py",
         "_Conversion._play",
-        "No GDI records for a dual file yet: an EMF+ record {} that GDI+ refuses",
+        "an EMF+ record {} that GDI+ refuses",
     ): "#699",
     (
         "emfplus/dual_fills.py",
         "Fills._paint",
-        "No GDI records for a dual file yet: a brush that paints nothing",
+        "a brush that paints nothing",
     ): "#699",
     (
         "emfplus/recolor.py",
@@ -156,7 +156,7 @@ REFUSALS = {
         "Recorder.draw_image",
         "draw_image: recolor: Windows writes a bitmap with new colours as a PNG file of its own encoder, and records a metafile again; give an image that has them, or record without as_windows",
     ): "caller choice: recording without as_windows gives the image its new colours",
-    ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
+    ("emfplus/dual.py", "Fallback.draw", "EMF+ {}"): "#699",
     (
         "emfplus/recorder.py",
         "Recorder.__init__",

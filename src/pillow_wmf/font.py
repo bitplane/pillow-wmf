@@ -174,8 +174,8 @@ class FontFace:
             self.descent = font["OS/2"].usWinDescent
             if style is not None and self.truetype:
                 self.ascent, self.descent = style.cell
-            elif style is not None:
-                # GDI makes the cell of a style with PostScript outlines as high as the em, if it is less.
+            elif not self.truetype:
+                # GDI makes the cell of PostScript outlines as high as the em, if it is less.
                 self.ascent = max(self.ascent, font["head"].unitsPerEm - self.descent)
             if self.units_per_em <= 0:
                 raise FormatError("Windows loads no font without an em")
@@ -896,6 +896,7 @@ class FontFace:
                 compatible=not size.natural_widths,
                 symmetric=cleartype_rows > 1,
                 bold=size.bold and size.smoothing == "cleartype",
+                large=size.bold and size.smoothing == "cleartype" and whole > 50,
             )
             with FREETYPE:
                 font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)

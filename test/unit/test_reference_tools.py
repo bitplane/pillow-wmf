@@ -117,7 +117,7 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
     refused = []
 
     @contextmanager
-    def private_fonts(paths, refusable=()):
+    def private_fonts(paths, refusable=(), _=None):
         installed.extend(paths)
         refused.extend(refusable)
         try:
@@ -259,6 +259,32 @@ def test_updater_draws_emf_plus_text_in_a_process_of_its_own(monkeypatch, tmp_pa
     ]
     assert (tmp_path / "128x128/emfplus-text.png").is_file()
     assert main(["--root", str(tmp_path), "--size", "128x128"]) == 0 and events.count("child") == 1
+
+
+def test_updater_leaves_out_pictures_in_fonts_that_windows_refuses(monkeypatch, tmp_path, capsys):
+    """GDI would draw such text in another font. The other pictures are there all the same."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+
+    class Output:
+        def save(self, path, *, format):
+            path.write_bytes(b"new-reference")
+
+    @contextmanager
+    def private_fonts(paths, _, refused):
+        refused += [path for path in paths if path.name == "vertical-back.otf"]
+        yield
+
+    names = ("render_wmf", "render_emf", "render_emf_plus", "render_wmf_plus")
+    draw = dict.fromkeys(names, lambda *_, **__: Output())
+    monkeypatch.setitem(sys.modules, "windows_wmf_render", SimpleNamespace(private_fonts=private_fonts, **draw))
+    main = runpy.run_path(str(SCRIPTS / "update-goldens.py"))["main"]
+    monkeypatch.setitem(main.__globals__, "os", SimpleNamespace(name="nt"))
+    for name in ("back", "coded", "listed"):
+        face = f"@Pillow WMF Vertical {name.capitalize()}\0"
+        (tmp_path / f"{name}.emf").write_bytes(face.encode("utf-16-le"))
+    assert main(["--root", str(tmp_path), "--size", "128x128"]) == 0
+    assert sorted(path.name for path in tmp_path.glob("128x128/*")) == ["coded.png", "listed.png"]
+    assert "Windows loads no font from vertical-back.otf" in capsys.readouterr().out
 
 
 def test_updater_draws_version_2_in_a_process_of_its_own(monkeypatch, tmp_path):

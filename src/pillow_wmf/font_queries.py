@@ -15,6 +15,7 @@ where they are rotated or stretched, which FreeType never says of them either.
 ``deciding`` makes a copy where another instruction tells FreeType only yes or no.
 """
 
+import struct
 from array import array
 from io import BytesIO
 from itertools import accumulate, pairwise
@@ -26,6 +27,8 @@ from fontTools.ttLib.tables.ttProgram import Program
 from .cleartype_programs import INSTCTRL, PUSHB, PUSHW, SLOTS, adapted, opcodes, replaced
 from .cleartype_programs import STACK as ADAPTED_STACK
 from .components import Composites, glyph_program
+from .font_tables import NumberedFont
+from .outline_scan import bold_strength
 
 GETINFO = 0x88
 SCANCTRL = 0x85
@@ -85,11 +88,27 @@ def _definition(
     )
 
 
+def _file(font: NumberedFont) -> bytes:
+    """A font with what changed of it, without the checksums, which take long and FreeType does not look at."""
+    # The others follow from ``loca`` when it is made.
+    tables = {
+        tag: font.getTableData(tag) for tag in sorted(font.keys(), key=lambda tag: tag != "loca") if tag != "GlyphOrder"
+    }
+    directory = [struct.pack(">4s4H", font.sfntVersion.encode("latin-1"), len(tables), 0, 0, 0)]
+    offset = 12 + 16 * len(tables)
+    parts = []
+    for tag, data in sorted(tables.items()):
+        directory.append(struct.pack(">4s3L", tag.encode("latin-1"), 0, offset, len(data)))
+        parts.append(data + bytes(-len(data) % 4))
+        offset += len(parts[-1])
+    return b"".join(directory + parts)
+
+
 def controls_scan(data: bytes, index: int = 0) -> bool:
     """Whether the programs that a face runs for all its glyphs turn dropout control on or off."""
     with TTFont(BytesIO(data), fontNumber=index, lazy=True) as font:
         programs = [font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font]
-    return any(opcode == SCANCTRL for program in programs for _, opcode in opcodes(program))
+    return any(SCANCTRL in opcodes(program) for program in programs)
 
 
 def answering(
@@ -103,14 +122,16 @@ def answering(
     vertical: bool = False,
     symmetric: bool = False,
     bold: bool = False,
+    large: bool = False,
 ) -> bytes | None:
     """A copy of one face for glyphs of a kind, or None if FreeType runs its programs as they are.
 
     ``smoothing`` is as for ``TransformedFont``. ClearType text says whether it has the widths of text without
     smoothing (``compatible``), has the parts of its pixels up the glyph (``vertical``) and is smoothed that way
-    too (``symmetric``). It may be made ``bold`` afterwards.
+    too (``symmetric``). It may be made ``bold`` afterwards, and ``large`` bold letters, which are scaled a little
+    smaller to make room for that, are widened before.
     """
-    with TTFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
+    with NumberedFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
         codes = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
         changed = {tag: replaced(code, {GETINFO: REPLACEMENT}) for tag, code in codes.items()}
         if changed != codes:
@@ -131,7 +152,9 @@ def answering(
             font["maxp"].maxStackElements += 2
         if smoothing == "cleartype" and "glyf" in font:
             # Letters are fitted to the widths of text without smoothing, unless they are made bold.
-            changed = _across(font, changed, vertical=vertical, corrected=compatible and not bold)
+            em = font["head"].unitsPerEm
+            widened = bold_strength(em) / em if bold and large else 0
+            changed = _across(font, changed, vertical=vertical, corrected=compatible and not bold, widened=widened)
         if changed == codes:
             return None
         for tag, code in changed.items():
@@ -139,12 +162,10 @@ def answering(
                 font[tag] = newTable(tag)
                 font[tag].program = Program()
             font[tag].program.fromBytecode(code)
-        output = BytesIO()
-        font.save(output, reorderTables=False)
-    return output.getvalue()
+        return _file(font)
 
 
-def _across(font, programs, *, vertical, corrected) -> dict[str, bytes]:
+def _across(font, programs, *, vertical, corrected, widened) -> dict[str, bytes]:
     """Give the font's glyphs programs that move points across ClearType's stripes as Windows does, and return its
     other programs with what those need."""
     data, maxp = font.reader["glyf"], font["maxp"]
@@ -161,6 +182,7 @@ def _across(font, programs, *, vertical, corrected) -> dict[str, bytes]:
         vertical=vertical,
         corrected=corrected,
         variable="fvar" in font,
+        widened=widened,
     )
     if result is None:
         return programs
@@ -213,11 +235,11 @@ def deciding(data: bytes, index: int = 0, *, rotated: bool, stretched: bool, siz
     Without a size, the programs see that of the em in font units. Dropout control goes by the glyphs' own all the same.
     """
     others = {SCANCTRL: DECISION} if sized else {SCANCTRL: DECISION, MPPEM: UNSIZED}
-    with TTFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
+    with NumberedFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
         if "glyf" not in font:
             return None
         programs = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
-        asked = any(opcode == SCANCTRL for code in programs.values() for _, opcode in opcodes(code))
+        asked = any(SCANCTRL in opcodes(code) for code in programs.values())
         glyphs = bytearray(font.reader["glyf"])
         for start, end in pairwise(font["loca"].locations):
             if SCANCTRL in glyphs[start:end] or not sized:
@@ -241,6 +263,4 @@ def deciding(data: bytes, index: int = 0, *, rotated: bool, stretched: bool, siz
         table.data = bytes(glyphs)
         font["maxp"].maxInstructionDefs += 2
         font["maxp"].maxStackElements += DECISION_STACK
-        output = BytesIO()
-        font.save(output, reorderTables=False)
-    return output.getvalue()
+        return _file(font)

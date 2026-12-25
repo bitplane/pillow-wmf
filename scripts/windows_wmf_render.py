@@ -52,23 +52,27 @@ def check(handle, name):
 
 
 @contextmanager
-def private_fonts(paths, refusable=()):
+def private_fonts(paths, refusable=(), refused=None):
     """Make supplied oracle fonts available only to this process.
 
-    Windows may load no font from one of ``refusable``, which is reported.
+    Windows may load no font from one of ``refusable``, which is reported. One of ``paths`` that it refuses is an error,
+    or added to the list ``refused``.
     """
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     add = bind(gdi, "AddFontResourceExW", ctypes.c_int, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
     remove = bind(gdi, "RemoveFontResourceExW", wintypes.BOOL, ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_void_p)
     loaded = []
     try:
-        for path, required in [*((path, True) for path in paths), *((path, False) for path in refusable)]:
-            path = str(path.resolve())
+        for source, required in [*((path, True) for path in paths), *((path, False) for path in refusable)]:
+            path = str(source.resolve())
             count = add(path, 0x10, None)  # FR_PRIVATE
             if not required:
                 print(f"Windows loaded {count} fonts from {Path(path).name}")
                 if not count:
                     continue
+            if not count and refused is not None:
+                refused.append(source)
+                continue
             check(count, f"AddFontResourceExW({path})")
             loaded.append(path)
         yield

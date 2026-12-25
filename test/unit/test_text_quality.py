@@ -341,3 +341,15 @@ def test_bold_letters_above_50_pixels_are_smaller_ones_smeared(em, drawn, up, qu
             )
         )
         assert bold == (left, top - up, right + up + 1, bottom)
+
+
+@pytest.mark.parametrize(
+    "em, character, up, thirds", [(51, "n", 15, 82), (80, "r", 15, 44), (90, "a", 20, 134), (100, "e", 30, 156)]
+)
+def test_large_bold_letters_are_as_narrow_as_windows_draws_them(em, character, up, thirds):
+    """Where the ink ends in a row above the baseline of Windows' pictures, in thirds of a pixel."""
+    dc = RasterContext(80, 1, fonts=FontCollection([FontFace.from_path(LIBERATION_SANS)]))
+    dc.select_object(dc.create_font(Font(height=-em, weight=700, quality=5, face_name=b"Liberation Sans")))
+    dc.set_text_alignment(24)
+    dc.ext_text_out(0, up, EncodedText(character.encode()))
+    assert len(dc.image.convert("RGB").tobytes().rstrip(b"\xff")) == thirds
