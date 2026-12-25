@@ -144,6 +144,30 @@ class TextRuns(TextRealization):
         )
         return None if signs == (1, 1) else signs
 
+    def _laid_out(self, run, font, scale, *, language_pack, opened=True, **options):
+        """A run laid out in a raster, vector or upright font, ``scale`` pixels to a logical unit.
+
+        ``opened`` lets the language pack open it with a space.
+        """
+        x, y = run.pixel
+        lay = partial(
+            layout_text,
+            font,
+            x=x,
+            y=y,
+            alignment=run.alignment,
+            max_pixels=self.max_bitmap_pixels,
+            scale=scale,
+            extra=self.character_extra(run.face, run.advances),
+            justification=self.state.text_state.justification,
+            language_pack=language_pack,
+            **options,
+        )
+        layout = lay(characters=run.characters, advances=run.advances, glyph_indices=run.glyph_indices)
+        if language_pack and opened and run.glyph_indices is None:
+            layout = _opened_by_space(layout, lay, font, run.characters, run.advances, scale)
+        return layout
+
     def _upright_text(self, run, part=False, language_pack=True):
         """Lay out a run as mapped: no turn, or upright on a reflected page (``turns`` zero).
 
@@ -190,21 +214,16 @@ class TextRuns(TextRealization):
             or (face.turned is not None and face.truetype)
         )
         ansi_page = font_codepage(None, self.fonts.ansi_codepage)
-        lay = partial(
-            layout_text,
+        layout = self._laid_out(
+            run,
             font,
-            x=origin[0],
-            y=origin[1],
-            alignment=run.alignment,
+            along,
+            language_pack=language_pack,
+            opened=not part,
             opaque=self.state.opaque_background or bounded,
-            max_pixels=self.max_bitmap_pixels,
-            scale=along,
-            extra=self.character_extra(face, run.advances),
-            justification=self.state.text_state.justification,
             escapement=request.escapement,
             vertical_advances=run.vertical_advances,
             vertical_scale=across,
-            language_pack=language_pack,
             mirrored_layout=self.mapping.rtl,
             # An upright raster run on a horizontally reflected page centres
             # an odd width with its extra pixel after the reference point.
@@ -228,13 +247,6 @@ class TextRuns(TextRealization):
             covers_ink=face.turned is not None,
             coded=run.coded,
         )
-        layout = lay(
-            characters=characters,
-            advances=run.advances,
-            glyph_indices=run.glyph_indices,
-        )
-        if language_pack and not part and run.glyph_indices is None:
-            layout = _opened_by_space(layout, lay, font, characters, run.advances, along)
         if run.turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
@@ -297,30 +309,17 @@ class TextRuns(TextRealization):
         axis, back = turns % 2, turns in (1, 2)
         beyond = fixed_origin[axis] - origin[axis] * 16
         precise_origin = origin[0] + Fraction(-beyond - 1 if back else beyond, 16), origin[1]
-        lay = partial(
-            layout_text,
+        layout = self._laid_out(
+            run,
             font,
-            x=origin[0],
-            y=origin[1],
-            alignment=alignment,
+            along,
+            language_pack=language_pack,
             opaque=self.state.opaque_background,
             precise_origin=precise_origin,
             reflected=True,
-            max_pixels=self.max_bitmap_pixels,
-            scale=along,
-            extra=self.character_extra(face, run.advances),
-            justification=self.state.text_state.justification,
-            language_pack=language_pack,
             # So does a run turned to read down the device.
             extra_pixel_after=turns == 3,
         )
-        layout = lay(
-            characters=characters,
-            advances=advances,
-            glyph_indices=glyph_indices,
-        )
-        if language_pack and glyph_indices is None:
-            layout = _opened_by_space(layout, lay, font, characters, advances, along)
         return transformed_run(layout, font.primary.bold, turns, *origin)
 
     def _oriented_vector_text(self, run):
