@@ -434,6 +434,8 @@ class Fallback:
         self._patterns, self._moving = 0, True
         self._stock: dict[int, Handle] = {}
         self._font: tuple[tuple[FontRequest, float | None], Handle] | None = None
+        # Around the texts, whose letters can go beyond the bounds that are recorded for them.
+        self._texts: Box | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
         self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
         self.font = self.stock(SYSTEM_FONT)
@@ -1106,7 +1108,8 @@ class Fallback:
     def _drawn(self, box: Box) -> bool:
         """Whether there may be a drawing in a box."""
         left, top, right, bottom = self.gdi.bounds  # The last pixels included.
-        return left <= right and Area((left, top, right + 1, bottom + 1)).meets(box)
+        shapes = (left, top, right + 1, bottom + 1) if left <= right else None
+        return any(drawn and Area(drawn).meets(box) for drawn in (shapes, self._texts))
 
     def _shown(self, color: Paint, state: State, box: Box) -> Paint:
         if isinstance(color, int) and (copied := self._copied(state, box)):
@@ -1468,6 +1471,8 @@ class Fallback:
             shapes = self._other_glyphs(item, run) & inked if plain else inked
             if inked - shapes or not inked:
                 color = _colour(shown)
+                edges = tuple(zip(self._texts or cells, cells, strict=True))
+                self._texts = *map(min, edges[:2]), *map(max, edges[2:])
                 shapes = self._run(item, realization, run, points, cells, string, family, color, mode, within, shapes)
                 shapes &= inked
             if shapes:

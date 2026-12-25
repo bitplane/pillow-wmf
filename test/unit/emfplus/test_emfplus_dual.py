@@ -803,6 +803,13 @@ def drawn(draw, family="Liberation Sans", fonts=None, **format):
     return metafile, *([record for record in metafile.records if isinstance(record, kind)] for kind in kinds)
 
 
+def test_a_half_transparent_text_does_not_hide_one_whose_recorded_box_is_narrower_than_its_letter():
+    source = emf.Metafile.from_bytes((COMPATIBILITY / "emf" / "emfplus-text-large.emf").read_bytes())
+    texts = [r for r in dual(source, fonts=extra("layout.ttf")).records if isinstance(r, emf.text.ExtTextOutW)]
+    # The others are drawn through a pattern, as shapes.
+    assert [(text.chars, text.bounds[0] == text.bounds[2]) for text in texts] == [(1, True)]
+
+
 def halves(metafile, size=(120, 120)):
     images = []
     for playback in ("gdi+", "gdi"):
