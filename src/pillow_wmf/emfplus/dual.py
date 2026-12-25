@@ -1114,8 +1114,10 @@ class Fallback:
     def _fill_region(self, region: Region, color: Paint, state: State) -> None:
         if aliased.unmeasured(region, state.clip.area):
             return
+        # In a metafile that is drawn as an image, Windows fills as far as the device goes.
+        far = (0, 0, *self.gdi.device.pixels) if self.as_windows and self.within else self.surface
         try:
-            area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(self.surface)
+            area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(far)
         except UnknownNode:
             return
         self._fill_area(area, color, state)
@@ -2216,7 +2218,7 @@ class _Conversion:
         self.images = ImagePainter(self.player.graphics, recorded_image)
         self.fallback = Fallback(
             self.recorder,
-            (0, 0, *source.device) if as_windows else _surface(source),
+            _surface(source),
             self.player.graphics.text,
             self.images.pixels,
             as_windows,
