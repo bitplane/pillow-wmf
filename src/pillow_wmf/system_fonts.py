@@ -1,5 +1,6 @@
 """Opt-in host font discovery, separate from controlled-font rendering."""
 
+import ntpath
 import os
 import re
 import subprocess
@@ -120,6 +121,10 @@ class FontFiles:
 # With the elements named, Fontconfig leaves out the rest of each font, which takes it longer than these.
 LISTING = "fc-list", "--format=%{file}\x1f%{variable}%{[]family{\x1f%{family}}}\x1e", ":", "file", "family", "variable"
 
+REGISTERED_FONTS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+# Windows's kinds of drives for removable and fixed disks, CDs and RAM disks, without unknown ones and servers.
+LOCAL_DRIVES = {2, 3, 5, 6}
+
 
 def font_files() -> FontFiles:
     """The host's fonts, by Fontconfig or in the folders that its system keeps them in.
@@ -134,7 +139,10 @@ def font_files() -> FontFiles:
                 return FontFiles.listed(result.stdout)
         except (OSError, subprocess.SubprocessError):
             pass
-    return FontFiles(path for root in _font_folders() for path in _fonts_below(root))
+    paths = [path for root in _font_folders() for path in _fonts_below(root)]
+    if sys.platform == "win32":
+        paths += _registered_fonts()
+    return FontFiles(paths)
 
 
 def _font_folders() -> list[Path]:
@@ -163,6 +171,26 @@ def _fonts_below(root: Path) -> Iterator[str]:
     """The font files in a folder and those in it. One that is absent or cannot be read counts as empty."""
     for folder, _, names in os.walk(root):
         yield from (os.path.join(folder, name) for name in names if os.path.splitext(name)[1].lower() in FONT_SUFFIXES)
+
+
+def _registered_fonts() -> Iterator[str]:
+    """The font files that Windows's registry has by their full paths, as fonts can be installed where they are.
+
+    Those on a server are left out, whether it is there by its name or as the letter of a drive: one that is gone would
+    hold up the first text. Fonts without a path are in the font folders.
+    """
+    import winreg
+    from ctypes import windll
+
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        with suppress(OSError), winreg.OpenKey(hive, REGISTERED_FONTS) as key:
+            for index in range(winreg.QueryInfoKey(key)[1]):
+                path = winreg.EnumValue(key, index)[1]
+                if not isinstance(path, str) or not re.match(r"[A-Za-z]:[\\/]", path):
+                    continue
+                font = ntpath.splitext(path)[1].lower() in FONT_SUFFIXES
+                if font and windll.kernel32.GetDriveTypeW(path[:2] + "\\") in LOCAL_DRIVES:
+                    yield path
 
 
 class Coverage:
