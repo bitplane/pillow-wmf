@@ -6,7 +6,7 @@ from fractions import Fraction
 from itertools import groupby
 from math import ceil, floor, hypot
 
-from ..bidi import combining, reorders
+from ..bidi import combining
 from ..bitmap_font import SYMBOL_CHARSET, font_codepage
 from ..complex_text import _whole
 from ..constants import (
@@ -101,16 +101,13 @@ class Letters:
                 return charset
         return None
 
-    def runs(self, text, lacked, reversed_reading):
+    def runs(self, text, lacked, options):
         """The runs of the letters, each with its charset, or None for outlines.
 
-        Text that reads from right to left is one run of outlines, as its letters go by their neighbours. So is one in
-        which a mark would come apart from the letter that it is on.
+        Text in which a mark would come apart from the letter that it is on is one run of outlines, unless GDI doesn't
+        join them in the EMF either.
         """
-        whole, all_outlines = _whole(text), [Run(0, len(text), None)]
-        if reorders(text, reversed_reading):
-            return all_outlines
-        face = self.face()
+        whole, face = _whole(text), self.face()
         choices = {letter: self._choices(letter, face) for letter in {whole[place] for place in lacked}}
         ranks = Counter(charset for charsets in choices.values() for charset in charsets)
         chosen = {letter: max(charsets, key=ranks.get, default=None) for letter, charsets in choices.items()}
@@ -122,7 +119,8 @@ class Letters:
             else:
                 runs.append(Run(place, place + 1, charset))
         edges = {place for run in runs for place in (run.start, run.end) if place < len(text)}
-        return all_outlines if any(combining(whole[place]) for place in edges) else runs
+        apart = not options & ETO_IGNORELANGUAGE and any(combining(whole[place]) for place in edges)
+        return [Run(0, len(text), None)] if apart else runs
 
     def _choices(self, letter, face):
         """The charsets in whose font a letter looks as it does in the EMF, or any if the face there has none."""
@@ -177,7 +175,7 @@ class Letters:
             "text": UnicodeText(run.text),
             "x": 0,
             "y": 0,
-            "options": options & (ETO_RTLREADING | (ETO_PDY | ETO_IGNORELANGUAGE if run.charset is None else 0)),
+            "options": options & (ETO_RTLREADING | ETO_IGNORELANGUAGE | (ETO_PDY if run.charset is None else 0)),
             "rectangle": None,
             "advances": run.advances if run.charset is None else None,
         }
@@ -282,7 +280,7 @@ class Letters:
             dc._show(dc._font, variable.CreateFontIndirect(font))
             alignment = TA_BASELINE if run.based else dc.state.text_state.alignment & (TA_BASELINE | TA_RTLREADING)
             dc.write(fixed.SetTextAlign(alignment))
-            options &= ETO_PDY | ETO_CLIPPED
+            options &= ETO_PDY | ETO_CLIPPED | ETO_IGNORELANGUAGE
             place = whole_point(run.place)
             dc.write(variable.ExtTextOut(*place, run.data, options, box if clipped else None, run.advances))
         outlines = tuple(polygon for run in runs for polygon in run.outlines)
