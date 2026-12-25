@@ -19,6 +19,7 @@ from ..binary import Limits
 from ..budget import charge_bitmap_work
 from ..constants import (
     ALTERNATE,
+    COLORONCOLOR,
     ETO_RTLREADING,
     GM_ADVANCED,
     GM_COMPATIBLE,
@@ -391,15 +392,19 @@ class Fallback:
             self.started = True
 
     @contextmanager
-    def _clip(self, state: State, box: Box, *, always: bool = False) -> Iterator[None]:
-        """Clip what is drawn in a box, which some of the clip must overlap."""
+    def _clip(self, state: State, box: Box, *, always: bool = False, beyond: int = 0) -> Iterator[None]:
+        """Clip what is drawn in a box, which some of the clip must overlap.
+
+        A clip without limits ends some pixels ``beyond`` the box.
+        """
         self._start()
         clip = state.clip
         if not always and clip.area.encloses(box):
             yield
             return
         self.gdi.save_dc()
-        self._limit(clip.area, clip.shape, box)
+        left, top, right, bottom = box
+        self._limit(clip.area, clip.shape, (left, top, right + beyond, bottom + beyond))
         yield
         self.gdi.restore_dc(-1)
 
@@ -564,7 +569,7 @@ class Fallback:
             self.gdi.select_object(self._halftone_brush(color))
             with self._without_pen():
                 for left, top, right, bottom in places:
-                    self.gdi.pat_blt(left, top, right - left, bottom - top, MASKED_BRUSH)
+                    self.gdi.pat_blt(min(left, right), top, abs(right - left), bottom - top, MASKED_BRUSH)
             self.gdi.select_object(self._solid(colour))
 
     # Figures
@@ -687,12 +692,12 @@ class Fallback:
         self.gdi.set_stretch_mode(HALFTONE_MODE)
         self.gdi.set_stretch_mode(HALFTONE_MODE)
         size = len(rows[0]), len(rows)
-        if opaque(rows):
+        alphas = {pixel >> 24 for row in rows for pixel in row} if image else ()
+        if alphas and min(alphas) >= 252 or opaque(rows):  # GDI+ takes a little less for all.
             self.gdi.stretch_dib(*place, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows, image=image))
             return
-        levels = {_level(pixel) for row in rows for pixel in row} if image else ()
-        if len(levels) == 1 and OPAQUE not in levels:
-            self._stretch_evenly(rows, place, *levels)
+        if alphas and max(alphas) - min(alphas) < 4:
+            self._stretch_evenly(rows, place, _level(max(alphas) << 24))
             return
         if start is None and self.as_windows:
             raise UnsupportedOperation(
@@ -1321,8 +1326,8 @@ class Fallback:
                 and lines[0] < lines[1]
                 and state.clip.area.overlaps((min(x, right), min(y, bottom), max(x, right), max(y, bottom)))
             ):
-                self._start()
-                self.gdi.set_stretch_mode(HALFTONE_MODE)  # All that Windows does then.
+                self._start()  # The mode is all that Windows sets then.
+                self.gdi.set_stretch_mode(HALFTONE_MODE if left < last and top < end else COLORONCOLOR)
             return
         x, y = x + across, y + down
         box = min(x, x + width), min(y, y + height), max(x, x + width), max(y, y + height)
@@ -1345,7 +1350,7 @@ class Fallback:
             # The dither takes the even one of two pixels that are as near.
             shown = (max(round(area.x), 0), last, source.width), (max(round(area.y), 0), end, source.height)
             start = dither_start(shown[turned], across, shown[not turned], down, turned=turned)
-            with self._clip(state, box):
+            with self._clip(state, box, beyond=1):
                 self._stretch_pixels(rows, (x, y, width, height), image=True, start=start)
 
     def _image_pixels(
@@ -1422,8 +1427,9 @@ class Fallback:
             place = first, second, third
         path = parallelogram(place, coordinates.matrix, shifted=coordinates.pixel_offset in SHIFTED)
         clip = state.clip.set_path(path, CombineMode.INTERSECT, coordinates.matrix)
-        with self._clip(replace(state, clip=clip), box, always=True):
-            self._stretch_pixels(rows, (left, top, right - left, bottom - top), image=True)
+        if any(pixel >> 26 for row in rows for pixel in row):
+            with self._clip(replace(state, clip=clip), box, always=True):
+                self._stretch_pixels(rows, (left, top, right - left, bottom - top), image=True)
         self.clipped = path, shape_region(shape, coordinates.matrix.inverse() or IDENTITY)
 
     _DRAW = {
