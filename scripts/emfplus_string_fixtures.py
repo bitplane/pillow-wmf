@@ -98,7 +98,7 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
-from style_font import CURVED, DRAWN, GROUPED, MADE, PAIRED, WEIGHTS
+from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
 
@@ -2373,6 +2373,22 @@ def named_styles(sheet):
         sheet.string(text, rect, 19.0, style=style, family=family, **TIGHT)
 
 
+def bent_axes(sheet):
+    """Styles of fonts whose weight and width axes ``avar`` bends: not smoothed, in gray and in colour."""
+    drawn, curved = (font.family for font in DRAWN_BENT.values())
+    cells = (
+        (drawn, BOLD),
+        *((f"{drawn} {name}", 0) for name in ("Light", "SemiBold", "Condensed")),
+        (f"{drawn} Condensed", BOLD),
+        (curved, BOLD | UNDERLINE),
+    )
+    for row, hint in enumerate((UNFITTED, SMOOTH, CLEAR)):
+        sheet.hint(hint)
+        for column, (family, style) in enumerate(cells):
+            rect = (1 + 21 * column, 1 + 42 * row, 0, 0)
+            sheet.string("BA\n\u0627\u062f", rect, 19.0, style=style, family=family, **TIGHT)
+
+
 def static_weights(sheet):
     """Which fonts of one weight are thickened for bold text, and the styles of variable ones without a bold style."""
     varied, curved = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
@@ -2931,6 +2947,7 @@ SHEETS = {
     "scripts-without-layout": scripts_without_layout,
     "gaps": gaps,
     "named-styles": named_styles,
+    "bent-axes": bent_axes,
     "static-weights": static_weights,
     "slanted-ink": slanted_ink,
     "slanted-ink-turned": slanted_ink_turned,

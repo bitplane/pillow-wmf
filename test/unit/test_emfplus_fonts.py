@@ -174,6 +174,7 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-postscript-smooth",
         "-ink-turned",
         "-turned-bold",
+        "-bent-axes",
     )
     for name, source in fixtures:
         if name.endswith(smooth):
