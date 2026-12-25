@@ -9,6 +9,19 @@ class FormatError(ValueError):
     """The input cannot be interpreted safely as a graphics structure."""
 
 
+class DamagedEndError(FormatError):
+    """The records end without an EOF; what is left of them, if anything, starts at ``offset``."""
+
+    def __init__(self, message: str, offset: int):
+        super().__init__(message)
+        self.offset = offset
+
+
+def invalid_size(offset: int, size: int, left: int) -> str:
+    """What is wrong with a record of ``size`` bytes at ``offset``, where ``left`` are still to come."""
+    return f"Invalid record size at byte {offset}" + (": the file is truncated" if size > left else "")
+
+
 class ResourceLimitError(FormatError):
     """A configured safety limit was exceeded; never a recoverable omission."""
 

@@ -3,12 +3,13 @@
 from collections.abc import Callable
 from dataclasses import replace
 
-from ..binary import FormatError, Limits
+from ..binary import DamagedEndError, FormatError, Limits
 from ..placement import Placement
 from .file import HEADER_SIZE, Header, Metafile
 from .file import accepts as accepts
 from .player import play
 from .transform import natural_size
+from .variable import Eof
 
 # The base header object: enough for the frame and reference device.
 HEADER_BYTES = HEADER_SIZE
@@ -37,6 +38,15 @@ def names(header: bytes, read_start: Callable[[int], bytes]) -> tuple[str, str] 
 def read(data: bytes, limits: Limits | None = None) -> Metafile:
     """Read for playback: records end at an invalid record size, as natively."""
     return Metafile.from_bytes(data, limits=limits, stop_at_invalid_size=True)
+
+
+def mended(data: bytes, limits: Limits | None = None) -> bytes:
+    """The file, or if its end is missing or damaged, what is ahead of that with an end of its own."""
+    try:
+        Metafile.from_bytes(data, limits=limits)
+    except DamagedEndError as error:
+        return data[: error.offset] + Eof().to_bytes()
+    return data
 
 
 def fit(metafile: Metafile, context, limits: Limits | None = None) -> None:

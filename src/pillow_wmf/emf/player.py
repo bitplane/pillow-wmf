@@ -1225,9 +1225,8 @@ class Playback(Player):
 
     def stopped(self, index: int) -> None:
         """Report an invalid record size that ends the file early; earlier drawing remains."""
-        if self.metafile.stopped_at is not None:
-            message = f"Invalid record size at byte {self.metafile.stopped_at}; playback stops"
-            self.omissions.omit(index, 0, message)
+        if self.metafile.stop_reason is not None:
+            self.omissions.omit(index, 0, self.metafile.stop_reason)
 
 
 # What plays each type of record, all but EOF.
