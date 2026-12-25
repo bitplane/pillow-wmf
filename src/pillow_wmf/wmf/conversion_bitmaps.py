@@ -37,6 +37,7 @@ from .conversion_units import LARGEST_CLIP
 BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
 NO_CLIP = ClipRegion()
 DITHER_SIZE = 65, 65  # Of the table that Windows dithers colours by as it adjusts them.
+LARGE = 1 << 18  # Pixels of a picture that is written in runs, which ImageMagick doesn't read in a WMF.
 SRCAND = 0x008800C6
 SRCINVERT = 0x00660046
 SRCPAINT = 0x00EE0086
@@ -267,7 +268,7 @@ class Transfers:
         kept = {pixel >> 24 for pixel in set().union(*rows)}
         if kept == {0}:
             return
-        form = {"image": True, "compact": True, "exact": True}
+        form = {"image": True, "compact": len(rows) * len(rows[0]) > LARGE, "exact": True}
         if kept == {255}:
             passes = [(SRCCOPY, color_bitmap(rows, **form))]
         else:

@@ -8,7 +8,7 @@ import pytest
 from pillow_wmf import RasterContext, play, wmf
 from pillow_wmf.emf import Metafile
 from pillow_wmf.emf import fixed as emf
-from pillow_wmf.wmf import fixed, variable
+from pillow_wmf.wmf import conversion_bitmaps, fixed, variable
 from pillow_wmf.wmf.bitmaps import DibBitBlt, DibStretchBlt
 from pillow_wmf.wmf.conversion_sparing import KEPT, spared
 
@@ -143,12 +143,16 @@ def test_the_clip_stays_where_a_fill_would_have_other_pixels(translucent, figure
     assert {fixed.ExcludeClipRect, DibStretchBlt} <= set(map(type, found.records))
 
 
-def test_a_translucent_path_on_other_colours_is_a_picture_in_runs(translucent):
+@pytest.mark.parametrize("large, most", [(0, 4000), (conversion_bitmaps.LARGE, 9000)])
+def test_a_translucent_path_on_other_colours_is_a_picture_in_runs_if_large(translucent, monkeypatch, large, most):
+    """ImageMagick reads no runs in a WMF."""
+    monkeypatch.setattr(conversion_bitmaps, "LARGE", large)
     metafile = translucent(emf.Rectangle(50, 40, 90, 200))
     found = wmf.from_emf(metafile, embed=False)
     assert drawn(found) == drawn(metafile)
     pictures = [record for record in found.records if type(record) is DibStretchBlt]
-    assert pictures and sum(len(record.to_bytes()) for record in pictures) < 4000
+    assert pictures and sum(len(record.to_bytes()) for record in pictures) < most
+    assert all(bool(record.source.data[16]) == (not large) for record in pictures)
 
 
 @pytest.mark.parametrize(
