@@ -19,6 +19,7 @@ import pytest
 from PIL import Image, ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
+from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.mapping import ReferenceDevice
@@ -57,6 +58,18 @@ def drawn(metafile, size=(200, 150)):
     dc = RasterContext(*size)
     play(metafile, dc, rect=(0, 0, *size))
     return dc.image.convert("RGB")
+
+
+def near(found, metafile, fonts, size=(400, 300)):
+    """Whether two metafiles draw nearly the same picture, which has something in it if the first has."""
+    pictures = []
+    for each in found, metafile:
+        dc = RasterContext(*size, fonts=fonts)
+        play(each, dc, rect=(0, 0, *size))
+        pictures.append(dc.image.convert("L").tobytes())
+    off = sum(abs(one - other) > 64 for one, other in zip(*pictures, strict=True))
+    ink = sum(value < 250 for value in pictures[1])
+    return off <= 0.01 * size[0] * size[1] and off <= 0.35 * ink
 
 
 def kinds(metafile):
@@ -190,14 +203,19 @@ def test_a_drawing_keeps_the_fractions_of_its_pixels(make, script):
     assert drawn(found, size) == drawn(metafile, size) != windows
 
 
-def test_far_text_has_coarser_units(make, script, fonts):
-    def unit(far):
-        words = script["words"]("Abc", x=far)
-        return wmf.from_emf(make(*script["font"](), words), embed=False, fonts=fonts).placeable.inch
+def test_text_from_afar_has_coarser_units_or_is_drawn_as_outlines(make, script, fonts):
+    def converted(x, *, step=12):
+        metafile = make(*script["font"](), script["words"]("ABC", x=x, advances=(step,) * 3))
+        found = wmf.from_emf(metafile, embed=False, fonts=fonts)
+        assert near(found, metafile, fonts)
+        return found.placeable.inch, wmf_variable.ExtTextOut in kinds(found)
 
-    assert unit(100) > unit(5000) > unit(30000) == 96
-    with pytest.raises(UnsupportedOperation):
-        unit(40000)
+    fine, _ = converted(100)
+    assert converted(5000) == converted(40000) == (fine, False)  # None of it is in the picture.
+    inch, text = converted(-3000, step=3050)
+    assert text and 96 * 8 <= inch < fine
+    inch, text = converted(-45000, step=45050)
+    assert not text and inch >= 96 * 8
 
 
 def tiny(script, left=0, top=0, *, before=()):
@@ -364,14 +382,47 @@ def test_a_line_of_text_takes_one_record_however_it_is_turned(make, script):
     assert kinds(wmf.from_emf(metafile, embed=False)).count(wmf_variable.ExtTextOut) == 1
 
 
-def test_letters_that_a_font_of_a_wmf_cannot_have_are_reported(make, script):
-    mirrored = make(
-        *script["font"](),
-        fixed.SetWorldTransform(-1.0, 0.0, 0.0, 1.0, 150.0, 0.0),
-        script["words"]("Abc"),
+OTHER_TURNS = {
+    "mirrored": (-1.0, 0.0, 0.0, 1.0, 150.0, 0.0),
+    "upside down": (1.0, 0.0, 0.0, -1.0, 0.0, 120.0),
+    "slanted": (1.0, 0.0, -0.5, 1.0, 50.0, 0.0),
+    "squashed": (0.8, 0.6, -0.2, 0.5, 40.0, 0.0),
+}
+
+
+@pytest.mark.parametrize("turn", OTHER_TURNS)
+def test_letters_that_no_font_of_a_wmf_has_are_drawn_as_outlines(make, script, fonts, turn):
+    turned = fixed.SetWorldTransform(*OTHER_TURNS[turn])
+    box = {"options": 6, "rectangle": (25, 25, 80, 45)}
+    texts = (
+        [script["words"]("ABC", advances=(25,) * 3)],
+        [fixed.SetBkMode(2), fixed.SetBkColor(0x80FF80), script["words"]("ABC")],
+        [fixed.SetBkColor(0x80FF80), script["words"]("ABC", **box)],
+        [fixed.SetTextAlign(1), fixed.MoveToEx(20, 30), script["words"]("AB"), script["words"]("C")],
     )
+    for text in texts:
+        metafile = make(*script["font"](underline=1), turned, *text)
+        found = wmf.from_emf(metafile, embed=False, fonts=fonts)
+        assert near(found, metafile, fonts)
+
+
+def test_letters_turned_against_their_line_are_drawn_as_outlines(make, script, fonts):
+    metafile = make(*script["font"](escapement=300, orientation=0), script["words"]("ABC", y=80))
+    assert near(wmf.from_emf(metafile, embed=False, fonts=fonts), metafile, fonts)
+
+
+def test_letters_too_large_for_a_font_of_a_wmf_are_drawn_as_outlines(make, script, fonts):
+    metafile = make(*script["font"](height=-3000), script["words"]("ABC", x=-900, y=-2000))
+    found = wmf.from_emf(metafile, embed=False, fonts=fonts)
+    assert found.placeable.inch >= 96 * 8 and near(found, metafile, fonts)
+
+
+def test_mirrored_letters_of_a_vector_font_are_reported(make, script):
+    (face,) = BitmapFontFace.from_path(ROOT / "test/fonts/vector.fon")
+    font = script["font"](height=16, face=face.family, charset=1)
+    mirrored = make(*font, fixed.SetWorldTransform(*OTHER_TURNS["mirrored"]), script["words"]("Abc"))
     with pytest.raises(UnsupportedOperation, match="mirrored"):
-        wmf.from_emf(mirrored)
+        wmf.from_emf(mirrored, fonts=FontCollection([face]))
 
 
 @pytest.mark.parametrize("figure", [fixed.Rectangle, fixed.Ellipse])
@@ -490,11 +541,10 @@ def test_the_origin_of_a_pattern_is_reported(make, script):
     wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
 
 
-def test_a_number_beyond_16_bits_is_reported(make, script):
+def test_a_number_beyond_16_bits_is_reported(script):
     omissions = []
-    found = wmf.from_emf(make(script["words"]("Abc", x=100000), fixed.Rectangle(10, 20, 110, 70)), omissions=omissions)
-    assert len(omissions) == 1
-    assert wmf_fixed.Rectangle in kinds(found)
+    wmf.from_emf(Metafile.from_bytes(dict(script["cases"]())["polygon-many-points"]), omissions=omissions)
+    assert [omission.reason[:20] for omission in omissions] == ["A WMF has only 16 bi"]
 
 
 FAR = (-90000, -20000), (60, 70), (120000, 40), (90000, 90000)

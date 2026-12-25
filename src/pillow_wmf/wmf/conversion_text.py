@@ -1,5 +1,6 @@
 """The texts of an EMF in a WMF made of it."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
 from itertools import accumulate, pairwise
@@ -26,10 +27,11 @@ from ..raster import RasterContext
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
-from .conversion_letters import Letters, codepage
+from .conversion_letters import DRIFT, Letters, codepage, whole_point
+from .conversion_reach import LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
 
-DRIFT = 1  # How many pixels too far a line may end before its letters are placed one by one.
+COARSE = 8  # How many units a pixel has at least before text that starts too far away is drawn as outlines.
 
 
 class Texts:
@@ -88,59 +90,111 @@ class Texts:
         if steps and state.character_extra:
             extra = self._extra(steps)
             steps = [(across + extra, up) for across, up in steps]
+        x, y = a["x"], a["y"]
+        moved = state.alignment & TA_UPDATECP
+        if moved:
+            self.dc.started()
+            x, y = self.dc.mapping.text_end(self.dc._start_point())
+        form, along, lost = self.dc.fitting_font()
+        if lost or not self._reached(x, y, steps, form):
+            polygons = self.letters.of_text(a | {"x": x, "y": y}, layout)
+            coarser = not lost and self.dc.units.fineness > COARSE
+            if polygons is not None and not (coarser and self._in_picture(polygons)):
+                with self._ground(a, options, rectangle) as (options, box):
+                    self._draw_outlines(polygons, layout, options, box)
+                if moved:
+                    self.dc.position = None
+                    self.dc.state.text_ended(layout.position, layout.fixed_position)
+                return
+        for reason in lost:
+            self.dc.lose(reason)
+        self.dc.show_font(form)
         page = self._page()
         lacked = self._lacked(text, page)
         if not lacked:
             data, steps = self._encoded(text, steps, page)
-        form, along = self.dc.fit_font()
         if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
             page, lacked = codepage(charset), ()
             data, steps = self._encoded(text, steps, page)
             form = replace(form, charset=charset)
-            self.letters.select(form)
+            self.dc.show_font(form)
         if not steps:
             measured = [(advance, 0) for advance in self.dc.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
             spaced = any(state.justification) or state.character_extra
             rotated = self.dc.mapping.rotated or self.dc.places.warped
             if lacked or spaced or rotated or self._strays(a, layout, form):
                 steps = measured
-        x, y = a["x"], a["y"]
-        moved = state.alignment & TA_UPDATECP
-        if moved:
-            self.dc.started()
-            x, y = self.dc.mapping.text_end(self.dc._start_point())
-        box, clipped = None, False
-        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
-            if isinstance(rectangle, TurnedRectangle) and not _square(rectangle.corners):
-                outline = PolygonRegion((rectangle.corners,), WINDING).clipped(LARGEST_CLIP)
-                if options & ETO_OPAQUE:
-                    self.dc.fill_pixels(outline, self.dc.state.background_color)
-                if options & ETO_CLIPPED:
-                    clipped = True
-                    self.dc.write(fixed.SaveDC())
-                    self.dc.write_clip(self.dc.state.clip.combine(outline, RGN_AND, LARGEST_CLIP))
-                options &= ~(ETO_OPAQUE | ETO_CLIPPED)
-            else:
-                left, top, right, bottom = a["rectangle"]
-                box = *self.dc.places.at(left, top), *self.dc.places.at(right, bottom)
-        runs = ()
-        if lacked:
-            runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
-            apart = {place for run in runs for place in range(run.start, run.end)}
-            data, steps = self._encoded(text, steps, page, apart)
-        left, top = self.dc.places.at(x, y)
-        advances = self._spaced(x, y, steps, along, options)
-        self.dc.write(variable.ExtTextOut(left, top, data, options, box, advances))
-        if any(run.data or run.outlines for run in runs):
-            self.letters.draw(runs, form, options, box)
-        if clipped:
-            self.dc.write(fixed.RestoreDC(-1))
+        with self._ground(a, options, rectangle) as (options, box):
+            runs = ()
+            if lacked:
+                runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
+                apart = {place for run in runs for place in range(run.start, run.end)}
+                data, steps = self._encoded(text, steps, page, apart)
+            left, top = self.dc.places.at(x, y)
+            advances = self._spaced(x, y, steps, along, options)
+            self.dc.write(variable.ExtTextOut(left, top, data, options, box, advances))
+            if any(run.data or run.outlines for run in runs):
+                self.letters.draw(runs, form, options, box)
         if moved:
             self.dc.position = None  # The letters of a WMF end somewhere near.
             if layout is None:
                 self.dc.lose("Where the text ends is not known")
             else:
                 self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    @contextmanager
+    def _ground(self, a, options, rectangle):
+        """Fill or clip to a rectangle that is turned, and give the options for the text and the box of any other."""
+        dc, box, clipped = self.dc, None, False
+        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
+            if isinstance(rectangle, TurnedRectangle) and not _square(rectangle.corners):
+                outline = PolygonRegion((rectangle.corners,), WINDING).clipped(LARGEST_CLIP)
+                if options & ETO_OPAQUE:
+                    dc.fill_pixels(outline, dc.state.background_color)
+                if options & ETO_CLIPPED:
+                    clipped = True
+                    dc.write(fixed.SaveDC())
+                    dc.write_clip(dc.state.clip.combine(outline, RGN_AND, LARGEST_CLIP))
+                options &= ~(ETO_OPAQUE | ETO_CLIPPED)
+            else:
+                left, top, right, bottom = a["rectangle"]
+                box = *dc.places.at(left, top), *dc.places.at(right, bottom)
+                box = tuple(max(LEAST, min(value, MOST)) for value in box)  # The picture is nearer.
+        yield options, box
+        if clipped:
+            dc.write(fixed.RestoreDC(-1))
+
+    def _reached(self, x, y, steps, form):
+        """Whether a WMF has numbers for the size and the places of a text."""
+        advances = self._advances(x, y, steps, single=False)
+        return reached((form.height, form.width), self.dc.places.at(x, y), advances)
+
+    def _in_picture(self, polygons):
+        left, top, right, bottom = self.dc.units.box(*self.dc._bounds)
+        for polygon in polygons:
+            across, down = zip(*polygon, strict=True)
+            if min(across) < right and max(across) > left and min(down) < bottom and max(down) > top:
+                return True
+        return False
+
+    def _draw_outlines(self, polygons, layout, options, box):
+        """Draw a text whose letters are these polygons, with its background."""
+        dc = self.dc
+        if options & ETO_OPAQUE and box is not None:
+            dc.write(variable.ExtTextOut(*box[:2], b"", ETO_OPAQUE, box))
+        clipped = options & ETO_CLIPPED and box is not None
+        if clipped:
+            (left, right), (top, bottom) = sorted(box[::2]), sorted(box[1::2])
+            dc.write(fixed.SaveDC())
+            dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
+        if layout.background:
+            self.letters.fill(
+                (tuple(map(whole_point, map(dc.units.exact, layout.background))),), dc.state.background_color
+            )
+        if polygons:
+            self.letters.fill(polygons, dc.state.text_color)
+        if clipped:
+            dc.write(fixed.RestoreDC(-1))
 
     def _upward(self):
         page = self.dc.units.page
