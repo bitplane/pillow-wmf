@@ -33,10 +33,13 @@ STEPS = 128
 WIDER, NARROWER = Fraction(27, 40), Fraction(9, 25)
 # Between two usual widths that are both near enough, it is the narrower up to this share of the way to the other.
 NARROW_SHARE = Fraction(2, 3)
+# Of the usual widths between two that stems are compared with, the one nearest to this share of the way is next. Any
+# from 0.627 to 0.645 gives the widths in Windows' pictures of the Nimbus fonts and P052.
+BETWEEN = Fraction(7, 11)
 # A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
 # half of the difference, but by no more than this.
 MOST_RAISED = Fraction(3, 8)
-# In level EMF+ text in ClearType tops rise in every font, by what the least usual width lacks, but by no more than this.
+# In level EMF+ text tops rise in every font, by what the least usual width lacks, but by no more than this.
 MOST_RAISED_LEVEL = Fraction(7, 20)
 # Edges of two stems that overlap are close where less than this share of the wider stem is between them. In Windows'
 # pictures 1/9 is close and 2/9 isn't.
@@ -78,7 +81,7 @@ class Zones:
     fuzz: float = 1
     family_bottoms: tuple = ()
     family_tops: tuple = ()
-    cleartype: bool = False
+    emf_plus: bool = False
 
     @classmethod
     def read(cls, private) -> "Zones":
@@ -139,14 +142,16 @@ class Zones:
 
     def _raised(self, zone, scale):
         """The part of a pixel that the tops of thin letters are higher by in a zone."""
-        if not self.cleartype and zone not in self.family_tops:
+        if not self.emf_plus and zone not in self.family_tops:
             return 0
         widths = self.level_widths or (0,)
-        width, most = (min(widths), MOST_RAISED_LEVEL) if self.cleartype else (widths[0], MOST_RAISED)
+        width, most = (min(widths), MOST_RAISED_LEVEL) if self.emf_plus else (widths[0], MOST_RAISED)
         return min(max(0, (1 - width * scale) / 2), most)
 
     def aligned(self, edge, scale, *, top, smoothed):
         """The whole pixel that an edge goes to at ``scale`` pixels a unit; None for one outside of the zones."""
+        # In EMF+ text smoothed letters are as high as unsmoothed ones.
+        smoothed = smoothed and not self.emf_plus
         for low, high in self.tops if top else self.bottoms:
             if not low - self.fuzz <= edge <= high + self.fuzz:
                 continue
@@ -168,11 +173,11 @@ def _nearest(value) -> int:
     return floor(value + Fraction(1, 2))
 
 
-def _used_widths(widths, scale, *, greatest=False):
+def _used_widths(widths, scale):
     """Those of a font's usual widths, the standard one first, that stems are compared with at a scale.
 
-    They are the standard width, the least, and then the middle one of those that aren't near either neighbour, until
-    there is none. A standard width of one pixel stands alone. With ``greatest``, that one comes before the middle ones.
+    They are the standard width, the least and the greatest, and then between any two of them the one nearest to
+    ``BETWEEN``, until all others are near one of them. A standard width of one pixel stands alone.
     """
     if not widths:
         return ()
@@ -182,14 +187,14 @@ def _used_widths(widths, scale, *, greatest=False):
         return used
     if (standard - listed[0]) * scale >= NARROWER:
         used.insert(0, listed[0])
-    if greatest and (listed[-1] - standard) * scale >= NARROWER:
+    if (listed[-1] - standard) * scale >= WIDER:
         used.append(listed[-1])
-    place = 0
-    while place <= len(used):
-        low, high = used[place - 1] if place else -inf, used[place] if place < len(used) else inf
+    place = 1
+    while place < len(used):
+        low, high = used[place - 1], used[place]
         between = [w for w in listed if (w - low) * scale >= WIDER and (high - w) * scale >= NARROWER]
         if between:
-            used.insert(place, between[len(between) // 2])
+            used.insert(place, min(between, key=lambda w: abs(w - low - (high - low) * BETWEEN)))
         else:
             place += 1
     return used
@@ -201,7 +206,7 @@ class StemGrid:
 
     def __init__(self, stems, scale, zones, widths, groups, smoothed, origin=0, touched=False):
         self._scale, self._smoothed, self._touched = Fraction(scale, 0x10000), smoothed, touched
-        self._widths = () if smoothed else _used_widths(widths, self._scale, greatest=touched)
+        self._widths = () if smoothed else _used_widths(widths, self._scale)
         self._origin = origin
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
@@ -247,7 +252,11 @@ class StemGrid:
             return low, high, middle - half + min(beyond, 0), middle + half + max(beyond, 0)
         if not self._smoothed:
             return low, high, Fraction(start), Fraction(end)
-        if bottom is None and (top is not None or low - self._origin >= FAR):
+        far = low - self._origin >= FAR
+        if zones is not None and zones.emf_plus:
+            # GDI+ keeps the edge sharp that moves less.
+            far = abs(high * scale - end) < abs(low * scale - start)
+        if bottom is None and (top is not None or far):
             return low, high, end - width, Fraction(end)
         return low, high, Fraction(start), start + width
 
@@ -487,11 +496,11 @@ class StemHints:
             private = draw(names[index], pen)
             return pen.points, Zones.read(private)
 
-    def fitted(self, index, outline, across, down, *, smoothed, corner=None, cleartype=False, touched=False):
+    def fitted(self, index, outline, across, down, *, smoothed, corner=None, emf_plus=False, touched=False):
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
         pixels a unit. One without hints, or with ones that cannot be read, is as it was. ``corner`` is the point of a
-        glyph on its side that lies where the glyph starts. ``cleartype`` is for level EMF+ text, without smoothing, and
-        ``touched`` as in ``StemGrid``."""
+        glyph on its side that lies where the glyph starts. ``emf_plus`` is for its level text, and ``touched`` as in
+        ``StemGrid``."""
         try:
             with reading_font():
                 drawn, zones = self._drawn(index)
@@ -500,7 +509,7 @@ class StemHints:
         across, down = fix(across), fix(down)
         if not across or not down:
             return outline
-        zones = replace(zones, cleartype=cleartype)
+        zones = replace(zones, emf_plus=emf_plus)
         grids, held, grid, at, points = {}, None, None, 0, []
         for x, y in outline.points:
             # FreeType leaves out the points of lines without a length, and parts of units.

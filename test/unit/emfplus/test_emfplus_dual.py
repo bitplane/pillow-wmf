@@ -16,6 +16,7 @@ import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import FontCollection, Metafile, emf, render, wmf
+from pillow_wmf.dib_header import DIBHeader
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.fixed import CreateBrushIndirect, Rectangle, SelectObject, SelectPalette
 from pillow_wmf.emf.variable import Comment, CreatePalette, ExtCreateFontIndirectW, Polygon16, SetPaletteEntries
@@ -90,7 +91,7 @@ OWN_FONTS = {
 }
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
 STARTS = (
-    {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1}
+    {"gdi": 1, "failed-41": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1}
     | {
         "program-1": 1,
         "program-5": 1,
@@ -192,7 +193,9 @@ def test_the_records_are_those_of_windows(name, monkeypatch):
     windows = Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes())
     alone = RECORDINGS / f"{name}.emf"
     source = Metafile.from_bytes(alone.read_bytes()) if alone.exists() else without_gdi(windows)
-    fonts = extra(*OWN_FONTS[name]) if name in OWN_FONTS else FONTS if name.startswith("text-shaped") else None
+    fonts = (
+        extra(*OWN_FONTS[name]) if name in OWN_FONTS else FONTS if name.startswith(("text-shaped", "fonts")) else None
+    )
     ours = dual(source, fonts=fonts, as_windows=True)
     assert list(map(cleaned, ours.records)) == list(map(cleaned, windows.records))
     written = {"size": 0} if any(isinstance(cleaned(record), list) for record in ours.records) else {}
@@ -231,11 +234,17 @@ def test_a_metafile_with_rare_records_looks_the_same_in_both_halves(name):
     assert apart(recorder, 401) < 3
 
 
-def test_a_metafile_with_more_lines_than_its_bitmap_is_refused_as_windows():
+def test_a_metafile_with_part_of_too_many_lines_is_refused_as_windows():
+    """Windows leaves some of the lines out, which is only known for whole bitmaps and parts within them."""
     (path,) = COMPATIBILITY.rglob("emf-scan-bands-unit.emf")
+    metafile = Metafile.from_bytes(path.read_bytes())
+    band = next(record for record in metafile.records if isinstance(record, emf.bitmaps.SetDIBitsToDevice))
+    height = abs(DIBHeader.read(band.bitmap_info).height)
+    band = replace(band, src_height=height - 1, start_scan=0, scan_count=height + 5)
+    content = Metafile.build((band,), bounds=(0, 0, 40, 40), frame=(0, 0, 1000, 1000))
     recorder = large_recorder(as_windows=True)
-    recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 400, 400))
-    with pytest.raises(UnsupportedOperation, match="with SetDIBitsToDevice for more lines than its bitmap has"):
+    recorder.draw_image(MetafileImage(MetafileType.EMF, content.to_bytes()), (0, 0, 400, 400))
+    with pytest.raises(UnsupportedOperation, match="for part of a bitmap with more lines than it has"):
         recorder.metafile()
 
 

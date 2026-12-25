@@ -25,6 +25,7 @@ from .bitmap_font import (
     height_cost,
     is_control,
 )
+from .characters import WORD_JOINER
 from .constants import DEVICE_DEFAULT_FONT
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
@@ -426,8 +427,10 @@ class FontCollection:
         primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
         faces = self._linked_faces(request, face)
         em = Fraction(primary.pixels_per_em) / abs(scale[1])
+        # A link has the em of the font, also where that was asked for by the height of its cell.
+        same = replace(request, height=-em) if request.height > 0 else request
         linked = tuple(
-            f.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
+            f.realize(same, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
             if _shapes(f)
             else f.realize(replace(request, height=em, width=0), scale, missing_glyph=self.missing_glyph)
             for f in faces
@@ -1100,6 +1103,12 @@ class FontRun:
     def is_break(self, index):
         return self.primary.is_break(index)
 
+    def breaks(self, character):
+        """Whether justification widens a character, which the font itself draws."""
+        if ord(character) == self.break_character:
+            return True
+        return self.primary.breaks(character) and not self.fallbacks and not self._leaves(character)
+
     def glyph(self, character, max_pixels):
         return self.shape(character, max_pixels)[0]
 
@@ -1175,14 +1184,16 @@ class FontRun:
                 glyphs.append((self.control_fallback or self).primary.glyph(character, max_pixels))
         return tuple(glyphs)
 
+    def _leaves(self, character):
+        """Whether the language pack does not find a character in a strike and takes it from another font."""
+        strike = self.primary
+        if not strike.scripted or is_control(character) or private_use(ord(character)) or character == WORD_JOINER:
+            return False
+        return self.missing_fallback is not None and not strike.finds(character)
+
     def _language_pack_fallback(self, character):
         """The run drawing a character the language pack does not find in a strike; None for the strike's own."""
-        strike = self.primary
-        if not strike.scripted or is_control(character) or private_use(ord(character)):
-            return None
-        if strike.finds(character):
-            return None
-        return self.missing_fallback() if self.missing_fallback is not None else None
+        return self.missing_fallback() if self._leaves(character) else None
 
     def _symbol_glyphs(self, characters, max_pixels):
         """Shape a symbol face's run: separators take no room, and other control codes without a glyph one em."""

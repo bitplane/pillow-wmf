@@ -63,7 +63,7 @@ from dataclasses import replace
 from enum import Enum
 from fractions import Fraction
 from functools import cached_property
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from operator import add, itemgetter, sub
 from typing import NamedTuple
 
@@ -71,7 +71,7 @@ from .bidi import VARIATIONS, combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .bitmap_font import is_control
 from .budget import charge_bitmap_work
-from .characters import CIRCLE, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, ZERO_WIDTH_SPACE
+from .characters import CIRCLE, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, WORD_JOINER, ZERO_WIDTH_SPACE
 from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
 from .joining import joining_type
 from .mapping import rounded
@@ -231,6 +231,10 @@ _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u1
 IDEOGRAPHIC = "IDEOGRAPHIC"
 # Where a mark after a letter doesn't make an item one that needs layout.
 _WITH_LOOSE_MARKS = frozenset((WESTERN, "CJK", "HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "BOPOMOFO", IDEOGRAPHIC))
+_EASTERN = _WITH_LOOSE_MARKS - {WESTERN}
+_KANA = frozenset(("HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA"))
+# The marks for voice and for tone of East Asia, which have no width whatever the font says.
+_EASTERN_MARKS = frozenset("\u302a\u302b\u302c\u302d\u302e\u302f\u3099\u309a")
 _WITH_FEW_MARKS = frozenset((WESTERN, "CYRILLIC", "HIRAGANA", IDEOGRAPHIC))
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
@@ -343,6 +347,8 @@ def _scripts_along(characters):
             script = scripts[-1]
         if character == GRAPHEME_JOINER and before in _INDIAN:
             script = before
+        if character in "\u3099\u309a" and before in _KANA:
+            script = before
         if script not in (NEUTRAL, NUMBER):
             latest = script
         if character not in JOINERS:
@@ -366,6 +372,10 @@ def has_complex(characters, face, spaced=False):
         if script in _DIGITS or character > "\uffff" or _presentation_form(character) or (engine and engine.joins):
             return True
         if script == COMMON or (script == NUMBER and _lacks_ordinary_digits(face)):
+            return True
+        if character in _EASTERN_MARKS and (face.turned is not None or not face.cmap.get(ord(character))):
+            return True
+        if not face.outline and (zero_width(character) or character == WORD_JOINER):
             return True
         if engine:
             if _is_mark(character) or character in SARA_AM:
@@ -502,7 +512,11 @@ def lacks_letters(characters, face):
     """
     if not face.outline or face.symbol or face.turned is not None:
         return False
-    if face.whole_advances and _TAKEN_SIGNS.isdisjoint(_whole(characters)):
+    if (
+        face.whole_advances
+        and _TAKEN_SIGNS.isdisjoint(_whole(characters))
+        and not any(_script(one) in _EASTERN and _lacks(one, face) for one in _whole(characters))
+    ):
         return False
     spaces = _WIDE_SPACES if WESTERN_ENGINE.tag in face.substituted_scripts else ()
     return any(_lacks(one, face) or (one in spaces and not face.cmap.get(ord(one))) for one in _whole(characters))
@@ -553,6 +567,10 @@ def _is_jamo(character):
 def _is_mark(character):
     """Whether a character is a mark, but not one around its letter as ``characters.is_mark`` has it."""
     return unicodedata.category(character) in ("Mn", "Mc")
+
+
+def _is_any_mark(character):
+    return unicodedata.category(character) in ("Mn", "Mc", "Me")
 
 
 def _cluster_script(characters, cluster):
@@ -740,8 +758,10 @@ def whole_cell(ascent, descent):
 class Strike:
     """A face realized for the run: cached glyph widths and whole-pixel metrics."""
 
-    def __init__(self, context, request, face):
+    def __init__(self, context, request, face, nearest=False, linked=None):
         self.context, self.request, self.face = context, request, face
+        self.linked = linked  # The strike that this one is a link of, whose cell it has.
+        self.nearest = nearest  # Whether widths off the axes are rounded, not cut off.
         self._widths = {}
 
     @cached_property
@@ -780,7 +800,9 @@ class Strike:
             return self.face.cmap | lacked if lacked else self.face.cmap
         # A raster or vector face maps characters once realized, and the index of a glyph is its byte code.
         primary = self.font.primary
-        return {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
+        codes = {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
+        # The font's default character counts as missing, though the font draws it, unless it is a space.
+        return {character: code for character, code in codes.items() if primary.finds(chr(character))}
 
     @cached_property
     def blank(self):
@@ -790,12 +812,14 @@ class Strike:
         """A glyph's cached logical width."""
         if glyph not in self._widths:
             if self.context.general_text(self.request):
-                layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
+                layout = self.context.unjustified().plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
                 width = (layout.widths or layout.extents)[0]
                 if self.face.outline and not self.context.mapping.rotated and self.request.orientation % 1800 == 0:
-                    # Along the page it is one of whole pixels, converted as below.
-                    width = float(width * abs(self.scale[0])) * self.context.pixel_units(self.request)
-                self._widths[glyph] = math.trunc(float32(width))
+                    # Along the page it is converted as below, one of whole pixels if the line runs along it too.
+                    width *= abs(self.scale[0])
+                    width = rounded(width) if self.request.escapement == self.request.orientation else width
+                    width = float(width) * self.context.pixel_units(self.request)
+                self._widths[glyph] = rounded(width) if self.nearest else math.trunc(float32(width))
             elif not self.face.outline:
                 # It has no ABC widths.
                 advance = self.font.glyph_index(glyph, self.context.max_bitmap_pixels).advance
@@ -807,7 +831,8 @@ class Strike:
                 start = mask.bearing[0] if mask.size[0] else 0
                 end = start + mask.size[0]
                 a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))
-                self._widths[glyph] = math.trunc(float32(float32(b + a) + c))
+                width = float32(float32(b + a) + c)
+                self._widths[glyph] = rounded(width) if self.nearest else math.trunc(width)
         return self._widths[glyph]
 
     def spaces_mark(self, glyph):
@@ -890,6 +915,8 @@ class Strike:
     @cached_property
     def cell(self):
         """The logical ascent and descent TEXTMETRIC reports, the descent as what its height leaves."""
+        if self.linked:
+            return self.linked.cell
         spans = None
         if self.request.escapement % 3600 or self.context.general_text(self.request):
             spans = self.context.plain_text((0, 0), GlyphIndices((self.blank,)), self, BASELINE).cell
@@ -1131,7 +1158,9 @@ class ComplexRun:
             for index in members:
                 missing = self._missing(script, index)
                 lacked = missing is None and not (pieces and pieces[-1][0]) and self._lacked_mark(script, index)
-                if lacked:
+                if lacked and script not in _KANA and self.whole[index] in _EASTERN_MARKS:
+                    missing = lacked  # Only a kana goes along.
+                elif lacked:
                     # The letter that a mark is on goes to the other face with it.
                     owner = pieces.pop()[1] if pieces else []
                     start = max((at for at, one in enumerate(owner) if not _is_mark(self.whole[one])), default=0)
@@ -1140,6 +1169,14 @@ class ComplexRun:
                     if start or not pieces:
                         pieces.append((lacked, []))
                     pieces[-1][1].extend(owner[start:])
+                if script in _EASTERN and pieces and pieces[-1][0] and _is_any_mark(self.whole[index]):
+                    # GDI draws these, and takes each character from the font or from a link of it.
+                    along, mark = pieces[-1][1], self._letter(self.whole[index], True)
+                    if along and lacked and (letter := self._letter(self.whole[along[0]], True)):
+                        pieces[-1] = letter, along
+                    if along and mark and mark is not pieces[-1][0]:
+                        pieces.append((mark, [index]))
+                        continue
                 if pieces and missing in (None, pieces[-1][0]):
                     pieces[-1][1].append(index)
                 else:
@@ -1168,6 +1205,10 @@ class ComplexRun:
             return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
         if script == NUMBER and self._digits:
             return self._digits
+        if self.strike.face.turned and script in (*_EASTERN, HANGUL):
+            return None if character in _EASTERN_MARKS else False
+        if character == WORD_JOINER and not self.strike.face.outline:
+            return None
         letter = script not in ENGINES and character < "\U00010000" and self.strike.face.outline
         lacked = letter and _lacks(character, self.strike.face)
         if not lacked and (joining_type(character) == "T" or zero_width(character) or character in VARIATIONS):
@@ -1178,7 +1219,7 @@ class ComplexRun:
         if beyond and (other := self._other(character)):
             return other
         if letter:
-            return (lacked and self._letter(character)) or False
+            return (lacked and self._letter(character, script in _EASTERN)) or False
         return not self.strike.cmap.get(ord(character)) and (character < "\U00010000" or script in ENGINES)
 
     @cached_property
@@ -1205,13 +1246,13 @@ class ComplexRun:
         that draws a letter which an outline face lacks. In vertical text one on a space or a kana stays with it.
         """
         engine, character = ENGINES.get(script), self.whole[index]
-        if (engine and engine.joins) or not _is_mark(character) or self.strike.cmap.get(ord(character)):
+        if (engine and engine.joins) or not _is_any_mark(character) or self.strike.cmap.get(ord(character)):
             return False
         if engine is None:
             letter = next((one for one in reversed(self.whole[:index]) if not _is_mark(one)), None)
-            if self.strike.face.turned and (letter == " " or script in _WITH_LOOSE_MARKS - {WESTERN}):
+            if self.strike.face.turned and (letter == " " or script in _EASTERN):
                 return False
-            return self._letter(character) or False
+            return self._letter(character, script in _EASTERN or character in _EASTERN_MARKS) or False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
 
     def _shape(self, backward, script, missing, indices):
@@ -1233,8 +1274,11 @@ class ComplexRun:
             backward = True  # Signs without a letter are of no direction, but its engine shows them from right to left.
         if backward:
             text = "".join(map(mirrored, text))
-        accented = any(_is_mark(one) and one not in VARIATIONS for one in text) and max(_whole(text)) <= "\uffff"
-        if engine is None and strike is not self.strike and accented:
+        accented = any(_is_any_mark(one) and one not in VARIATIONS for one in text) and max(_whole(text)) <= "\uffff"
+        weightless = any(
+            one in _EASTERN_MARKS and (strike.face.turned is not None or not strike.cmap.get(ord(one))) for one in text
+        )
+        if engine is None and accented and (strike is not self.strike or weightless):
             return self._shape_accented(strike, text, indices, backward)
         ruled = False
         if engine is None and strike.face.outline:
@@ -1260,7 +1304,7 @@ class ComplexRun:
             or (
                 "latn" in strike.face.substituted_scripts
                 and not any(_lacks(one, strike.face) for one in _whole(text))
-                and not (script in _WITH_LOOSE_MARKS - {WESTERN} and any(map(_is_mark, text)))
+                and not (script in _EASTERN and any(map(_is_mark, text)))
             )
             or (script not in ENGINES or script in _UNIVERSAL)
             and any(
@@ -1268,6 +1312,15 @@ class ComplexRun:
             )
         ):
             item = self._shape_plain(strike, text, indices, backward)
+            if not (backward or strike.face.outline) and any(map(zero_width, text)):
+                # GDI measures such an item as it does other text, without the characters that have no width.
+                shown = [index for index, one in enumerate(text) if not zero_width(one)]
+                if shown:
+                    whole = self._shape_raw(strike, "".join(text[index] for index in shown), shown)
+                    item.advances = [0] * len(text)
+                    for index, width in zip(shown, whole.advances, strict=True):
+                        item.advances[index] = width
+                    item.width = sum(item.advances)
             item.ruled = script == COMMON
             return item
         return self._shape_raw(strike, text, indices)
@@ -1333,7 +1386,11 @@ class ComplexRun:
         marks = [unicodedata.category(character) == "Mn" for character in text]
         widths = strike.units(strike.pixels([strike.width(glyph) for glyph in glyphs]))
         for index, character in enumerate(text):
-            if blanks[index] or (marks[index] and not (combining(character) and strike.spaces_mark(glyphs[index]))):
+            if (
+                blanks[index]
+                or character in _EASTERN_MARKS
+                or (marks[index] and not (combining(character) and strike.spaces_mark(glyphs[index])))
+            ):
                 widths[index] = 0
         # A joiner passes its explicit advance on; a control character keeps it.
         kinds = [0 if mark or (blank and not control) else CHARACTER for mark, blank in zip(marks, blanks, strict=True)]
@@ -1361,14 +1418,24 @@ class ComplexRun:
         )
 
     def _shape_accented(self, strike, text, indices, backward):
-        """Letters with accents in another face than the run's, which draws a letter and its only accent as one glyph."""
+        """Letters with marks in another face than the run's, which draws a letter and its only accent as one glyph.
+
+        A mark of East Asia stays apart, also in the run's own face.
+        """
         letters, starts = [], []
-        firsts = [at for at, character in enumerate(text) if not at or not _is_mark(character)]
+        firsts = [at for at, character in enumerate(text) if not at or not _is_any_mark(character)]
         for first, end in pairwise((*firsts, len(text))):
             cluster = text[first:end]
-            whole = unicodedata.normalize("NFC", cluster) if len(cluster) == 2 else cluster
+            whole = (
+                unicodedata.normalize("NFC", cluster)
+                if len(cluster) == 2 and cluster[1] not in _EASTERN_MARKS
+                else cluster
+            )
             whole = whole if len(whole) == 1 and strike.cmap.get(ord(whole)) else cluster
-            starts += [len(letters)] * len(cluster)
+            # Such a mark is in the cluster of a letter of Latin, but not in that of one of East Asia.
+            apart = _script(cluster[0]) in _EASTERN and len(whole) == len(cluster)
+            for at, character in enumerate(cluster):
+                starts.append(len(letters) + (at if apart and "\u0300" <= character <= "\u036f" else 0))
             letters += whole
         item = self._shape_plain(strike, "".join(letters), indices, backward)
         item.clusters = [len(letters) - 1 - start for start in starts] if backward else starts
@@ -1378,8 +1445,19 @@ class ComplexRun:
         """An item read left to right, which GDI measures and draws as characters."""
         layout = self.context.plain_text((0, 0), UnicodeText(text), strike, BASELINE)
         extents = layout.extents
+        level = not strike.request.escapement and not strike.request.orientation and not self.context.mapping.rotated
+        if layout.widths and level and abs(strike.scale[0]) == 1:
+            # On a page that is upside down the glyphs have whole widths too, which GDI measures the item by.
+            font = self.context.unjustified().plain_text((0, 0), UnicodeText(text), strike, BASELINE).extents
+            whole = accumulate(map(rounded, layout.widths))
+            extents = tuple(
+                at + with_breaks - without for at, with_breaks, without in zip(whole, extents, font, strict=True)
+            )
         widths = [after - before for before, after in zip((0, *extents), extents, strict=False)]
         count = len(text)
+        clusters = []
+        for index, character in enumerate(text):
+            clusters.append(clusters[-1] if index and character in _EASTERN_MARKS else index)
         return Item(
             False,
             indices,
@@ -1387,7 +1465,7 @@ class ComplexRun:
             widths,
             [BLANK if character == " " else CHARACTER for character in text],
             [False] * count,
-            list(range(count)),
+            clusters,
             text=text,
             strike=strike,
             width=extents[-1] if layout.size is None else layout.size[0],
@@ -1398,25 +1476,42 @@ class ComplexRun:
         """The strike of the face Uniscribe falls back to, scaled to the run's; None where there is none."""
         if self._fallback is None:
             request = self.strike.request
-            request = replace(
-                request, face_name=FALLBACK_FACE, charset=ARABIC_CHARSET, underline=False, strikeout=False
-            )
+            # Letters without an engine come from this face also where it has no Arabic.
+            charset = 0 if ENGINES.keys().isdisjoint(_scripts_along(self.characters)) else ARABIC_CHARSET
+            request = replace(request, face_name=FALLBACK_FACE, charset=charset, underline=False, strikeout=False)
             face = self.context.fonts.arabic_fallback(request, self.characters, self.strike.face)
             self._fallback = () if face is None else self._scaled(request, face)
         return self._fallback or None
 
-    def _letter(self, character):
-        """The strike of the face that draws a letter or a sign that the run's own lacks, None where that draws it."""
+    def _letter(self, character, eastern=False):
+        """The strike of the face that draws a letter or a sign that the run's own lacks, None where that draws it.
+
+        For ``eastern`` text its whole cell is as high as the run's, and it is the face linked to it that has the letter.
+        """
         own, code = self.strike, ord(character)
         found = self.context.fonts.letter_fallback(own.request, own.face, code)
         if found is None:
             return None
         family, face = found
-        if family not in self._letters:
+        key = family, eastern
+        if key not in self._letters:
             charset = 0 if family == FALLBACK_FACE else 1
             request = replace(own.request, face_name=family, charset=charset, underline=False, strikeout=False)
-            self._letters[family] = self._scaled(request, face)
-        return self._letters[family] if face.cmap.get(code) else self._other(character) or self._letters[family]
+            if eastern:
+                self._letters[key] = Strike(self.context, replace(request, height=sum(own.cell), width=0), face, True)
+            else:
+                self._letters[key] = self._scaled(request, face)
+        strike = self._letters[key]
+        if face.cmap.get(code):
+            return strike
+        for link in self.context.fonts.fallback_faces(strike.request, face, {character}) if eastern else ():
+            if link.outline and link.cmap.get(code):
+                key = link.family, eastern
+                if key not in self._letters:
+                    request = replace(self.context.link_request(strike.request, face), face_name=link.family)
+                    self._letters[key] = Strike(self.context, request, link, True, strike)
+                return self._letters[key]
+        return self._other(character) or strike
 
     def _other(self, character):
         """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does."""
@@ -1474,6 +1569,14 @@ class ComplexRun:
     def _draw(self, context, items, point, alignment):
         """Lay out the items of one call at a logical point, as ``context`` draws it."""
         item, strike = items[0], items[0].strike
+        if item.alone and not strike.face.outline and all(zero_width(self.characters[one]) for one in item.characters):
+            # The space of such a font can have ink. Only a turned one is drawn, and only where nothing else is.
+            turned = context.mapping.rotated or strike.request.escapement or strike.request.orientation
+            if len(self.items) > 1:
+                return TextLayout()
+            if not turned:
+                space = context.plain_text(point, UnicodeText(" "), self.fallback or strike, alignment, (0,))
+                return replace(space, glyphs=())
         if item.text is not None:
             return context.plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
         glyphs, advances, offsets = [], [], []
@@ -1532,7 +1635,8 @@ class ComplexRun:
             steps = [step for item in self.items for step in item.drawn]
             x, width = carried_space(self.origin[0], self.total, widths, steps)
             space = context.plain_text((x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment, (width,))
-            layouts.append(space)
+            # Without a space, a raster or vector font would draw its default character.
+            layouts.append(space if self.strike.face.outline or self.strike.blank else replace(space, glyphs=()))
         placed, mirrored = self.alignment.of_parts, context.mapping.rtl
         end = self._end() if self.total else (0, 0)
         start = tuple(map(sub, self.origin, placed.back(end)))
