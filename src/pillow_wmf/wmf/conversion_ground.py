@@ -134,7 +134,7 @@ def mixed(dark, light, final, size):
 def _argb(colors, alphas):
     """Rows of 0xAARRGGBB pixels."""
     data = Image.merge("RGBA", (*colors.split(), alphas)).tobytes("raw", "BGRA")
-    return list(batched(unpack(f"<{len(data) // 4}I", data), colors.width, strict=True))
+    return list(batched(unpack(f"<{len(data) // 4}I", data), colors.width))
 
 
 def _unmixed(pixel):
