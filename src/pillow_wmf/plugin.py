@@ -137,7 +137,10 @@ class WmfImageFile(ImageFile.ImageFile):
 
         Opening validates only the headers; records are read and parsed here,
         so malformed records, like unsupported drawing, raise OSError rather
-        than returning partial art. Invalid caller options raise ValueError.
+        than returning partial art. Only of a file that is cut off, or has a
+        record of an invalid size, is what comes before drawn, if
+        ``ImageFile.LOAD_TRUNCATED_IMAGES`` is set, as for Pillow's formats.
+        Invalid caller options raise ValueError.
         ``playback`` is "gdi", "gdi+" or "gdi+window", and by default the one that
         ``render`` chooses, which also describes ``info["wmf_playback"]`` and the
         other entries of ``info``. ``background`` is the colour of the page, white
@@ -163,6 +166,8 @@ class WmfImageFile(ImageFile.ImageFile):
         try:
             # Bound the read before parsing; header sizes are only advisory.
             data, limits, pict, carried, warning = self._read_file(limits or DEFAULT_LIMITS)
+            if ImageFile.LOAD_TRUNCATED_IMAGES:
+                data = self._loader.mended(data, limits)
             image = draw(
                 self._loader,
                 data,

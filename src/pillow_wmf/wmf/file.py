@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, replace
 from functools import reduce
 from operator import xor
 
-from ..binary import FormatError, Limits, Reader, check_size, pack
+from ..binary import DamagedEndError, FormatError, Limits, Reader, check_size, invalid_size, pack
 from ..stored_records import StoredRecords
 from .constants import RecordType
 from .fixed import Eof
@@ -249,14 +249,14 @@ class Metafile:
         records = StoredRecords(data, offsets, record_at)
         while offset < end:
             if end - offset < ENVELOPE.size:
-                raise FormatError(f"Truncated record header at byte {offset}")
+                raise DamagedEndError(f"Truncated record header at byte {offset}: the file is truncated", offset)
             size, function = ENVELOPE.unpack_from(data, offset)
             if size < 3 or size * 2 > end - offset:
                 if stop_at_invalid_size and _reaches_an_end(data, offset):
                     return cls(header, records, placeable, data[offset:], limits.stored(offset), offset)
-                raise FormatError(f"Invalid record size at byte {offset}")
+                raise DamagedEndError(invalid_size(offset, size * 2, end - offset), offset)
             offsets.append(offset)
             offset += size * 2
             if function == RecordType.EOF:
                 return cls(header, records, placeable, data[offset:], limits.stored(offset))
-        raise FormatError("Missing EOF record")
+        raise DamagedEndError("Missing EOF record: the file is truncated", offset)
