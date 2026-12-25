@@ -21,7 +21,7 @@ from .constants import (
     GM_ADVANCED,
 )
 from .face_metrics import character_glyph
-from .font_scaler import driver_matrix, fix
+from .font_scaler import driver_matrix, without_traces
 from .freetype_face import UnrealizedFont
 from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
@@ -103,9 +103,8 @@ class TextRuns(TextRealization):
             not characters
             or options & (ETO_GLYPH_INDEX | ETO_IGNORELANGUAGE | ETO_PDY)
             or self.state.text_state.character_extra
+            or self.plain_face is not None
         ):
-            return False, False
-        if self.plain_face is not None:
             return False, False
         reading = bool(options & ETO_RTLREADING or self.alignment.reading)
         tested = (
@@ -600,21 +599,15 @@ class TextRuns(TextRealization):
 
     def _transformed_font(self, request, face, notional_matrix):
         """The face as the font driver realizes it for ``_glyph_frame``'s request and matrix."""
-        compatible = self._compatible_text()
-        upem = face.units_per_em
-        orientation = request.escapement if compatible else request.orientation
-        matrix = notional_matrix(orientation)
+        orientation = self._glyph_angle(request)
         advance_matrix = (
             notional_matrix(request.escapement, text_rotation) if orientation != request.escapement else None
         )
-        # An entry that vanishes in the font driver's 16.16 is none, so that a
-        # quarter turn that is not quite exact still lies along the device axes.
-        matrix = tuple(value if fix(value) else 0 for value in matrix)
-        matrix, enlargement, blank = driver_matrix(matrix, upem)
+        matrix, enlargement, blank = driver_matrix(without_traces(notional_matrix(orientation)), face.units_per_em)
         if advance_matrix and enlargement != 1:
             advance_matrix = tuple(value * enlargement for value in advance_matrix)
         unit_matrix = None
-        if not compatible and enlargement == 1 and not blank and all(matrix):
+        if not self._compatible_text() and enlargement == 1 and not blank and all(matrix):
             unit_matrix = self._driver_transform(request, face, orientation)
         return face.through(
             matrix,
