@@ -7,9 +7,10 @@ from struct import unpack
 
 from ..budget import charge_bitmap_work
 from ..gdi import UnsupportedOperation
+from .areas import Box
 from .clipping import Combined, Figures, Shape, Tree, mapped_rectangle, moved_rectangle
 from .constants import InterpolationMode, PathPointFlag, RegionNodeType, WrapMode
-from .coordinates import SHIFTED
+from .coordinates import SHIFTED, Coordinates
 from .dual_bitmaps import Rows, straight
 from .encodings import PathTypes, Points
 from .image_drawing import draw_image
@@ -20,6 +21,8 @@ from .paths import Path
 from .pixels import PixelSource
 from .regions import Region
 from .single import IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, rounded, sub
+
+LARGE = 4  # Pixels of the target across one of the image.
 
 
 class Uncertain(ValueError):
@@ -58,6 +61,9 @@ class _Cells:
     def blend(self, x: int, y: int, pixels: bytes) -> None:
         self.rows[y][x : x + len(pixels) // 4] = unpack(f"<{len(pixels) // 4}I", pixels)
 
+    def straight_rows(self) -> Rows:
+        return [tuple(pixel & 0xFF000000 | straight(pixel) for pixel in row) for row in self.rows]
+
 
 def _enlarged(along: float, aside: float) -> float:
     """How much larger one axis of an image becomes, or 1 if it doesn't. GDI+ leaves that to GDI."""
@@ -67,6 +73,14 @@ def _enlarged(along: float, aside: float) -> float:
     if max(along, 1.0) * (1 + TOLERANCE) < aside:
         raise UnsupportedOperation("No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees")
     return max(along, 1.0)
+
+
+def enlarged_visibly(matrix: Matrix) -> bool:
+    """Whether what GDI+ leaves to GDI in turning an image shows, as edges in steps of its large pixels."""
+    try:
+        return max(_enlarged(matrix.m11, matrix.m12), _enlarged(matrix.m22, matrix.m21)) > LARGE
+    except UnsupportedOperation:
+        return True
 
 
 def turned_rows(
@@ -100,7 +114,23 @@ def turned_rows(
         attributes=attributes,
         pixel_offset=pixel_offset,
     )
-    return [tuple(pixel & 0xFF000000 | straight(pixel) for pixel in row) for row in cells.rows]
+    return cells.straight_rows()
+
+
+def image_rows(
+    image: PixelSource,
+    source: RectF,
+    place: RectF | tuple[PointF, PointF, PointF],
+    box: Box,
+    coordinates: Coordinates,
+    **how,
+) -> Rows:
+    """The pixels of an image as its record draws them, in a box of the target."""
+    left, top, right, bottom = box
+    cells = _Cells(right - left, bottom - top)
+    matrix = coordinates.matrix.translated(-left, -top, append=True)
+    draw_image(cells, image, source, place, world_to_device=matrix, pixel_offset=coordinates.pixel_offset, **how)
+    return cells.straight_rows()
 
 
 # The clip around a turned image
