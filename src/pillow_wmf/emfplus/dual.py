@@ -129,7 +129,6 @@ TEXT_QUALITY = {
     TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
 }
 THIN_PEN = 0x10200
-ROUND_PEN = 0x11200  # Of the outline around an area that stands for a stroke.
 DEFAULT_MITER_LIMIT = 10
 WHITE, BLACK = 0xFFFFFF, 0
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
@@ -293,6 +292,7 @@ class Fallback:
         # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
         self.clipped: tuple[Path, Region] | None = None
         self._brush: tuple[int, Handle] | None = None
+        self._made = False
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
         self.within = False  # A metafile that is drawn as an image.
@@ -440,7 +440,7 @@ class Fallback:
 
     def _solid(self, colour: int) -> Handle:
         if self._brush is None:
-            self._brush = colour, self.gdi.create_brush(0, colour, 0)
+            self._brush, self._made = (colour, self.gdi.create_brush(0, colour, 0)), True
         return self._brush[1]
 
     @contextmanager
@@ -525,7 +525,9 @@ class Fallback:
         with self._clip(state, box):
             if _level(color) == OPAQUE:
                 with self._scaled(scale):
-                    self.gdi.select_object(self.stock(WHITE_BRUSH) if colour == white else self._solid(colour))
+                    self.gdi.select_object(
+                        self.stock(WHITE_BRUSH) if colour == white and not self._made else self._solid(colour)
+                    )
                     draw()
                     self.gdi.select_object(self.brush)
                 return
@@ -848,7 +850,7 @@ class Fallback:
                 self.gdi.delete_object(hatch)
                 return
             if _level(color) == OPAQUE:
-                fill(self.stock(WHITE_BRUSH) if colour == WHITE else self._solid(colour))
+                fill(self.stock(WHITE_BRUSH) if colour == WHITE and not self._made else self._solid(colour))
             else:
                 with self._masked(colour, _level(color), area.box):
                     fill(self._halftone_brush(color))
@@ -889,7 +891,7 @@ class Fallback:
         if exact or not plain:
             # A thin line has no inner half.
             shown = replace(style, inset=False) if hairline and not self.as_windows else style
-            thin = style.world and (style.transform @ matrix).axes()[1] * style.width < 2  # An area of gaps.
+            thin = style.world and _axes(style.transform @ matrix)[1] * style.width < 2  # An area of gaps.
             if self._stroke_area(outline, shown, ink, matrix, state, box, exact and not thin):
                 return
             if not hairline:
@@ -905,8 +907,8 @@ class Fallback:
         width = style.width
         if not style.world:
             width = device_length(width, style.unit, coordinates.device.dpi_x)
-        elif matrix.kind > 1:
-            width *= matrix.axes()[0]
+        else:
+            width *= _across(matrix)
         size = rounded(width * scale)
         thin = size <= 0
         mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
@@ -914,7 +916,7 @@ class Fallback:
         if mitered:
             self.gdi.set_miter_limit(int(style.miter_limit))
         with self._clip(state, box), self._scaled(scale):
-            kind = THIN_PEN if thin else GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | PEN_JOINS[style.join]
+            kind = GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | (0 if thin else PEN_JOINS[style.join])
             handle = self.gdi.ext_create_pen(kind, max(size, 1), _colour(ink))
             self.gdi.select_object(handle)
             self.gdi.select_object(self.stock(NULL_BRUSH))
@@ -950,7 +952,7 @@ class Fallback:
     ) -> bool:
         """Draw what a pen covers as an area. False if that is nothing.
 
-        GDI+ gives it an outline of a pixel if it is opaque, unless ``exact``.
+        GDI+ gives it an outline of a world unit if it is opaque, unless ``exact``.
         """
         device = state.coordinates.device
         stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
@@ -983,7 +985,9 @@ class Fallback:
         lines = _Lines.of(whole, IDENTITY, scale)
         colour = self._prepare(color)
         with self._clip(state, box), self._scaled(scale):
-            pen = self.gdi.ext_create_pen(ROUND_PEN, scale, colour)
+            size = rounded(_across(matrix) * scale)
+            kind = GEOMETRIC_PEN | 0x200 | PEN_JOINS[LineJoin.BEVEL] if size > 0 else THIN_PEN
+            pen = self.gdi.ext_create_pen(kind, max(size, 1), colour)
             self.gdi.select_object(pen)
             self.gdi.select_object(self._solid(colour))
             with self._fill_mode(True):
@@ -1006,7 +1010,7 @@ class Fallback:
     @staticmethod
     def _even(style: PenStyle, outline: Outline, matrix: Matrix) -> bool:
         """Whether a wide line of GDI, which has one width and one kind of end, covers the same."""
-        major, minor = matrix.axes()
+        major, minor = _axes(matrix)
         if not style.world or style.transform.kind or (major - minor) * style.width >= 1:
             return False
         closed = {part.closed for part in outline.figures()}
@@ -1458,6 +1462,18 @@ CREATIONS = {kind: _any_brush for kind in EmfRecordType if "CREATE" in kind.name
     EmfRecordType.CREATEPEN: _any_pen,
     EmfRecordType.EXTCREATEPEN: _any_pen,
 }
+
+
+def _across(matrix: Matrix) -> float:
+    """The width that a pen of one unit has for GDI+, however the matrix distorts it."""
+    return hypot(matrix.m11, matrix.m12)
+
+
+def _axes(matrix: Matrix) -> tuple[float, float]:
+    """The semi-axes of the ellipse that a unit circle becomes, however small, the major one first."""
+    total = hypot(matrix.m11 + matrix.m22, matrix.m12 - matrix.m21)
+    skew = hypot(matrix.m11 - matrix.m22, matrix.m12 + matrix.m21)
+    return (total + skew) / 2, abs(total - skew) / 2
 
 
 def _corners(first: PointF, second: PointF, third: PointF) -> tuple[PointF, ...]:

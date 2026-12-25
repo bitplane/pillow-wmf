@@ -516,6 +516,98 @@ def program(gp, g, kinds, delete, saved=False):
     gp("FillRectangleI", g, gp.solid(BLUE), 90, 90, 10, 10)
 
 
+# What a program can leave behind on the device context, by the functions of GDI that do so
+LEFT = {
+    "map": (("SetMapMode", 7),),
+    "map-8": (("SetMapMode", 8), ("SetWindowExtEx", 128, 128, None), ("SetViewportExtEx", 64, 64, None)),
+    "map-8-far": (
+        ("SetMapMode", 8),
+        ("SetWindowExtEx", 128, 128, None),
+        ("SetWindowOrgEx", 20, 10, None),
+        ("SetViewportExtEx", 64, 64, None),
+        ("SetViewportOrgEx", 10, 20, None),
+    ),
+    "map-2": (("SetMapMode", 2),),
+    "window": (("SetWindowOrgEx", 20, 10, None),),
+    "viewport": (("SetViewportOrgEx", 20, 10, None),),
+    "extents": (("SetWindowExtEx", 128, 128, None), ("SetViewportExtEx", 64, 64, None)),
+    "clip": (("IntersectClipRect", 10, 10, 70, 70),),
+    "clip-out": (("ExcludeClipRect", 10, 10, 70, 70),),
+    "clip-none": (("IntersectClipRect", 10, 10, 70, 70), ("SelectClipRgn", None)),
+    "clip-meta": (("IntersectClipRect", 10, 10, 70, 70), ("SetMetaRgn",)),
+    "clip-map": (("IntersectClipRect", 10, 10, 70, 70), ("SetMapMode", 7), ("SetWindowOrgEx", 20, 10, None)),
+    "rop": (("SetROP2", 7),),
+    "modes": (("SetBkMode", 1), ("SetBkColor", 0xFF), ("SetTextColor", 0xFF00), ("SetStretchBltMode", 3)),
+    "filling": (("SetPolyFillMode", 2),),
+    "text": (("SetTextAlign", 24), ("SetTextCharacterExtra", 3), ("SetTextJustification", 5, 1)),
+    "miter": (("SetMiterLimit", ctypes.c_float(3.0), None),),
+    "origin": (("SetBrushOrgEx", 3, 5, None),),
+    "arcs": (("SetArcDirection", 2),),
+    "layout": (("SetLayout", 1),),
+    "advanced": (("SetGraphicsMode", 2),),
+    "world": (("SetGraphicsMode", 2), ("SetWorldTransform", floats((0.5, 0.0, 0.0, 0.5, 10.0, 20.0)))),
+    "saved": (("SaveDC",), ("SetMapMode", 7), ("SetWindowOrgEx", 20, 10, None), ("SetROP2", 7)),
+    "path": (("BeginPath",),),
+    "all": (
+        ("SetROP2", 7),
+        ("SetPolyFillMode", 2),
+        ("SetBkMode", 1),
+        ("SetLayout", 1),
+        ("SetGraphicsMode", 2),
+        ("SetWorldTransform", floats((0.5, 0.0, 0.0, 0.5, 10.0, 20.0))),
+        ("SetMapMode", 7),
+        ("SetWindowOrgEx", 20, 10, None),
+        ("SetViewportOrgEx", 5, 3, None),
+        ("IntersectClipRect", 10, 10, 70, 70),
+    ),
+}
+
+
+@case("left", *({"what": what} for what in LEFT))
+def left_behind(gp, g, what):
+    """Drawings after a program that has changed the device context, and once more after it has only used it."""
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+
+    def used(calls):
+        dc = gp.make("GetDC", g)
+        for name, *arguments in (*calls, ("Rectangle", 20, 20, 60, 50)):
+            getattr(gdi, name)(ctypes.c_void_p(getattr(dc, "value", dc)), *arguments)
+        gp("ReleaseDC", g, dc)
+
+    gp("FillRectangleI", g, gp.solid(RED), 4, 4, 60, 60)
+    used(LEFT[what])
+    gp("FillRectangleI", g, gp.solid(BLUE), 60, 60, 60, 60)
+    gp("DrawLines", g, gp.pen(), floats(BEND), 3)
+    used(())
+    gp("FillRectangleI", g, hatch(gp), 70, 4, 50, 50)
+    gp("FillEllipse", g, gp.solid(GLASS), 30.0, 30.0, 60.0, 60.0)
+    placed(gp, g, picture(gp, "1"), (4.0, 90.0, 40.0, 30.0))
+    gp("FillRectangleI", g, gp.solid(WHITE), 80, 80, 30, 10)
+
+
+@case(
+    "pen-across",
+    *(
+        {"matrix": matrix, "width": width, "caps": caps}
+        for matrix, width in (
+            ((0.0001, 0.0, 0.0, 0.0001), 30000.0),
+            ((3.0, 0.0, 0.0, 1.0), 2.0),
+            ((1.0, 0.0, 0.0, 3.0), 2.0),
+            ((2.0, 1.0, 0.5, 1.5), 2.0),
+        )
+        for caps in ((0, 0, 0), (1, 1, 0))
+    ),
+    *({"matrix": (1.0, 0.0, 0.0, 1.0), "width": 0.0, "caps": (cap, cap, 0), "join": 2} for cap in (0, 1, 2)),
+)
+def pens_across(gp, g, matrix, width, caps, join=0):
+    """Lines and the areas of dashed ones under a transform that is tiny, or that stretches one way."""
+    gp("MultiplyWorldTransform", g, gp.make("CreateMatrix2", *matrix, 0.0, 0.0), 0)
+    size = 1 / math.hypot(*matrix[:2])
+    bend = floats([value * size for value in BEND])
+    gp("DrawLines", g, styled(gp, RED, width, join=join, caps=caps), bend, 3)
+    gp("DrawLines", g, styled(gp, BLUE, width, join=join, caps=caps, dash=1), bend, 3)
+
+
 # The pictures of the compatibility tests, a record at a time
 
 
