@@ -72,7 +72,6 @@ def follow_path(call: Call, state: RecordingState, text_context: Callable[[Recor
     compatible = state.mapping.graphics_mode != GM_ADVANCED
     path = None
     if call.name == "arc_to" and compatible:
-        # The figure the recording DC builds: see _record_arc_to.
         path = arc_to_path(state, call.kwargs)
         if path is None:
             return

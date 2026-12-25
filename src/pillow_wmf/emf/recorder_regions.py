@@ -7,7 +7,7 @@ from ..objects import RegionGeometry
 from ..stroke import frame_pen, stroke_reach, widened_box
 from . import fixed, variable
 from .recorder_base import RecorderBase
-from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, region_pixels, united
+from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, pixels_within, region_pixels, united
 from .recorder_state import EMPTY_BOX, Rect
 
 # What IntersectClipRect and ExcludeClipRect change on a recording DC without a clip region.
@@ -47,9 +47,7 @@ class Regions(RecorderBase):
         box = None
         for left, top, right, bottom in geometry.rectangles:
             corners = mapping.region_point(left, top), mapping.region_point(right, bottom)
-            x0, y0, x1, y1 = box_around(map(pixel_at, corners))
-            if x0 < x1 and y0 < y1:
-                box = united(box, (x0, y0, x1 - 1, y1 - 1))
+            box = united(box, pixels_within(box_around(map(pixel_at, corners))))
         return box
 
     def _has_frame(self, state, geometry: RegionGeometry, width: int, height: int) -> bool:

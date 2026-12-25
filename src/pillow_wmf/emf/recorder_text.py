@@ -23,7 +23,7 @@ from ..world import multiply
 from . import fixed, text, variable
 from .objects import FONT_EXTENSION, log_font
 from .recorder_base import RecorderBase
-from .recorder_bounds import clipped_box, common_box, pixel_at, united
+from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, pixels_within, united
 from .recorder_paths import follow_text
 from .recorder_state import EMPTY_BOX, RecordingState, Rect
 from .recorder_state_records import written_reading
@@ -108,9 +108,7 @@ class Texts(RecorderBase):
 
     def _text_rectangle(self, state, rectangle) -> Rect | None:
         """A text rectangle as the inclusive device box it fills."""
-        (x0, y0), (x1, y1) = (state.mapping.device_point(*rectangle[:2]), state.mapping.device_point(*rectangle[2:]))
-        left, right, top, bottom = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
-        return (left, top, right - 1, bottom - 1) if left < right and top < bottom else None
+        return pixels_within(box_around(state.mapping.device_point(*point) for point in (rectangle[:2], rectangle[2:])))
 
     def _text_box(self, state, a, box) -> Rect | None:
         """The pixels of a text and its rectangle, of which ``box`` is what the text covers."""
