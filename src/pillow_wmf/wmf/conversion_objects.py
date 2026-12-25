@@ -8,6 +8,8 @@ from ..constants import (
     BLACK_PEN,
     BS_NULL,
     BS_SOLID,
+    DC_BRUSH,
+    DC_PEN,
     DEVICE_DEFAULT_FONT,
     GM_ADVANCED,
     NULL_BRUSH,
@@ -17,7 +19,8 @@ from ..constants import (
     PS_NULL,
     PS_SOLID,
     PS_USERSTYLE,
-    WHITE_BRUSH,
+    STOCK_BRUSH_COLORS,
+    WHITE_PEN,
 )
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
@@ -26,8 +29,7 @@ from .conversion_reach import low_word
 from .objects import Font
 
 SLANTED = "No font of a WMF is mirrored or slanted by a transform"
-STOCK_PEN_COLORS = {6: 0xFFFFFF, BLACK_PEN: 0, NULL_PEN: 0xFFFFFF}
-STOCK_BRUSH_COLORS = {WHITE_BRUSH: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, NULL_BRUSH: 0}
+STOCK_PEN_COLORS = {WHITE_PEN: 0xFFFFFF, BLACK_PEN: 0, NULL_PEN: 0xFFFFFF}
 STOCK_FONTS = {
     10: (12, 8, 400, 255, 1, 49, b"Terminal"),
     11: (12, 9, 400, 0, 0, 1, b"Courier"),
@@ -47,6 +49,7 @@ class Slots(dict):
         self._write = write
         self._free = []
         self._capacity = 0
+        self.pen_widths = {}  # Of the slots that have a pen.
 
     def make(self, key, record):
         """Write what makes an object, in the lowest free slot, or give None if that doesn't fit in a record."""
@@ -59,6 +62,9 @@ class Slots(dict):
             heapq.heappush(self._free, slot)
             return None
         self[key] = self.made = slot
+        self.pen_widths.pop(slot, None)
+        if isinstance(record, fixed.CreatePenIndirect):
+            self.pen_widths[slot] = record.width
         return slot
 
     def free(self, slot):
@@ -83,20 +89,20 @@ def stock_record(index, units, stretch, *, as_windows):
     """What makes an object that is the same as a stock object, or None if there is no such record."""
     if index in STOCK_PEN_COLORS:
         return fixed.CreatePenIndirect(PS_NULL if index == NULL_PEN else 0, 0, 0, STOCK_PEN_COLORS[index])
-    if index in STOCK_BRUSH_COLORS:
-        return fixed.CreateBrushIndirect(BS_NULL if index == NULL_BRUSH else 0, STOCK_BRUSH_COLORS[index], 0)
+    if index == NULL_BRUSH:
+        return fixed.CreateBrushIndirect(BS_NULL, 0, 0)
+    if index in STOCK_BRUSH_COLORS and not (index == DC_BRUSH and as_windows):
+        return fixed.CreateBrushIndirect(BS_SOLID, STOCK_BRUSH_COLORS[index], 0)
     if index in STOCK_FONTS:
         return variable.CreateFontIndirect(stock_font(index, units, stretch))
-    if index == 18 and not as_windows:
-        return fixed.CreateBrushIndirect(BS_SOLID, 0xFFFFFF, 0)
-    if index == 19 and not as_windows:
+    if index == DC_PEN and not as_windows:
         return fixed.CreatePenIndirect(PS_SOLID, 0, 0, 0)
     return None
 
 
 def stock_font(index, units, stretch=(1, 1)):
     """A stock font in the size that a WMF needs, made longer across and upright by a transform."""
-    # Of those that are not in the list, 17 is the default font of dialogs.
+    # DEFAULT_GUI_FONT, that of dialogs, isn't in the list.
     if index not in STOCK_FONTS:
         index = DEVICE_DEFAULT_FONT
     height, width, weight, charset, precision, family, name = STOCK_FONTS[index]

@@ -4,10 +4,63 @@ from bisect import bisect_right
 from collections import OrderedDict
 
 from ..clip import ClipRegion, RegionMask, outline_region
+from . import bitmaps, fixed, variable
 
 ROWS = 4  # Of a clip for each pixel.
 KEPT = 64  # Clips, for a restored DC has an earlier one again.
 MOST = 4000  # Rectangles for a clip, unless its pixels take more.
+BOXED = fixed.Rectangle, fixed.Ellipse, fixed.Arc, fixed.Chord, fixed.Pie, fixed.RoundRect
+TRANSFERS = fixed.PatBlt, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitmaps.StretchDib
+
+
+class RaggedClip:
+    """A clip of many rectangles, of which a WMF needs only those near to what it draws under it."""
+
+    def __init__(self, records):
+        self._records = records  # Gives those for a box in units, or for all of the clip if that is None.
+        self._box = ()
+
+    def draw(self, record, before, pen_width):
+        """Note a drawing that comes after another record."""
+        box = _reach(record, before, pen_width)
+        if box is None or self._box is None:
+            self._box = None
+        elif self._box:
+            self._box = *map(min, self._box[:2], box[:2]), *map(max, self._box[2:], box[2:])
+        else:
+            self._box = box
+
+    def close(self):
+        """Nothing else is drawn under it."""
+        if callable(self._records):  # What this needs of the clip can be large.
+            self._records = self._records(near=self._box) if self._box != () else []
+
+    def records(self):
+        self.close()
+        return self._records
+
+
+def _reach(record, before, pen_width):
+    """The box in which a record draws, or None if that can be anywhere."""
+    kind = type(record)
+    if kind in (variable.Polygon, variable.Polyline):
+        points = record.points
+    elif kind is variable.PolyPolygon:
+        points = [point for polygon in record.polygons for point in polygon]
+    elif kind in BOXED:
+        points = (record.left, record.top), (record.right, record.bottom)
+    elif kind in TRANSFERS:
+        points, pen_width = ((record.x, record.y), (record.x + record.width, record.y + record.height)), 0
+    elif kind is fixed.SetPixel:
+        points = ((record.x, record.y),)
+    elif kind is fixed.LineTo and type(before) in (fixed.MoveTo, fixed.LineTo):
+        points = (before.x, before.y), (record.x, record.y)
+    else:
+        return None
+    if not points:
+        return None
+    (left, right), (top, bottom) = ((min(each), max(each)) for each in zip(*points, strict=True))
+    return left - pen_width, top - pen_width, right + pen_width, bottom + pen_width
 
 
 class FineClips:
@@ -52,24 +105,34 @@ class FineClips:
         boxes = ((left, self._row(top), right, self._row(bottom)) for left, top, right, bottom in boxes)
         return ClipRegion(RegionMask.from_rectangles(tuple(boxes)))
 
-    def gaps(self, clip, region, box):
-        """The rectangles in units that a box is without the clip, which has these pixels, or None for the pixels'."""
-        found = self.found.get(id(clip))
-        if found is None or clip.meta is not None and clip.meta.rectangle is None:
+    def of(self, clip):
+        """What is known of a clip, which ``gaps`` needs."""
+        return self.found.get(id(clip))
+
+    def gaps(self, found, region, box, near=None):
+        """The rectangles in units that a box is without the clip, which has these pixels, or None for the pixels'.
+
+        They are all of them, or those that touch the box ``near``.
+        """
+        if found is None or found[0].meta is not None and found[0].meta.rectangle is None:
             return None
         fineness = self.dc.units.fineness
         left, top, right, bottom = box
         fine = found[1].within((left, top * ROWS // fineness - 1, right, bottom * ROWS // fineness + 2))
         if fine.rectangle and region.rectangle:
             return None
-        rows = list(self._rows(_Bands(fine), _Bands(region), box))
-        most = max(MOST, 2 * sum(len(edges) // 2 + 1 for *_, edges in region.bands))
+        low, first, high, last = near or box
+        rows = list(self._rows(_Bands(fine), _Bands(region), (left, max(top, first), right, min(bottom, last))))
+        first, last = first // fineness, last // fineness
+        pixels = [edges for start, end, edges in region.bands if start <= last and first <= end]
+        across = low // fineness, high // fineness + 1
+        most = max(MOST, sum(bisect_right(edges, across[1]) - bisect_right(edges, across[0]) + 2 for edges in pixels))
         for close in (4, 2):
             gaps = [
                 (start, first, end, last)
                 for first, last, edges in _merged(rows, fineness // close, self.dc.units)
                 for start, end in zip((left, *edges)[::2], (*edges, right)[::2], strict=True)
-                if start < end
+                if start < end and start < high and low < end
             ]
             if len(gaps) <= most:
                 return gaps
