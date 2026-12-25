@@ -160,7 +160,11 @@ def test_what_gdi_draws_with_before_any_choice_changes_too(kind, change):
     old, new = (picture(file_of(item), size) for item in (image, change.image(image)))
     expected = recolored(old, change)
     # The page is white in both, and has no colour of the metafile.
-    drawn = [(a, b) for a, b in zip(expected.getdata(), new.getdata(), strict=True) if b != (255, 255, 255)]
+    drawn = [
+        (a, b)
+        for a, b in zip(expected.get_flattened_data(), new.get_flattened_data(), strict=True)
+        if b != (255, 255, 255)
+    ]
     assert len(drawn) > 1900  # The second rectangle and the hatches at least.
     assert all(max(abs(x - y) for x, y in zip(*pair, strict=True)) <= 1 for pair in drawn)
 
@@ -216,7 +220,7 @@ def test_a_part_of_a_bitmap_in_inches_stays_the_same_part(nested):
         recorder, plain = drawn(recolor=change), drawn()
     old, new = (picture(made.to_bytes(), (100, 100)) for made in (plain, recorder))
     assert recolored(old, change).tobytes() == new.tobytes()
-    assert len(set(old.getdata())) > 4
+    assert len(set(old.get_flattened_data())) > 4
 
 
 def test_copies_of_a_metafile_in_its_comments_go():
