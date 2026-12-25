@@ -404,7 +404,8 @@ class TextPreparation(LanguagePackText):
             vector = self._resolve_font(request).vector
             # A vector run under a transform that turns or shears off the
             # axes counts as a parallelogram even where its box lies square.
-            square = len(set(xs)) <= 2 and len(set(ys)) <= 2
+            edges = zip(layout.background, (*layout.background[1:], layout.background[0]), strict=True)
+            square = all(x == u or y == v for (x, y), (u, v) in edges)
             parallelogram = not square or (vector and not keeps_axes(self._linear_transform()))
             if layout.glyphs and parallelogram:
                 # A parallelogram counts its 28.4 bounds widened by two pixels.
