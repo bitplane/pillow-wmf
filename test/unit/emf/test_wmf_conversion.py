@@ -19,6 +19,7 @@ from pillow_wmf import Font
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.borrowed_fonts import system_cell
 from pillow_wmf.complex_text import FALLBACK_FACE
+from pillow_wmf.constants import MM_ISOTROPIC, MM_TEXT
 from pillow_wmf.emf import Metafile, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
 from pillow_wmf.font import FontFace
@@ -201,6 +202,103 @@ def test_chords_run_the_same_way_on_a_page_that_runs_leftward(layout, mode):
     ]
     assert pictures[1].getbbox()
     assert pictures[0].getbbox() == pytest.approx(pictures[1].getbbox(), abs=1)
+
+
+def scaled_twice(r):
+    r.set_window_extent(13, 13)
+    r.scale_window_extent(31, 10, 31, 10)  # Whole units: 40.
+    r.scale_window_extent(1, 2, 1, 2)
+
+
+def square(r):
+    r.set_map_mode(MM_ISOTROPIC)
+    r.set_window_extent(40, 20)
+    r.set_viewport_extent(40, 40)
+
+
+def smaller(r):
+    r.set_window_extent(20, 20)
+    r.set_viewport_extent(20, 20)
+
+
+def in_pixels(r):
+    r.set_window_extent(7, 9)
+    r.set_map_mode(MM_TEXT)
+    r.set_window_extent(3, 3)  # Which fails in this mode.
+
+
+def in_pixels_and_back(r):
+    in_pixels(r)
+    r.set_map_mode(8)
+    r.set_window_extent(1, 2)
+    r.set_viewport_extent(2, 2)
+
+
+def in_millimetres_between(r):
+    r.set_window_extent(20, 40)
+    r.set_map_mode(2)
+    r.pat_blt(10, -20, 5, 5, 0x42)
+    r.set_map_mode(8)
+    r.set_window_extent(40, 20)
+
+
+def restored(r):
+    r.set_window_extent(20, 40)
+    r.save_dc()
+    r.set_window_extent(40, 20)
+    r.pat_blt(2, 3, 1, 1, 0x42)
+    r.restore_dc(-1)
+
+
+def mirrored(r):
+    r.set_window_extent(40, 40)
+    r.set_layout(1)
+
+
+def turned_over(r):
+    r.set_window_extent(40, 40)
+    r.set_layout(2)
+    r.set_window_origin(30, 0)
+
+
+def untouched(r):
+    r.set_map_mode(8)
+    r.set_window_extent(40, 40)
+
+
+@pytest.mark.parametrize(
+    "page",
+    (
+        scaled_twice,
+        square,
+        smaller,
+        in_pixels,
+        in_pixels_and_back,
+        in_millimetres_between,
+        restored,
+        mirrored,
+        turned_over,
+        untouched,
+    ),
+)
+@pytest.mark.parametrize("side", (1048, 1069))  # 39.6 and 40.4 pixels
+def test_a_picture_of_broken_pixels_fills_its_frame(page, side):
+    def draw(r):
+        page(r)
+        r.pat_blt(1, 2, 1, 16, 0x42)
+        r.pat_blt(19, 2, 1, 16, 0x42)
+
+    results = [from_wmf(drawing(draw), extents=(size, size)) for size in (side, 1058)]  # 1058 is 40 pixels.
+    assert results[0].header.frame == (0, 0, side, side)
+    pictures = [render(result.to_bytes(), (400, 400), playback="gdi").convert("L") for result in results]
+    found, expected = (ImageOps.invert(picture).getbbox() for picture in pictures)
+    assert found == pytest.approx(expected, abs=1)
+
+
+def test_a_frame_that_playback_takes_as_whole_pixels_is_written_so():
+    result = from_wmf(drawing(lambda r: r.pat_blt(0, 0, 1000, 700, 0x42)), extents=(26458, 18535))  # 999.7 x 701.2
+    extents = [(record.cx, record.cy) for record in result.records if type(record).__name__ == "SetViewportExtEx"]
+    assert extents == [(1000, 701)]
 
 
 def test_without_a_size_the_frame_is_around_the_drawing():
