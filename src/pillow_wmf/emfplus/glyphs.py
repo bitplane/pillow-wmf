@@ -305,11 +305,7 @@ class GlyphSource(OutlineFont):
             samples = max(across * xx + down * xy, across * yx + down * yy)
             # Not yet at the size where GDI's letters start to, which turned text may miss by the last bits of its matrix.
             return samples + 0x200 >> 10 > LARGE << 6
-        if not self.postscript or self._smeared():
-            return False
-        if self._grows_by_axes():
-            return True
-        return self.fitted or self._placed_first()
+        return self.postscript and not self._smeared()
 
     @property
     def touched_samples(self) -> int:
@@ -340,8 +336,8 @@ class GlyphSource(OutlineFont):
         return hypot(xx, xy / SIXTHS) / 65536
 
     def _bolder(self, contours):
-        """Upright PostScript outlines get bolder by whole samples, not pixels, by half on each side."""
-        if not self._touched():
+        """Upright PostScript outlines fitted to the grid get bolder by whole samples, by half on each side."""
+        if not (self._touched() and self.fitted):
             return super()._bolder(contours)
         across, down = (FINER * samples for samples in self.smoothing.samples)
         contours = [[(round(x * across), round(y * down), on) for x, y, on in contour] for contour in contours]
@@ -357,7 +353,7 @@ class GlyphSource(OutlineFont):
         """
         xx, xy, yx, yy = self.em
         pixels = self._pixels_up()
-        if self._turned_oddly():
+        if self._turned_oddly() or not self.fitted:
             right, up = (Fraction(TURNED_PER_MILLE * pixels * samples, 1000) for samples in (across, down))
         else:
             right, up = bold_strength(pixels * across) + 1, max(0, bold_strength(pixels * down))
