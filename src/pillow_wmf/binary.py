@@ -17,9 +17,9 @@ class DamagedEndError(FormatError):
         self.offset = offset
 
 
-def invalid_size(offset: int, size: int, left: int) -> str:
+def invalid_size(offset: int, size: int, left: int, *, cut: bool = False) -> str:
     """What is wrong with a record of ``size`` bytes at ``offset``, where ``left`` are still to come."""
-    return f"Invalid record size at byte {offset}" + (": the file is truncated" if size > left else "")
+    return f"Invalid record size at byte {offset}" + (": the file is truncated" if cut or size > left else "")
 
 
 class ResourceLimitError(FormatError):

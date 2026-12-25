@@ -43,3 +43,17 @@ def emf_plus_transform(header: Header, rect: Rect) -> Matrix:
         offsets.append(sub(far, f32(scales[axis] * end)))
     whole = Matrix(scales[0], 0.0, 0.0, scales[1], *offsets)
     return without_last_pixel(Extent(x, y, width, height), whole)
+
+
+def recorded_transform(header: Header, rect: Rect) -> Matrix:
+    """The frame to all of ``rect``, for records that go into another file.
+
+    What plays that file leaves a pixel off, and does so at its own size. One
+    left off here as well would grow with the picture.
+    """
+    scales, offsets = [], []
+    for axis in range(2):
+        origin, size = source_axis(header, axis)
+        scales.append(divide(rect[axis + 2] - rect[axis], sub(size, 1)))
+        offsets.append(f32(rect[axis] - origin * scales[axis]))
+    return Matrix(scales[0], 0.0, 0.0, scales[1], *offsets)

@@ -137,8 +137,8 @@ class WmfImageFile(ImageFile.ImageFile):
 
         Opening validates only the headers; records are read and parsed here,
         so malformed records, like unsupported drawing, raise OSError rather
-        than returning partial art. Only of a file that is cut off, or has a
-        record of an invalid size, is what comes before drawn, if
+        than returning partial art. A record of an impossible size ends the
+        picture, as in Windows. What a file that is cut off still has is drawn if
         ``ImageFile.LOAD_TRUNCATED_IMAGES`` is set, as for Pillow's formats.
         Invalid caller options raise ValueError.
         ``playback`` is "gdi", "gdi+" or "gdi+window", and by default the one that
