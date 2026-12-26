@@ -6,7 +6,7 @@ none of those that read the files.
 
 import struct
 
-from . import compress_exe, compressed
+from . import compress_exe, compressed, document_pictures
 from .constants import MM_ANISOTROPIC, MM_TEXT
 
 EMF_SIGNATURE = 0x464D4520  # " EMF", MS-EMF 2.1.14 FormatSignature.ENHMETA_SIGNATURE
@@ -40,7 +40,7 @@ CLIPBOARD_FILES = {
     0xC351: (struct.Struct("<III"), 172),
     0xC352: (struct.Struct("<III"), 172),
 }
-OLE1_LINK, OLE1_EMBEDDING, OLE1_PRESENTATION = 1, 2, 5
+OLE1_LINK, OLE1_EMBEDDING, OLE1_STATIC, OLE1_PRESENTATION = 1, 2, 3, 5
 # Say that the number of a standard clipboard format follows, rather than the name of another one.
 OLE2_MARKERS = (0xFFFFFFFF, 0xFFFFFFFE)
 OLE2_NAMES = range(1, 0x202)  # The lengths that such a name may have.
@@ -59,7 +59,7 @@ def is_emf(prefix: bytes) -> bool:
 
 def is_packed(prefix: bytes) -> bool:
     """Whether the first 16 bytes of a file are those of a packed one, whatever is in it."""
-    return compressed.accepts(prefix) or compress_exe.accepts(prefix)
+    return any(packer.accepts(prefix) for packer in (compressed, compress_exe, document_pictures))
 
 
 def is_spool(prefix: bytes) -> bool:
@@ -84,6 +84,15 @@ def may_be_text(length: int, start: bytes) -> bool:
     return start[:length].find(b"\0") == (length - 1 if length <= len(start) else -1)
 
 
+def is_ole_data(prefix: bytes) -> bool:
+    """Whether the first 16 bytes of a stream may be those of the data of an OLE 1 object: its size, then a metafile,
+    with or without METAFILEPICT, or the package with a file in it, the name of which follows."""
+    data = prefix[4:]
+    # The start of a WMF, of any type, as far as it is there after METAFILEPICT.
+    pict = data[:1] in map(bytes, zip(MODES)) and data[8:12] in {signature[:4] for signature in WMF_SIGNATURES}
+    return is_wmf(data) or is_emf(data) or pict or (data[:2] == b"\2\0" and data[2:3] >= b" ")
+
+
 def is_wrapper(prefix: bytes) -> bool:
     """Whether the first 16 bytes of a file may be those of a wrapper; only ``wrapped.read`` finds out what is inside."""
     if is_packed(prefix) or prefix.startswith(PLACEABLE_KEY):
@@ -97,8 +106,9 @@ def is_wrapper(prefix: bytes) -> bool:
         first & 0xFFFF in CLIPBOARD_FILES
         or first in MODES
         or (first & 0xFFFF in MODES and is_wmf(prefix[8:]))
-        or second == OLE1_PRESENTATION
+        or second in (OLE1_PRESENTATION, OLE1_STATIC)
         or (second in (OLE1_LINK, OLE1_EMBEDDING) and may_be_text(third, prefix[12:]))
         or (first in OLE2_MARKERS and second in (CF_METAFILEPICT, CF_ENHMETAFILE))
         or (first in OLE2_NAMES and may_be_text(first, prefix[4:]))
+        or is_ole_data(prefix)
     )

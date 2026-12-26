@@ -32,8 +32,10 @@ from .signatures import (
     OLE1_EMBEDDING,
     OLE1_LINK,
     OLE1_PRESENTATION,
+    OLE1_STATIC,
     OLE2_MARKERS,
     OLE2_NAMES,
+    is_ole_data,
     may_be_text,
 )
 from .wmf import loader as wmf_loader
@@ -51,6 +53,9 @@ OWN_FORMATS = (range(0x200, 0x300), range(0xC000, 0x10000))
 METAFILE_PICTS = (struct.Struct("<3hH"), struct.Struct("<3iI"))
 LENGTH = struct.Struct("<I")
 OLE1_CLASS = b"METAFILEPICT\0"
+OLE1_ENHANCED_CLASS = b"ENHMETAFILE\0"
+PACKAGE_CLASS = b"Package\0"
+LONGEST_NAME = 260  # MAX_PATH, that of the file in a package.
 # A format with a name, which programs choose as they like, so only the data tells what it is.
 NAMED = None
 
@@ -164,27 +169,64 @@ def _presented(source: _Source, format: int | None, offset: int, size: int, exte
 
 
 def _in_ole1(source: _Source) -> _Found | None:
-    """A linked or embedded object, MS-OLEDS 2.2.4 to 2.2.6, or its presentation alone."""
+    """A linked, embedded or static object, MS-OLEDS 2.2.4 to 2.2.6, or its presentation alone."""
     _, kind = source.fields(struct.Struct("<II"), 0) or (0, 0)
-    if kind == OLE1_PRESENTATION:
+    if kind in (OLE1_PRESENTATION, OLE1_STATIC):
         return _in_ole1_presentation(source, 0)
     if kind not in (OLE1_LINK, OLE1_EMBEDDING):
         return None
-    offset = 8
+    offset, names = 8, []
     # The names of the class, the topic and the item, then that on the network or the data of the document.
     for _ in range(4):
         (length,) = source.fields(LENGTH, offset) or (0,)
-        offset += LENGTH.size + length
+        offset += LENGTH.size
+        names.append((offset, length))
+        offset += length
     # A link also has a reserved field and says when to update it.
-    return _in_ole1_presentation(source, offset + 8 if kind == OLE1_LINK else offset)
+    if kind == OLE1_LINK:
+        return _in_ole1_presentation(source, offset + 8)
+    name, length = names[0]
+    packed = length == len(PACKAGE_CLASS) and source.at(name, length) == PACKAGE_CLASS
+    return _in_ole1_presentation(source, offset) or (_in_package if packed else _in_data)(source, *names[-1])
+
+
+def _in_data(source: _Source, offset: int, size: int) -> _Found | None:
+    """The data of an object without a presentation, which is a metafile itself."""
+    return _emf(source, offset, size) or _wmf_with_pict(source, offset, size)
+
+
+def _in_package(source: _Source, offset: int, size: int) -> _Found | None:
+    """The file in a package of Windows, after its label, the path of its icon and the path that it had."""
+    end, at = offset + size, offset + 2
+    for _ in range(2):
+        text = source.at(at, min(LONGEST_NAME, end - at)).find(b"\0")
+        if text < 0:
+            return None
+        at += text + 1
+    # The number of the icon and what is packed come before the length of the path.
+    (length,) = source.fields(LENGTH, at + 4) or (0,)
+    at += 8 + length
+    (size,) = source.fields(LENGTH, at) or (0,)
+    return _in_data(source, at + 4, min(size, end - at - 4))
+
+
+def _in_ole1_data(source: _Source) -> _Found | None:
+    """The stream that keeps the data of an OLE 1 object in OLE 2, MS-OLEDS 2.3.6."""
+    if not is_ole_data(source.at(0, 16)):
+        return None
+    (size,) = source.fields(LENGTH, 0) or (0,)
+    return _in_data(source, 4, size) or _in_package(source, 4, size)
 
 
 def _in_ole1_presentation(source: _Source, offset: int) -> _Found | None:
     """MS-OLEDS 2.2.2.1, 2.2.3.2 and 2.2.3.3."""
     _, kind, length = source.fields(struct.Struct("<III"), offset) or (0, 0, 0)
-    if kind != OLE1_PRESENTATION:
+    if kind not in (OLE1_PRESENTATION, OLE1_STATIC):
         return None
     name, offset = offset + 12, offset + 12 + length
+    if length == len(OLE1_ENHANCED_CLASS) and source.at(name, length) == OLE1_ENHANCED_CLASS:
+        *_, size = source.fields(struct.Struct("<iiI"), offset) or (0,)
+        return _presented(source, CF_ENHMETAFILE, offset + 12, size)
     if length == len(OLE1_CLASS) and source.at(name, length) == OLE1_CLASS:
         width, height, size = source.fields(struct.Struct("<iiI"), offset) or (0, 0, 0)
         # The size counts METAFILEPICT, the values of which are to be ignored.
@@ -221,7 +263,7 @@ def _in_ole2(source: _Source) -> _Found | None:
     return None
 
 
-def _find(stream) -> _Found:
+def _find(stream) -> _Found | None:
     source = _Source(stream)
     whole = 0, sys.maxsize
     return (
@@ -230,8 +272,16 @@ def _find(stream) -> _Found:
         or _in_clipboard_file(source)
         or _in_ole1(source)
         or _in_ole2(source)
-        or _Found()
+        or _in_ole1_data(source)
     )
+
+
+def inside(data: bytes) -> tuple[int, int, MetafilePict | None] | None:
+    """Where bytes that aren't packed have a metafile, at their start or in a wrapper there: from, up to, and its size."""
+    found = _find(BytesIO(data))
+    if found is None:
+        return None
+    return found.offset, min(len(data), found.offset + found.size), found.pict
 
 
 class Start(NamedTuple):
@@ -251,7 +301,7 @@ def read(stream, size: int, limits: Limits = DEFAULT_LIMITS) -> Start:
     Raises ``ResourceLimitError`` if more of a packed file has to be unpacked for them than the limits allow.
     """
     source = unpacking.unpacked(stream, limits)
-    found = _find(source)
+    found = _find(source) or _Found()
     source.seek(found.offset)
     data = source.read(min(size, found.size))
     if isinstance(source, unpacking.Unpacked):

@@ -122,7 +122,7 @@ file = BytesIO()
 Image.new("RGB", (3, 3)).save(file, "PNG")
 Image.open(file).load()
 loaded = {name.removeprefix("pillow_wmf.") for name in sys.modules if name.startswith("pillow_wmf.")}
-assert loaded == {"registration", "signatures", "compressed", "compress_exe", "constants", "loading"}, loaded
+assert loaded == {"registration", "signatures", "compressed", "compress_exe", "document_pictures", "constants", "loading"}, loaded
 assert not {"fontTools", "freetype"} & sys.modules.keys()
 """)
 
@@ -207,6 +207,7 @@ def test_the_examples_of_the_readme_run(tmp_path, monkeypatch):
         recorder = Recorder(name[-3:])
         recorder.rectangle(0, 0, 90, 60)
         Path(name).write_bytes(recorder.to_bytes())
+    Path("report.doc").write_bytes(b"Text" + Path("drawing.wmf").read_bytes())
     Image.new("RGB", (4, 3), "red").save("photo.jpg")
     given = {path.name for path in tmp_path.iterdir()}
     names = {}
@@ -216,6 +217,7 @@ def test_the_examples_of_the_readme_run(tmp_path, monkeypatch):
         exec(example, names)
     assert {path.name for path in tmp_path.iterdir()} - given == {
         "drawing.png",
+        "picture0.png",
         "converted.wmf",
         "photo.emf",
         "smooth.emf",

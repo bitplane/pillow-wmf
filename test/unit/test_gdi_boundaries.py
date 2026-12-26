@@ -36,6 +36,7 @@ from pillow_wmf.wmf.variable import ExtTextOut
 # Public exports and entry points.
 FORMAT_FACING = {
     "__init__.py",
+    "contained.py",
     "formats.py",
     "picture_size.py",
     "playing.py",

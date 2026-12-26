@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from . import emfplus as emfplus
     from . import wmf as wmf
     from .binary import ResourceLimitError
+    from .contained import ContainedMetafile, metafiles
     from .font_requests import FontSubstitution
     from .formats import Metafile, Recorder
     from .gdi import GDI, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
@@ -42,6 +43,7 @@ _register()
 _SOURCES = {
     "font_requests": ("FontSubstitution",),
     "binary": ("ResourceLimitError",),
+    "contained": ("ContainedMetafile", "metafiles"),
     "formats": ("Metafile", "Recorder"),
     "gdi": ("GDI", "Call", "Handle", "InvalidOperation", "PreparedCall", "UnsupportedOperation"),
     "objects": (
@@ -73,6 +75,7 @@ __all__ = [
     "BitmapData",
     "GDI",
     "Call",
+    "ContainedMetafile",
     "Font",
     "FontRequest",
     "EncodedFaceName",
@@ -104,6 +107,7 @@ __all__ = [
     "ResourceLimitError",
     "TraceContext",
     "UnsupportedOperation",
+    "metafiles",
     "play",
     "render",
 ]

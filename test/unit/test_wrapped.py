@@ -123,6 +123,22 @@ def ole2(data, format=METAFILEPICT, device=b"", counted=True, width=2540, height
     return head + pack("<2iI", width, height, len(data)) + data + after
 
 
+def static(data, width=2540, height=-1270):
+    """A picture that isn't linked to anything any more, as Windows 3.1 keeps it."""
+    return pack("<2I", 0x501, 3) + ole1(data, width, height)[8:]
+
+
+def package(data):
+    """The data of a package with a file: its label, where its icon is, its path, and the file."""
+    names = b"A.WMF\0C:\\A.WMF\0" + pack("<HH", 0, 3) + ansi(b"C:\\A.WMF")
+    return pack("<H", 2) + names + pack("<I", len(data)) + data
+
+
+def native(data):
+    """The stream \\1Ole10Native, which has the data of an OLE 1 object in OLE 2."""
+    return pack("<I", len(data)) + data
+
+
 DEVICE = pack("<I4H", 40, 12, 18, 0, 0) + b"WINSPOOL".ljust(28, b"\0")
 IN_WMF = {
     "METAFILEPICT of 16 bits": pict16,
@@ -136,8 +152,13 @@ IN_WMF = {
     "OLE 2 for a device alone in the size": lambda data: ole2(data, device=DEVICE, counted=False),
     "METAFILEPICT in OLE 1 by name": lambda data: ole1_named(pict16(data)),
     "METAFILEPICT in OLE 2 by name": lambda data: ole2(pict32(data), b"OleExternalPicture"),
+    "static OLE 1": static,
+    "OLE 1 data": lambda data: native(pict16(data)),
+    "OLE 1 of no presentation": lambda data: embedding(b"", data),
+    "OLE 1 with a bitmap to show": lambda data: embedding(ole1_format(bytes(60), 8), data),
 }
 IN_EMF = {
+    "OLE 1 by class": lambda data: pack("<2I", 0x501, 5) + ansi(b"ENHMETAFILE") + pack("<2iI", 9, 9, len(data)) + data,
     "a placeable header": lambda data: PLACEABLE[:22] + data,
     "OLE 1 by number": lambda data: ole1_format(data, ENHMETAFILE),
     "OLE 2": lambda data: ole2(data, ENHMETAFILE),
@@ -153,6 +174,11 @@ BY_NAME = {
     "OLE 2 by the longest name": lambda data: ole2(data, b"\x80" * 0x200),
     "OLE 2 by name for a device": lambda data: ole2(data, b"OleExternalPicture", DEVICE),
     "OLE 2 by name for a device alone in the size": lambda data: ole2(data, b"A name", DEVICE, counted=False),
+}
+BY_NAME |= {
+    "OLE 1 data alone": native,
+    "a package in OLE 1": lambda data: embedding(b"", package(data), (b"Package", b"", b"")),
+    "a package in OLE 2": lambda data: native(package(data)),
 }
 IN_WMF |= BY_NAME
 IN_EMF |= BY_NAME
@@ -426,8 +452,6 @@ OTHERS = {
     "OLE 1 linking with a bitmap by number": linking(ole1_format(bytes(60), 8)),
     "OLE 1 embedding without a presentation": embedding(pack("<2I", 0x501, 0)),
     "OLE 1 linking without a presentation": linking(pack("<2I", 0x501, 0)),
-    "OLE 1 embedding a metafile without a presentation": embedding(pack("<2I", 0x501, 0), WMF),
-    "OLE 1 embedding a metafile with a bitmap": embedding(ole1_format(bytes(60), 8), EMF),
     "OLE 1 embedding with a metafile alone": embedding(WMF),
     "OLE 1 embedding with an object": embedding(embedding(ole1(WMF))),
     "OLE 1 by name with a bitmap": ole1_named(b"BM" + bytes(60)),
