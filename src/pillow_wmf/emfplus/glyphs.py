@@ -265,12 +265,19 @@ class GlyphSource(OutlineFont):
             raise
 
     def _instructed_as_cleartype(self) -> bytes | None:
-        """The font whose instructions move points as in ClearType, which those of gray text do as well."""
+        """The font whose instructions move points as in ClearType, which those of gray text do as well.
+
+        They hear nothing of a size that is not the same across and up.
+        """
         if self.programs is None or not (self.hinted and self.fitted) or self.smoothing is Smoothing.NONE:
             return None
-        xx, xy, yx, yy = self.em
-        stretched = hypotenuse(xx, xy) != hypotenuse(yx, yy)
-        return self.programs(smoothing="cleartype", stretched=stretched, rotated=bool(xx and xy))
+        xx, xy, _, yy = self.em
+        on_side = not (xx or yy)
+        return self.programs(smoothing="cleartype", stretched=False, rotated=bool(xx and xy), vertical=on_side)
+
+    def _offset_grids(self, turn) -> tuple[int, int]:
+        # However the letters are turned, their parts go where they do in level text.
+        return offset_grids(cleartype=self._cleartype())
 
     def _leaned(self) -> Em:
         """The em as the glyphs are drawn, with the lean of a simulated italic."""
@@ -510,7 +517,7 @@ class GlyphSource(OutlineFont):
         """A glyph's advance and outline from FreeType, and its PostScript outline as hints have moved it."""
         face = self._ft_face()
         flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-        grids = offset_grids(turn, cleartype=self._cleartype())
+        grids = self._offset_grids(turn)
         plain = PlainOutline.load(face, index) if self.postscript else None
         face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
         load_placed(face, index, flags, self.composites, grids)

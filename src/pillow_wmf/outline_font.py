@@ -66,6 +66,10 @@ class OutlineFont:
         """The ``font_scaler`` for the outline's points; None where there is nothing to draw."""
         raise NotImplementedError
 
+    def _offset_grids(self, turn) -> tuple[int, int]:
+        """What the offsets of a glyph's parts are rounded to."""
+        return offset_grids(turn, cleartype=self._cleartype())
+
     def _glyph_scaler(self, index):
         """The scaler for the points of one glyph."""
         scale = self._scaler()
@@ -215,7 +219,7 @@ class OutlineFont:
         # Outlines in font units have no grid.
         grids = (UNROUNDED, UNROUNDED)
         if scale.fitted:
-            grids = offset_grids(scale.turn, cleartype=self._cleartype())
+            grids = self._offset_grids(scale.turn)
         return self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
 
     def _scan(self, index, max_pixels):
