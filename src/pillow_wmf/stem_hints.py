@@ -27,7 +27,7 @@ STEPS = 128
 # Stems that are wider or narrower than a usual width by less than these parts of a pixel are drawn as wide. With
 # smoothing, they are parts of a sample. All 1,810 stems measured in Windows' pictures agree with these numbers; those
 # for narrower ones may be up to 0.002 off.
-WIDER, NARROWER, NARROWER_SMOOTHED = Fraction(27, 40), Fraction(179, 500), Fraction(169, 500)
+WIDER, NARROWER, NARROWER_SMOOTHED = Fraction(27, 40), Fraction(71, 200), Fraction(169, 500)
 # Between two usual widths that are both near enough, it is the narrower up to this share of the way to the other.
 NARROW_SHARE = Fraction(2, 3)
 # A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
@@ -234,13 +234,14 @@ class StemGrid:
         pixels = _nearest(width)
         if not self._smoothed:
             pixels = max(1, pixels)
+        far = low - self._origin >= FAR
         if bottom is not None:
             start = bottom
         elif top is not None:
             start = top - pixels
         else:
-            # With smoothing, a stem of one pixel goes by its own width.
-            across = width if self._smoothed and pixels <= 1 else pixels
+            # With smoothing, a stem of one pixel goes by its sharp edge.
+            across = width if self._smoothed and pixels <= 1 and not far else pixels
             start = self._nearest(((low + high) * scale - across) / 2)
         end = start + pixels
         if self._touched:
@@ -252,7 +253,6 @@ class StemGrid:
             return low, high, middle - half + min(beyond, 0), middle + half + max(beyond, 0)
         if not self._smoothed:
             return low, high, Fraction(start), Fraction(end)
-        far = low - self._origin >= FAR
         if zones is not None and zones.emf_plus:
             # GDI+ keeps the edge sharp that moves less.
             far = abs(high * scale - end) < abs(low * scale - start)
@@ -289,8 +289,8 @@ class StemGrid:
             return
         apart, start, across = (lows[1] - lows[0]) * self._scale, stems[0][2], stems[0][3] - stems[0][2]
         step = Fraction(ceil(apart - Fraction(1, 2)))
-        if self._smoothed and abs(step - apart) > Fraction(1, 8):
-            step = stems[1][2] - start
+        if self._smoothed:
+            step = min(step, stems[1][2] - start, key=lambda step: abs(step - apart))
         for number, i in enumerate(places):
             begin = start + number * step
             self._stems[i] = (*self._stems[i][:2], begin, begin + across)
