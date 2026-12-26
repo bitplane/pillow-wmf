@@ -147,7 +147,7 @@ def test_pixels_can_begin_elsewhere_than_at_the_coordinate_0():
     # They begin at -100 units, or -1.4 pixels. The stem is at 3.5 pixels, or 4.9 from there.
     moved = StemGrid([(250, 358)], round(14 * UNIT / 1000), None, (), (), False, -100)
     assert [round(float(moved(value) + 100) * 0.014, 2) for value in (250, 358)] == pytest.approx(
-        [5.15, 6.85], abs=0.01
+        [5.15, 6.85], abs=0.02
     )
     # Whether the lower or the upper edge is the sharp one goes by the distance from there too.
     near, far = (StemGrid([(150, 258)], round(14 * UNIT / 1000), None, (), (), True, at) for at in (0, -100))

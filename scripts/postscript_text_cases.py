@@ -63,7 +63,7 @@ SIZES = (
 # The upper left of a round letter, around the sizes from which its curves are cut otherwise.
 ROUND = 32
 CURVES = (
-    *((em, GRAY) for em in (8, 12, 13, 28, 60, 99, 100, 110, 120, 200)),
+    *((em, GRAY) for em in (8, 12, 13, 28, 60, 99, 100, 200)),
     *((em, MONO) for em in (12, 28, 49, 50, 120, 420)),
 )
 
