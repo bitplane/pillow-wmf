@@ -222,7 +222,8 @@ class BitmapFontFace:
     vertical_face = turned = None
     # As ``FontFace`` has them, for a face without OpenType tables.
     whole_advances = False
-    substituted_scripts = frozenset()
+    substituted_scripts = positioned_scripts = layout_scripts = frozenset()
+    classes_glyphs = False
     bold_from = inf
 
     def __init__(self, fonts: Iterable[FntFont]) -> None:

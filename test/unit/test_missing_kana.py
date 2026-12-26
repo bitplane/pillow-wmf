@@ -7,6 +7,7 @@ those turned by 30 degrees that are a pixel off.
 
 import gzip
 import json
+import unicodedata
 from itertools import groupby
 from pathlib import Path
 from re import findall
@@ -20,6 +21,7 @@ from PIL import Image
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.complex_text import ENGINES
 from pillow_wmf.constants import OPAQUE
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.system_fonts import SystemFontCollection
@@ -30,6 +32,11 @@ NATIVE, CONTROLS, HANGUL = (
 )
 LEVELS = {"#": b"\0", ".": b"\x80", " ": b"\xff"}
 CENTER = SIDE // 2
+# Some characters of each script that Windows has a shaper for.
+LETTERS = {
+    script: [one for one in map(chr, range(0x20000)) if unicodedata.name(one, "").startswith(f"{script} ")][:40]
+    for script in ENGINES
+}
 
 
 def _faces(asked, folder):
@@ -221,3 +228,12 @@ def test_justification_widens_the_space_of_turned_text(fonts, page, turn):
         context.set_text_justification(*justification)
         widths.append(context.measure_text({"x": 99, "y": 99, "text": UnicodeText("\u304b\u3099B B"), "options": 0})[1])
     assert [after - before for before, after in zip(*widths, strict=True)] == [0, 0, 0, 5, 0]
+
+
+@pytest.mark.parametrize("family", [*missing_control_cases.BITMAPS, *missing_control_cases.VECTORS])
+def test_a_font_without_layout_tables_draws_letters_of_every_script(control_fonts, family):
+    for letters in LETTERS.values():
+        context = RasterContext(64, 64, fonts=control_fonts["signs"])
+        context.select_object(context.create_font(Font(face_name=family.encode(), height=14)))
+        for text in (f"{letters[0]} ", "".join(letters)):
+            context.ext_text_out(16, 24, UnicodeText(text), 0, None)
