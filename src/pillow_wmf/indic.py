@@ -11,6 +11,7 @@ that have remained, and the other features apply to all glyphs.
 import unicodedata
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import takewhile
 
 from .characters import CIRCLE, JOINERS, NO_BREAK_SPACE, ZERO_WIDTH_SPACE, ZWJ, ZWNJ
 from .opentype import MARK, Entry
@@ -170,8 +171,6 @@ _TABLES = {
     }
     for script in SCRIPTS
 }
-# Gurmukhi's signs that have no circle.
-_ALONE = ("\u0a51", "\u0a75")
 # Vowel signs that make another letter of the vowel before them don't join it.
 _NEVER = frozenset(
     vowel + sign
@@ -202,7 +201,6 @@ _NEVER = frozenset(
 OTHERS = {ZWNJ: "j", ZWJ: "J", NO_BREAK_SPACE: "P", CIRCLE: "D"}
 # Characters that are spaces without a width where the font does not merge them.
 BLANK = (*JOINERS, ZERO_WIDTH_SPACE)
-_ACCENTS = "\u0953\u0954"
 
 
 def _kind(character, script):
@@ -238,7 +236,9 @@ def _place(character, script):
     kind, spots = _kind(character, script), _SPOTS[script.tag]
     if kind in _GROUPS:
         return spots.get(ord(character) - script.block) or spots.get(kind) or spots["*"]
-    return spots.get(kind, 8 if kind == "m" else 3 if kind == "F" else 0)
+    if kind == "m" or "\u0951" <= character <= "\u0954":
+        return 8
+    return spots.get(kind, 3 if kind == "F" else 0)
 
 
 def apply(layout, entries: list[Entry], stage: str) -> None:
@@ -513,7 +513,7 @@ class _Syllable:
             if kind == "a" and self.above:
                 return None
             self.above = True
-            if kind == "a" and state == "virama" and self.script.tag == "dev2" and character < "\u0980":
+            if kind == "a" and state == "virama" and character < "\u0980":
                 return state
         self._close(at)
         return after
@@ -773,7 +773,7 @@ class _Syllable:
         for at in places:
             if (one := glyph(at - 1)) is not None and one.glyph == self.font.virama:
                 joiner = "joiners" in self.flags and self.items[at] in JOINERS
-                if "joiners" in self.flags and not joiner or not mark(at + joiner):
+                if not mark(at + joiner):
                     return at + joiner
                 break
         if self.script.tag != "mlm2" or reph:
@@ -844,33 +844,43 @@ def shaped(text, cmap, layout, tag, gdi=False):
     """The glyphs of a text in their order, the characters that they are of, and the first glyph of each character's
     syllable. ``tag`` is the newer name of the script.
 
-    GDI draws the glyph that the font has for a space without a width, and no circle for a joiner after digits or for
-    the accents U+0953 and U+0954 at the start.
+    GDI draws the glyph that the font has for a space without a width, and leaves digits as they are.
     """
     font, script, start = _Font(cmap, layout, tag), SCRIPTS[tag], 0
     blanks = JOINERS if gdi and cmap(ZERO_WIDTH_SPACE)[0] else BLANK
     blank = cmap(" ")[0]
+    plain = gdi and _plain_item(text, script)
     glyphs, heads, shown = [], [], []
-    accents = len(text) - len(text.lstrip(_ACCENTS + "".join(JOINERS))) if gdi and text[0] in _ACCENTS else 0
     while start < len(text):
-        syllable = _Syllable(text, start, font)
-        if start < accents or (gdi and text[start:] == ZWJ and _digits_end(text[:start], script)):
-            syllable.flags.discard("circle")
-        entries, items = syllable.glyphs(start > 0 and not text[start - 1].isspace())
+        if plain:
+            length = len(list(takewhile(lambda one: unicodedata.category(one)[0] == "M", text[start + 1 :]))) + 1
+            items = [*text[start : start + length]]
+            entries = [
+                Entry(glyph, at, frozenset(), layout.glyph_class(glyph), (at,)) for at, glyph in enumerate(cmap(items))
+            ]
+        else:
+            syllable = _Syllable(text, start, font)
+            length = syllable.length
+            entries, items = syllable.glyphs(start > 0 and not text[start - 1].isspace())
         for entry in entries:
             if len(entry.members) == 1 and items[entry.members[0]] in blanks:
                 entry.glyph = blank
-        heads += [len(glyphs)] * syllable.length
+        heads += [len(glyphs)] * length
         glyphs += [entry.renumbered(len(shown).__add__) for entry in entries]
         shown += items
-        start += syllable.length
+        start += length
     return *in_order(glyphs, "".join(shown)), heads
 
 
-def _digits_end(text, script):
-    """Whether a text ends with a digit of a script or one of two signs that count as such, joiners aside."""
-    last = text.rstrip("".join(JOINERS))[-1:]
-    return last in ("\u09fb", "\u0af1") or (last and 0x66 <= ord(last) - script.block < 0x70)
+def _plain_item(text, script):
+    """Whether GDI has a text for digits, or for accents alone, where nothing gets a circle: it has no letters or vowel
+    signs, and the accents of Devanagari itself only with a digit."""
+    digits = [0x66 <= ord(one) - script.block < 0x70 or one in "\u09fb\u0af1" for one in text]
+    accents = [one in "\u0953\u0954" or "\u1cd0" <= one < "\u1d00" for one in text]
+    others = "\xa0" + "".join(JOINERS) + "\u0951\u0952" * any(digits)
+    return any(digits + accents) and all(
+        digit or accent or one in others for one, digit, accent in zip(text, digits, accents, strict=True)
+    )
 
 
 def in_order(entries, shown):

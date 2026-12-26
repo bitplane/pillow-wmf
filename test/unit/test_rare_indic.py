@@ -29,7 +29,7 @@ def font_of(load_script):
 
 
 @pytest.mark.parametrize("interface", ["GDI", "GDI+"])
-@pytest.mark.parametrize("font", ["real", "every", "pref half"])
+@pytest.mark.parametrize("font", sorted({row[0] for row in ROWS}))
 def test_rare_sequences(font_of, font, interface):
     face, names = font_of(font)
     scripts = {newer: script for script, (newer, _) in INDIC.items()}
