@@ -18,10 +18,10 @@ from .smoothing import GRAY_SAMPLES
 
 # Halved as often, points still are exact in a float.
 MOST_HALVINGS = 8
-FLAT, FLAT_SMOOTHED = 2.4, 1.6  # Found by measuring; see ``_halved``.
+# In letters of fewer samples an em the lines of curves are longer; see ``_strayed``.
+SMALL = 50
 # From this many samples an em, outlines paint every sample that they touch, and their curves have fewer lines.
 LARGE = 400
-LARGE_FLAT = 40
 BENT = Fraction(99, 4)  # 64ths of a sample; see ``_bent``.
 # Thousandths of a pixel that a stem is wide, and the part of a pixel that DirectWrite's gray text adds. Found by
 # measuring too.
@@ -37,20 +37,28 @@ def _lower_middle(a, b):
     return Fraction(floor(2 * (a[0] + b[0])), 4), Fraction(ceil(2 * (a[1] + b[1])), 4)
 
 
-def _halved(arc, area, depth=0):
+def _strayed(size) -> float:
+    """How far curves may stray from the lines that they are drawn with, in letters of ``size`` samples an em: see
+    ``_halved``. Windows' pictures of free fonts put it here at every size from 8 to 200 pixels, for smoothed and
+    unsmoothed letters alike."""
+    if size < SMALL:
+        return 0.52 + 0.00875 * float(size)
+    return min(0.22 + 0.00875 * float(size), 4.5) if size >= LARGE else 0.59
+
+
+def _halved(arc, stray, depth=0):
     """The ends of the lines that a cubic arc is drawn with.
 
-    It is halved, at least twice, until the length and the bend of each part, taken along the axes, multiply to
-    little: at most ``area``, some samples. This comes closest of what was tried to Windows' pictures of circles of 9
-    to 80 pixels. It isn't exact.
+    It is halved until both control points of each part are close to the thirds of its line, taken along the axes: at
+    most a third of ``stray`` away.
     """
     p0, p1, p2, p3 = arc
-    if depth > 1:
-        length = max(abs(end - start) for start, end in zip(p0, p3, strict=True))
-        bend = max(abs(start - a - b + end) for start, a, b, end in zip(*arc, strict=True))
-        if depth == MOST_HALVINGS or length * bend <= area:
-            return [p3]
-    return [end for part in _halves(*arc, _middle) for end in _halved(part, area, depth + 1)]
+    if depth == MOST_HALVINGS or all(
+        abs(3 * b - 2 * a - d) <= stray and abs(3 * c - a - 2 * d) <= stray
+        for a, b, c, d in zip(p0, p1, p2, p3, strict=True)
+    ):
+        return [p3]
+    return [end for part in _halves(*arc, _middle) for end in _halved(part, stray, depth + 1)]
 
 
 def _halves(p0, p1, p2, p3, middle_of):
@@ -105,20 +113,20 @@ def bent_lines(contour):
     return cubic_lines([(point, 1 if on else 2) for point, on in contour], _bent)
 
 
-def postscript_contours(outline, matrix, samples=1, *, touched=False, shift=(0, 0)):
+def postscript_contours(outline, matrix, ppem, samples=1, *, shift=(0, 0)):
     """The contours of an outline in font units as ``scan_outline`` takes them, through a ``matrix`` as in
-    ``OutlineFont`` and moved by ``shift`` pixels, for that many ``samples`` a pixel across and down. ``touched`` is
-    ``paints_touched``.
+    ``OutlineFont`` and moved by ``shift`` pixels, for that many ``samples`` a pixel across and down.
     """
     a, b, c, d = (fix(value) / 1024 for value in matrix)
     right, down = (64 * float(pixels) for pixels in shift)
     points = [(a * u + b * v + right, c * u + d * v + down) for u, v in outline.points]
-    area = (64 / samples) ** 2 * (LARGE_FLAT if touched else FLAT if samples == 1 else FLAT_SMOOTHED)
+    touched = paints_touched(ppem, samples)
+    stray = 64 / samples * _strayed(ppem * samples)
     contours, start = [], 0
     for end in outline.contours:
         raw = [(points[i], outline.tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
-        lines = cubic_lines(raw, lambda *arc: _halved(arc, area))
+        lines = cubic_lines(raw, lambda *arc: _halved(arc, stray))
         if lines and (touched or reaches_a_row([y for (_, y), _ in lines], samples / 64)):
             contours.append([(Fraction(x), Fraction(y)) for (x, y), _ in lines])
     return contours
