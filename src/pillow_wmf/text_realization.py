@@ -76,7 +76,7 @@ class TextRealization:
     def _unit_height(self, request, face) -> float:
         """The height of an outline font's design unit in logical units."""
         if request.height > 0:
-            return request.height / (face.ascent + face.descent)
+            return request.height / face.cell_height
         if request.height < 0:
             return -request.height / face.units_per_em
         _, _, m21, m22 = self._linear_transform()
@@ -447,7 +447,7 @@ class TextRealization:
         m11, m12, m21, m22 = self._linear_transform()
         if request.orientation % 900 or ((m11 or m22) and (m12 or m21)):
             # Off the axes GDI takes the cell's leading off it a second time.
-            em = em * face.units_per_em / (face.ascent + face.descent)
+            em = em * face.units_per_em / face.cell_height
         scale = Fraction(math.hypot(m21, m22)) or 1
         return replace(request, height=-Fraction(max(1, rounded(em * scale))) / scale)
 
@@ -518,7 +518,7 @@ class TextRealization:
             request.width,
             orientation,
             face.units_per_em,
-            face.ascent + face.descent,
+            face.cell_height,
             face.average_width,
             world_to_device,
         )

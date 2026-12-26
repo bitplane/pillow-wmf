@@ -494,7 +494,7 @@ class RasterFont(RealizedFont):
 
     def _postscript_samples(self, plain, index, ppem):
         """The contours that a glyph with a PostScript outline is scanned from, its stems moved as hints ask for."""
-        across, down = Fraction(self.advance_fixed), Fraction(ppem, self.font.units_per_EM)
+        across, down = Fraction(self.advance_fixed), Fraction(self.font.size.y_scale, 0x400000)
         lean = Fraction(self.slant * self.synthetic_italic, 0x10000)
         samples = GRAY_SAMPLES if self.smoothing else 1
         if not self._touched(ppem):

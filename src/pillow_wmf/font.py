@@ -189,6 +189,7 @@ class FontFace:
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
             self.descent = font["OS/2"].usWinDescent
+            self._styled_cell = self.ascent + self.descent if style is not None and self.truetype else 0
             if style is not None and self.truetype:
                 self.ascent, self.descent = style.cell
             elif not self.truetype:
@@ -615,7 +616,7 @@ class FontFace:
         """
         sx, sy = scale
         height = abs(request.height or default_em_height(0, sy))
-        units = self.ascent + self.descent if request.height > 0 else self.units_per_em
+        units = self.cell_height if request.height > 0 else self.units_per_em
         natural = rounded(Fraction(height) * abs(Fraction(sy)) * self.average_width / units)
         return natural < 1 or natural <= rounded(abs(Fraction(sx) * request.width)) // 256
 
@@ -749,11 +750,16 @@ class FontFace:
             return whole, whole
         return Fraction(round(across * whole / down * 65536), 65536), whole
 
+    @property
+    def cell_height(self) -> int:
+        """The font units that a requested cell is high: the style's own, though text is placed by the default design's."""
+        return self._styled_cell if self._styled_cell > 0 else self.ascent + self.descent
+
     def em_height(self, height: Number, scale: Number = 1) -> Number:
         """The em of a font of a requested height at a scale: a positive one is of the cell, a negative one of the em."""
         em = abs(height) * scale
         if height > 0:
-            em = Fraction(int(em * Fraction(self.units_per_em, self.ascent + self.descent) * 65536), 65536)
+            em = Fraction(int(em * Fraction(self.units_per_em, self.cell_height) * 65536), 65536)
         return em
 
     def em_for_cell(self, pixels: int) -> tuple[int, bool]:
@@ -765,7 +771,7 @@ class FontFace:
         So it is below the table, down from an em whose listed cell is too high.
         Turned text never looks there.
         """
-        whole = ceil(Fraction((2 * pixels + 1) * self.units_per_em, 2 * (self.ascent + self.descent))) - 1
+        whole = ceil(Fraction((2 * pixels + 1) * self.units_per_em, 2 * self.cell_height)) - 1
         cells = {em: ascent - bottom for em, (ascent, bottom) in self.device_metrics.items()}
         previous = None
         for em, cell in cells.items():
@@ -913,7 +919,9 @@ class FontFace:
         if stretched and not self.truetype:
             # Glyphs with PostScript outlines lean before they are stretched.
             slant = round(slant * across / down)
-        mask_width = across * units if stretched else whole
+        # Only TrueType programs make the em a whole number of pixels.
+        mask_height = whole if self.truetype else down * units
+        mask_width = across * units if stretched else mask_height
         outlines = self._outlines(size)
         if outlines is None and max(mask_width, whole) > MOST_PIXELS_PER_EM:
             # Bitmaps at an em FreeType holds no size for: Windows drew a face whose box has no height
@@ -933,9 +941,11 @@ class FontFace:
                 font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)
             # Glyph IDs come from the selected cmap; FreeType only rasterizes.
             if outlines is None:
-                font.set_char_size(max(1, int(mask_width * 64)), max(1, whole * 64), 72, 72)
+                font.set_char_size(max(1, int(mask_width * 64)), max(1, int(mask_height * 64)), 72, 72)
                 # FreeType makes a narrower em a pixel wide.
-                if stretched and mask_width >= 1:
+                if min(mask_width, mask_height) >= 1 and not self.truetype:
+                    font.scale(int(across * 0x400000), int(down * 0x400000))
+                elif stretched and mask_width >= 1:
                     font.scale_across(int(across * 0x400000))
         except (ft.FT_Exception, UnsupportedOperation) as error:
             raise UnsupportedOperation(
@@ -1067,16 +1077,16 @@ class FontFace:
     def _rules(self, size, underline, strikeout):
         """The position and thickness, in pixels, of each rule text is drawn with."""
         # Axis-aligned rules have a one-pixel minimum. An oblique rule is a filled contour:
-        # a thickness that realizes to zero remains degenerate and paints nothing.
+        # a thickness that realizes to zero remains degenerate and paints nothing. A font with PostScript outlines
+        # that gives no thickness has no rule at all.
         least = int(size.escapement % 900 == 0)
         whole = int if self._typographic else rounded
         rules = [self.underline_metrics] * bool(underline) + [self.strikeout_metrics] * bool(strikeout)
+        scale = self._per_unit(size.height)
         return tuple(
-            (
-                rounded(position * size.height / self.units_per_em),
-                max(least, whole(thickness * size.height / self.units_per_em)),
-            )
+            (rounded(position * scale), max(least, whole(thickness * scale)))
             for position, thickness in rules
+            if thickness or self.truetype
         )
 
 

@@ -144,7 +144,7 @@ def test_marks_of_one_letter(kind):
         run = kind(letters(count, MARK), [1] * count, (10, 10), 1000, wide_marks=True)
         for mark in range(1, count):
             base, _ = run.base(mark)
-            run.attach(mark, base, ((500, None), (0, None)), ((0, None), (0, None)))
+            run.attach(mark, base, ((500, None, 0), (0, None, 0)), ((0, None, 0), (0, None, 0)))
         return run.settled()
 
     assert growth(attach) < MOST
@@ -156,7 +156,7 @@ def test_marks_of_one_letter(kind):
 @pytest.mark.parametrize("kind", [_Run, _UprightRun])
 def test_chains_of_cursive_glyphs(kind):
     """Each join moves all glyphs that are joined before it, by a pixel here."""
-    leaving, entering = ((0, None), (0, None)), ((0, None), (100, None))
+    leaving, entering = ((0, None, 0), (0, None, 0)), ((0, None, 0), (100, None, 0))
 
     def join(count):
         run = kind(letters(count), [5] * count, (10, 10), 1000)

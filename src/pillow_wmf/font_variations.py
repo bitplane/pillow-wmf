@@ -266,6 +266,7 @@ def _instance(
         if tag in font and tag != "fvar":
             del font[tag]
     advances = None if outlines or "HVAR" not in font else _advances(font, place)
+    average = font["OS/2"].xAvgCharWidth
     limits = instancer.NormalizedAxisLimits({tag: (value,) * 3 for tag, value in place.items()})
     for tag, vary in VARYING.items():
         if tag in font:
@@ -275,6 +276,8 @@ def _instance(
     instancer.instantiateVariableFont(
         font, location, inplace=True, overlap=instancer.OverlapMode.KEEP_AND_DONT_SET_FLAGS
     )
+    # Windows goes by that of the default design. fontTools has it follow the advances.
+    font["OS/2"].xAvgCharWidth = average
     for tag, data in kept.items():
         font[tag] = DefaultTable(tag)
         font[tag].data = data
