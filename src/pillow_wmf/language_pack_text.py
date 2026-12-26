@@ -11,13 +11,12 @@ from operator import add, sub
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .bitmap_font import is_control
-from .complex_text import HANGUL, ends_of_hangul, itemize_letters
+from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
     TRANSPARENT,
 )
-from .hangul import is_syllable
 from .mapping import round_half_away, rounded
 from .numeric import float32, mul_div, round_away, unscaled
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
@@ -631,9 +630,8 @@ class LanguagePackText(TextRuns):
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
-        squeezed = not turned and run.face.outline and bool(run.advances)
         glyphs, parts, decorations = self._parts(
-            draw, replace(run, alignment=alignment), cells, widths, total, end, mirrored=rtl, squeezed=squeezed
+            draw, replace(run, alignment=alignment), cells, widths, total, end, mirrored=rtl
         )
         x, cell = carried_space(origin[0], total, widths, cells)
         space = draw(self, self._part(run, " ", (x, origin[1]), (cell,), run.alignment))
@@ -643,6 +641,9 @@ class LanguagePackText(TextRuns):
         if self.state.opaque_background:
             # Without paper to paint GDI leaves the space out, and its rules with it.
             decorations = space.decorations + decorations
+            if any(any(glyph.size) for *_, glyph in space.glyphs):
+                # A space with ink, as a bitmap font can have.
+                glyphs, parts = space.glyphs + glyphs, (len(space.glyphs), *parts)
         return TextLayout(glyphs, space.background, position, decorations, parts=parts)
 
     def _multi_part_vector_text(self, run, explicit):
@@ -682,13 +683,11 @@ class LanguagePackText(TextRuns):
             position = end if run.alignment.half_centered else self._language_pack_position(run, total)
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
-    def _parts(self, draw, run, widths, font_widths, total, end, explicit=True, mirrored=False, squeezed=False):
+    def _parts(self, draw, run, widths, font_widths, total, end, explicit=True, mirrored=False):
         """The glyphs of a run's parts, drawn transparently by ``draw``, how many each has, and their rules.
 
         A run without a width draws every part at its start. ``mirrored``
-        right aligns each part from the run's end, as on a mirrored DC. Where
-        ``squeezed`` the last glyph of an item of Hangul, which keeps its own
-        width in a narrower advance, moves the parts after it.
+        right aligns each part from the run's end, as on a mirrored DC.
         """
         end_x, end_y = end
         first_x, first_y = map(sub, run.origin, run.alignment.of_parts.back(end))
@@ -702,8 +701,6 @@ class LanguagePackText(TextRuns):
             text = "".join(run.characters[index] for index, _ in placed)
             steps = [widths[index] for index, _ in placed]
             across = sum(steps)
-            if squeezed and any(map(is_syllable, text)):
-                across += sum(max(0, font_widths[placed[at][0]] - steps[at]) for at in ends_of_hangul(text))
             if explicit and any(far for _, far in placed):
                 lead, steps = _reading_steps(
                     steps, [font_widths[index] for index, _ in placed], [far for _, far in placed]

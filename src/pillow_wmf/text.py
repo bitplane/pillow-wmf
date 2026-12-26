@@ -736,22 +736,28 @@ class FontCollection:
         face = self._select_face((self._aliased(family), request.weight or 400, bool(request.italic)))
         return face if face and face.outline else None
 
-    def covering_face(self, request: FontRequest, codepoint: int) -> FontFace | None:
+    def covering_face(self, request: FontRequest, *codepoints: int, tag: str | None = None) -> FontFace | None:
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
         return None
 
-    def letter_fallback(self, request: FontRequest, face: FontFace, codepoint: int) -> tuple[str, TextFace] | None:
+    def letter_fallback(
+        self, request: FontRequest, face: FontFace, codepoint: int, family: str = LANGUAGE_PACK_FACE
+    ) -> tuple[str, TextFace] | None:
         """The family and face the language pack turns to for a character that an outline ``face`` lacks, or None.
 
         Windows' own is taken even without the character, which it then draws as its missing glyph unless
         ``missing_glyph`` is "error". Another stands in for it only where it has the character. None where a link of
         ``face`` has it, or a fuller font of the same family, as a document's part of a font may leave to the host's.
+        Another ``family`` than usual has no stand-in here.
         """
         fuller = self.covering_face(request, codepoint)
         if fuller and fuller.family == face.family:
             return None
         if any(link.cmap.get(codepoint) for link in self._linked_faces(request, face)):
             return None
+        if family != LANGUAGE_PACK_FACE:
+            installed = self.installed_face(family, replace(request, charset=1))
+            return (family, installed) if installed else None
         request = replace(request, face_name=LANGUAGE_PACK_FACE, charset=0, underline=False, strikeout=False)
         if codepoint in SYMBOLIC:
             symbols = self.installed_face(SYMBOL_FACE, replace(request, charset=1))

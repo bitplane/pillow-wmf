@@ -63,7 +63,7 @@ from dataclasses import replace
 from enum import Enum
 from fractions import Fraction
 from functools import cached_property
-from itertools import accumulate, pairwise
+from itertools import accumulate, groupby, pairwise
 from operator import add, itemgetter, sub
 from typing import NamedTuple
 
@@ -89,6 +89,7 @@ from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kas
 ITEM_WORK = 60_000
 BASELINE = TextAlignment(vertical=TA_BASELINE)
 FALLBACK_FACE = LANGUAGE_PACK_FACE
+HANGUL_FACE = "Malgun Gothic"  # What Windows draws Hangul with in a font without it.
 ARABIC_CHARSET = 178
 # The fonts that Windows draws symbols and characters beyond U+FFFF with in one without them: the first that has it.
 _BEYOND = (
@@ -229,12 +230,17 @@ _WESTERN_SIGNS = "\ua92e\ua9cf"
 _APART_SIGNS = "\u09fb\u0af1"
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
 IDEOGRAPHIC = "IDEOGRAPHIC"
+# Hangul with a mark of others, which Windows does not shape, but draws as it does kana, where a font lacks some of it.
+ACCENTED_HANGUL = "accented Hangul"
 # Where a mark after a letter doesn't make an item one that needs layout.
-_WITH_LOOSE_MARKS = frozenset((WESTERN, "CJK", "HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "BOPOMOFO", IDEOGRAPHIC))
+_WITH_LOOSE_MARKS = frozenset(
+    (WESTERN, "CJK", "HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "BOPOMOFO", IDEOGRAPHIC, ACCENTED_HANGUL)
+)
 _EASTERN = _WITH_LOOSE_MARKS - {WESTERN}
 _KANA = frozenset(("HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA"))
 # The marks for voice and for tone of East Asia, which have no width whatever the font says.
 _EASTERN_MARKS = frozenset("\u302a\u302b\u302c\u302d\u302e\u302f\u3099\u309a")
+_TONES_OF_HANGUL = "\u302e\u302f"
 _WITH_FEW_MARKS = frozenset((WESTERN, "CYRILLIC", "HIRAGANA", IDEOGRAPHIC))
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
@@ -295,6 +301,8 @@ def _script(character):
         return CONTROL
     if "0" <= character <= "9":
         return NUMBER
+    if 0xFFA0 <= code < 0xFFDD:
+        return HANGUL
     if category[0] in "LM":
         name = unicodedata.name(character, "LATIN").split()[0]
         return name if name != "COMBINING" else _script_of_mark(character)
@@ -360,15 +368,18 @@ def _scripts_along(characters):
 def has_complex(characters, face, spaced=False):
     """Whether a run is laid out here: one with letters that join, with marks, or that the layout of ``face`` changes.
 
-    So is one with a character beyond U+FFFF, which is one glyph and may come from another font.
+    So is one with a character beyond U+FFFF, which is one glyph and may come from another font, and all Hangul in an
+    outline face, by widths that no justification changes.
 
     Letters of the other scripts in ``ENGINES`` are drawn like any others without these. But explicit advances
-    (``spaced``) don't part the letters of scripts with syllables in a face that Windows draws them with, nor the jamo
-    of Hangul in any, and those of Thai fit them in a way of their own where the face has layout.
+    (``spaced``) don't part the letters of scripts with syllables in a face that Windows draws them with, and those of
+    Thai fit them in a way of their own where the face has layout.
     """
     others, along = set(), _scripts_along(characters)
     for character, script in zip(_whole(characters), along, strict=True):
         engine = ENGINES.get(script)
+        if script == HANGUL and face.outline:
+            return True
         if script in _DIGITS or character > "\uffff" or _presentation_form(character) or (engine and engine.joins):
             return True
         if script == COMMON or (script == NUMBER and _lacks_ordinary_digits(face)):
@@ -510,8 +521,10 @@ def lacks_letters(characters, face):
     with a sign such as an arrow. In a font that substitutes Latin glyphs it also draws the wide spaces that the font
     lacks, as the ordinary one.
     """
-    if not face.outline or face.symbol or face.turned is not None:
+    if not face.outline or face.symbol:
         return False
+    if face.turned is not None:
+        return any(_script(one) == HANGUL and _lacks(one, face) for one in _whole(characters))
     if (
         face.whole_advances
         and _TAKEN_SIGNS.isdisjoint(_whole(characters))
@@ -524,10 +537,19 @@ def lacks_letters(characters, face):
 
 def takes_letters(characters, request, face, fonts):
     """Whether a text ``lacks_letters`` of which some come from another font, and not from a link of ``face``."""
+    jamo = [ord(one) for one in characters if _is_jamo(one) and not face.cmap.get(ord(one))] if face.outline else ()
+    if jamo and (
+        fonts.installed_face(HANGUL_FACE, request) or fonts.covering_face(request, *jamo, tag=ENGINES[HANGUL].tag)
+    ):
+        return True  # They make syllables only together.
     if not lacks_letters(characters, face):
         return False
     lacked = {one for one in _whole(characters) if _lacks(one, face)}
-    return not lacked or any(fonts.letter_fallback(request, face, ord(one)) for one in lacked)
+    return not lacked or any(
+        fonts.letter_fallback(request, face, ord(one), family)
+        for one in lacked
+        for family in ((HANGUL_FACE, FALLBACK_FACE) if _script(one) == HANGUL else (FALLBACK_FACE,))
+    )
 
 
 def _sign_faces(character, face):
@@ -571,6 +593,11 @@ def _is_mark(character):
 
 def _is_any_mark(character):
     return unicodedata.category(character) in ("Mn", "Mc", "Me")
+
+
+def _is_foreign_mark(character):
+    """Whether a character of an item of Hangul is a mark that is not of Hangul."""
+    return _is_mark(character) and character not in _TONES_OF_HANGUL and character not in VARIATIONS
 
 
 def _cluster_script(characters, cluster):
@@ -639,11 +666,6 @@ def itemize_letters(characters, indices):
         else:
             letters.append((script, [index]))
     return _join_items(characters, letters)
-
-
-def ends_of_hangul(characters):
-    """The places of the last character of each item of Hangul in a text without letters read right to left."""
-    return {members[-1] for script, members in itemize_letters(characters, range(len(characters))) if script == HANGUL}
 
 
 def _take_letters(characters, letters):
@@ -800,9 +822,8 @@ class Strike:
             return self.face.cmap | lacked if lacked else self.face.cmap
         # A raster or vector face maps characters once realized, and the index of a glyph is its byte code.
         primary = self.font.primary
-        codes = {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
         # The font's default character counts as missing, though the font draws it, unless it is a space.
-        return {character: code for character, code in codes.items() if primary.finds(chr(character))}
+        return {ord(character): code for character, code in primary.found_codes().items()}
 
     @cached_property
     def blank(self):
@@ -1114,6 +1135,9 @@ class ComplexRun:
         if self.explicit:
             for item in self.items:
                 space_item(item, [self.explicit[index] for index in item.characters])
+                if item.rigid:
+                    # Its glyphs keep their own widths, but what follows stands where given ones would leave it.
+                    item.reach, item.justified = sum(item.justified), None
         self.total = sum(item.width for item in self.items)
         self._join_generic()
 
@@ -1154,35 +1178,50 @@ class ComplexRun:
             return [self._shape(backward, CONTROL, False, indices)]
         items = []
         for script, members in self._scripts(backward, clusters):
-            pieces = []
-            for index in members:
-                missing = self._missing(script, index)
-                lacked = missing is None and not (pieces and pieces[-1][0]) and self._lacked_mark(script, index)
-                if lacked and script not in _KANA and self.whole[index] in _EASTERN_MARKS:
-                    missing = lacked  # Only a kana goes along.
-                elif lacked:
-                    # The letter that a mark is on goes to the other face with it.
-                    owner = pieces.pop()[1] if pieces else []
-                    start = max((at for at, one in enumerate(owner) if not _is_mark(self.whole[one])), default=0)
-                    if start:
-                        pieces.append((False, owner[:start]))
-                    if start or not pieces:
-                        pieces.append((lacked, []))
-                    pieces[-1][1].extend(owner[start:])
-                if script in _EASTERN and pieces and pieces[-1][0] and _is_any_mark(self.whole[index]):
-                    # GDI draws these, and takes each character from the font or from a link of it.
-                    along, mark = pieces[-1][1], self._letter(self.whole[index], True)
-                    if along and lacked and (letter := self._letter(self.whole[along[0]], True)):
-                        pieces[-1] = letter, along
-                    if along and mark and mark is not pieces[-1][0]:
-                        pieces.append((mark, [index]))
-                        continue
-                if pieces and missing in (None, pieces[-1][0]):
-                    pieces[-1][1].append(index)
-                else:
-                    pieces.append((missing or False, [index]))
-            items += [self._shape(backward, script, *piece) for piece in pieces]
+            if script == HANGUL and any(_is_foreign_mark(self.whole[index]) for index in members):
+                for _, word in groupby(members, key=lambda index: self.whole[index].isspace()):
+                    word = list(word)
+                    items += self._pieces(backward, self._script_of_hangul(word), word)
+            else:
+                items += self._pieces(backward, script, members)
         return items[::-1] if backward else items
+
+    def _script_of_hangul(self, word):
+        """What a word of Hangul counts as: one with a mark of others, of which the face lacks something, isn't shaped."""
+        characters = [self.whole[index] for index in word]
+        whole = all(self.strike.cmap.get(ord(one)) for one in characters)
+        return HANGUL if whole or not any(map(_is_foreign_mark, characters)) else ACCENTED_HANGUL
+
+    def _pieces(self, backward, script, members):
+        """The items that letters of one script make, by the fonts that draw them."""
+        pieces = []
+        for index in members:
+            missing = self._missing(script, index)
+            lacked = missing is None and not (pieces and pieces[-1][0]) and self._lacked_mark(script, index)
+            if lacked and script not in (*_KANA, HANGUL) and self.whole[index] in _EASTERN_MARKS:
+                missing = lacked  # Only a kana and a syllable of Hangul go along.
+            elif lacked:
+                # The letter that a mark is on goes to the other face with it.
+                owner = pieces.pop()[1] if pieces else []
+                start = max((at for at, one in enumerate(owner) if not _is_mark(self.whole[one])), default=0)
+                if start:
+                    pieces.append((False, owner[:start]))
+                if start or not pieces:
+                    pieces.append((lacked, []))
+                pieces[-1][1].extend(owner[start:])
+            if script in _EASTERN and pieces and pieces[-1][0] and _is_any_mark(self.whole[index]):
+                # GDI draws these, and takes each character from the font or from a link of it.
+                along, mark = pieces[-1][1], self._letter(self.whole[index], True)
+                if along and lacked and (letter := self._letter(self.whole[along[0]], True)):
+                    pieces[-1] = letter, along
+                if along and mark and mark is not pieces[-1][0]:
+                    pieces.append((mark, [index]))
+                    continue
+            if pieces and missing in (None, pieces[-1][0]):
+                pieces[-1][1].append(index)
+            else:
+                pieces.append((missing or False, [index]))
+        return [self._shape(backward, script, *piece) for piece in pieces]
 
     def _scripts(self, backward, clusters):
         """The items of one level; see ``itemize``. The letters of some scripts are of the same kind as western ones."""
@@ -1205,13 +1244,14 @@ class ComplexRun:
             return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
         if script == NUMBER and self._digits:
             return self._digits
-        if self.strike.face.turned and script in (*_EASTERN, HANGUL):
+        if self.strike.face.turned and script in _EASTERN:
             return None if character in _EASTERN_MARKS else False
         if character == WORD_JOINER and not self.strike.face.outline:
             return None
         letter = script not in ENGINES and character < "\U00010000" and self.strike.face.outline
         lacked = letter and _lacks(character, self.strike.face)
-        if not lacked and (joining_type(character) == "T" or zero_width(character) or character in VARIATIONS):
+        joins = joining_type(character) == "T" and character != "\xad"
+        if not lacked and (joins or zero_width(character) or character in VARIATIONS):
             return None
         if script in ENGINES and ENGINES[script].syllables and _is_mark(character):
             return None
@@ -1219,8 +1259,34 @@ class ComplexRun:
         if beyond and (other := self._other(character)):
             return other
         if letter:
-            return (lacked and self._letter(character, script in _EASTERN)) or False
+            return (lacked and self._letter(character, self._eastern(script, index))) or False
+        if script == HANGUL and not self.strike.cmap.get(ord(character)):
+            return self._hangul or True
         return not self.strike.cmap.get(ord(character)) and (character < "\U00010000" or script in ENGINES)
+
+    def _eastern(self, script, index):
+        """Whether ``_letter`` takes a character that the run's face lacks as eastern text: not a mark after Hangul."""
+        if self.whole[index] in _EASTERN_MARKS and index and _script(self.whole[index - 1]) == HANGUL:
+            return False
+        return script in _EASTERN or self.whole[index] in _EASTERN_MARKS
+
+    @cached_property
+    def _hangul(self):
+        """The strike of the face that draws items of Hangul of which the run's own lacks something, None without any."""
+        fonts, own = self.context.fonts, self.strike
+        request = replace(own.request, charset=1, underline=False, strikeout=False)
+        face = fonts.installed_face(HANGUL_FACE, request)
+        if face is None:
+            letters = {ord(one) for one in self.whole if _script(one) == HANGUL}
+            if self.fallback and all(map(self.fallback.cmap.get, letters)):
+                return self.fallback
+            # Old letters make syllables only by a font's rules.
+            tags = ENGINES[HANGUL].tag, None
+            face = next(filter(None, (fonts.covering_face(request, *letters, tag=tag) for tag in tags)), None)
+            if face is None:
+                return self.fallback
+            fonts.report_fallback(own.request, face)
+        return self._scaled(replace(request, face_name=face.family), face)
 
     @cached_property
     def _digits(self):
@@ -1252,7 +1318,10 @@ class ComplexRun:
             letter = next((one for one in reversed(self.whole[:index]) if not _is_mark(one)), None)
             if self.strike.face.turned and (letter == " " or script in _EASTERN):
                 return False
-            return self._letter(character, script in _EASTERN or character in _EASTERN_MARKS) or False
+            return self._letter(character, self._eastern(script, index)) or False
+        if script == HANGUL:
+            strike = self._hangul
+            return strike if strike and strike.cmap.get(ord(character)) else False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
 
     def _shape(self, backward, script, missing, indices):
@@ -1372,6 +1441,7 @@ class ComplexRun:
             kashida=strike.kashida(shaper) if engine.joins else Kashida(),
             width=sum(advances),
             openings=openings,
+            rigid=engine.tag == "hang" and strike.face.turned is not None,
         )
 
     def _shape_plain(self, strike, text, indices, backward, control=False, alone=False):
@@ -1433,11 +1503,15 @@ class ComplexRun:
             )
             whole = whole if len(whole) == 1 and strike.cmap.get(ord(whole)) else cluster
             # Such a mark is in the cluster of a letter of Latin, but not in that of one of East Asia.
-            apart = _script(cluster[0]) in _EASTERN and len(whole) == len(cluster)
+            apart = _script(cluster[0]) in (*_EASTERN, HANGUL) and len(whole) == len(cluster)
             for at, character in enumerate(cluster):
                 starts.append(len(letters) + (at if apart and "\u0300" <= character <= "\u036f" else 0))
             letters += whole
-        item = self._shape_plain(strike, "".join(letters), indices, backward)
+        kinds = {_script(one) for one in letters if not _is_any_mark(one)}
+        if kinds and kinds <= {*_EASTERN, HANGUL} and not (backward or _EASTERN_MARKS.intersection(text)):
+            item = self._shape_raw(strike, "".join(letters), indices)  # GDI takes these as they stand.
+        else:
+            item = self._shape_plain(strike, "".join(letters), indices, backward)
         item.clusters = [len(letters) - 1 - start for start in starts] if backward else starts
         return item
 
@@ -1504,14 +1578,19 @@ class ComplexRun:
         strike = self._letters[key]
         if face.cmap.get(code):
             return strike
-        for link in self.context.fonts.fallback_faces(strike.request, face, {character}) if eastern else ():
+        for link in self._links(strike, character) if eastern or character in _EASTERN_MARKS else ():
             if link.outline and link.cmap.get(code):
+                if _EASTERN_MARKS.isdisjoint(self.whole):
+                    return strike  # GDI finds a linked letter by itself.
                 key = link.family, eastern
                 if key not in self._letters:
                     request = replace(self.context.link_request(strike.request, face), face_name=link.family)
                     self._letters[key] = Strike(self.context, request, link, True, strike)
                 return self._letters[key]
         return self._other(character) or strike
+
+    def _links(self, strike, character):
+        return self.context.fonts.fallback_faces(strike.request, strike.face, {character})
 
     def _other(self, character):
         """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does."""
@@ -1555,7 +1634,7 @@ class ComplexRun:
 
     def _apart(self, item):
         """Whether an item goes to GDI in a call of its own."""
-        return item.arabic or item.alone or item.text is not None or item.strike is not self.strike
+        return item.arabic or item.alone or item.rigid or item.text is not None or item.strike is not self.strike
 
     def _calls(self):
         """The items in visual order, those that GDI draws in one call together: neighbours that are read in that order."""
@@ -1665,7 +1744,7 @@ class ComplexRun:
                     y += mul_div(drop, -end[0] if mirrored else end[0], self.total)
                     x += mul_div(drop, -end[1], self.total)
             drawn.append((item.characters[0], self._draw(over, group, (x, y), alignment)))
-            offset += sum(sum(item.drawn) for item in group)
+            offset += sum(sum(item.drawn) if item.reach is None else item.reach for item in group)
         # Windows draws them in the order they are read, which a path shows.
         layouts += [layout for _, layout in sorted(drawn, key=itemgetter(0))]
         return replace(_merged(layouts), position=position, fixed_position=None)

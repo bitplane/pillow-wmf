@@ -205,12 +205,15 @@ class TextRuns(TextRealization):
         )
         signs = self._font_signs() if face.outline else (1, 1)
         flipped = signs != (1, 1)
-        # Reflected glyphs, outlines of a size that wraps and glyphs on their side can leave the run's cell.
+        # Reflected glyphs, outlines of a size that wraps and glyphs on their side can leave the run's cell. A stroke of a
+        # vector font can by a pixel, which shows where no paper is drawn.
+        cut_at_paper = face.vector and self.state.opaque_background
         bounded = (
             flipped
             or reflection is not None
             or font.primary.outlines is not None
             or (face.turned is not None and face.truetype)
+            or cut_at_paper
         )
         ansi_page = font_codepage(None, self.fonts.ansi_codepage)
         layout = self._laid_out(
@@ -268,7 +271,7 @@ class TextRuns(TextRealization):
         baseline = None if request.escapement % 900 else request.escapement // 900 % 2
         return replace(
             layout,
-            glyphs=self._cut(glyphs, layout.glyphs, layout.background, baseline),
+            glyphs=self._cut(glyphs, () if cut_at_paper else layout.glyphs, layout.background, baseline),
             background=layout.background if self.state.opaque_background else None,
         )
 

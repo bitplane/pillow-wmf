@@ -490,6 +490,15 @@ class CodedGlyphs(RealizedFont):
             return self.character_code(character) is not None
         return self.language_pack_code(character) is not None
 
+    def found_codes(self):
+        """The byte code that draws each character for which ``finds`` holds: the default one's beyond the font's last."""
+        found = dict.fromkeys(map(chr, (code for code, slot in self.cmap.items() if slot)))
+        if self.scripted:
+            self.language_pack_code(" ")
+            found |= dict.fromkeys(self._language_pack_codes)
+        codes = {character: self.character_code(character) for character in found if self.finds(character)}
+        return {character: self.default_code if code is None else code for character, code in codes.items()}
+
     def splits(self, characters):
         """Whether the language pack draws a run as several items, control characters apart from text."""
         return self.scripted and len({is_control(character) for character in characters}) > 1

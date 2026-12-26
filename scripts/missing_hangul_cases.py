@@ -91,7 +91,6 @@ CASES = {
     "Kana Page": (-45, "world 90", (*TEXTS, *UPRIGHT), False),
     "Kana Leaning": (-47, "world 30", (*TEXTS, *UPRIGHT), False),
     "Kana Half": (-39, "level", ("half", "justified half"), False),
-    "Kana Half Steep": (-43, "font 90", ("half", "justified half"), False),
 }
 TEXTS |= OWN | OTHERS
 KANA = {}

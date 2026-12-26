@@ -20,9 +20,8 @@ from itertools import accumulate, pairwise
 from math import ceil, floor
 
 from .bitmap_font import BitmapRaster
-from .complex_text import ends_of_hangul, itemize_letters
+from .complex_text import itemize_letters
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
-from .hangul import is_syllable
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
 from .text_layout import TextAlignment, TextLayout
@@ -372,7 +371,7 @@ class _Run:
         if self.placement is not None:
             offsets = exact
         elif self.advances and not self.vertical_advances and self.glyph_indices is None:
-            offsets = _horizontal_script_offsets(self.characters, self.glyphs, exact)
+            offsets = [rounded(offset) for offset in exact]
         else:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
         if precise is None:
@@ -1186,29 +1185,6 @@ def parallelogram(x, y, along, across):
     """The corners, in pixels, of the 28.4 parallelogram that two vectors span from a point."""
     (ax, ay), (tx, ty) = along, across
     return _offset_from((x, y), ((0, 0), (ax, ay), (ax + tx, ay + ty), (tx, ty)))
-
-
-def _horizontal_script_offsets(characters, glyphs, offsets):
-    """Keep the last glyph of each item of Hangul at its natural width when squeezing.
-
-    ScriptShape marks the last glyph of such an item, which may be a space after
-    the syllables, with SCRIPT_JUSTIFY_NONE; those before it use
-    SCRIPT_JUSTIFY_CHARACTER.
-    ScriptApplyLogicalWidth leaves a non-adjustable glyph's natural width
-    intact and applies only positive residual width at the run end. This
-    affects subsequent ink placement, not the caller's logical advance sum.
-    PDY and direct glyph-index output bypass this horizontal shaping step.
-    """
-    if not any(map(is_syllable, characters)):
-        return list(map(rounded, offsets))
-    ends, placed, residual = ends_of_hangul(characters), [], 0
-    for i, glyph in enumerate(glyphs):
-        placed.append(rounded(offsets[i] + residual))
-        if i in ends:
-            requested = offsets[i + 1] - offsets[i]
-            residual += max(0, glyph.advance - requested)
-    placed.append(rounded(offsets[-1] + residual))
-    return placed
 
 
 def _corners(left, top, right, bottom):

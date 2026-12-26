@@ -220,7 +220,7 @@ def test_hangul_run_end_justification_preserves_logical_advance(first, second, l
     layout, _ = dc.prepare_text(
         dict(x=0, y=0, text=EncodedText("A가가B".encode("cp949")), advances=advances, options=0x2000 if pdy else 0)
     )
-    origins = tuple(x for x, *_ in layout.glyphs)
+    origins = tuple(x for x, *_ in layout.glyphs)[0 if pdy else 1 :]  # A space lies under shaped text.
     last = 9 + first + second if pdy else last_offset
     assert origins == (16, 25, 25 + first, 16 + last)
     assert layout.position == (16 + 9 + first + second + 7, 54)

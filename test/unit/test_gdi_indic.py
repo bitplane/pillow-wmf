@@ -273,7 +273,7 @@ def test_old_hangul_with_a_face_that_does_not_know_it():
     """Tone marks still go before their syllable. A typed circle is an item of its own."""
     face, syllable = FontFace.from_path(FONTS / FILES["Other Scripts"]), OLD[:2]
     assert has_complex(syllable, face, spaced=True)
-    assert not has_complex(GA, face, spaced=True)
+    assert has_complex(GA, face)
     assert [glyphs for glyphs, _, _ in shown("Other Scripts", syllable + TONE + CIRCLE + syllable)] == [
         "u302E u1113 u1176",
         "circle",

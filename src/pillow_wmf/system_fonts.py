@@ -928,18 +928,19 @@ class SystemFontCollection(FontCollection):
     def _stand_in_text(self, request):
         return self._installed_choice(request, False) or self._stand_in("")
 
-    def covering_face(self, request: FontRequest, codepoint: int) -> FontFace | None:
-        """The best ranked installed face with a glyph for a character, as the host may differ from Windows.
+    def covering_face(self, request: FontRequest, *codepoints: int, tag: str | None = None) -> FontFace | None:
+        """The best ranked installed face with a glyph for each character, as the host may differ from Windows.
 
-        None has it for private use, where a glyph of the same code says nothing of what is meant.
+        None has it for private use, where a glyph of the same code says nothing of what is meant. With a ``tag`` it is
+        one with layout for that script.
         """
-        if private_use(codepoint):
+        if any(map(private_use, codepoints)):
             return None
         for entry in self._ranked(request):
-            if entry.raster or entry.symbol or codepoint not in entry.coverage:
+            if entry.raster or entry.symbol or not all(codepoint in entry.coverage for codepoint in codepoints):
                 continue
             face = self._load(entry)
-            if face and face.outline and face.cmap.get(codepoint):
+            if face and face.outline and all(map(face.cmap.get, codepoints)) and (not tag or face.script_shaper(tag)):
                 return face
         return None
 
