@@ -393,7 +393,7 @@ class GlyphSource(OutlineFont):
         strengths = (round(64 * FINER * strength) for strength in self._axis_strengths())
         clockwise = turned_clockwise(contours)
         return [
-            arc_lines([((Fraction(x, FINER), Fraction(-y, FINER)), on) for x, y, on in contour], self.pieces)
+            self._lines([((Fraction(x, FINER), Fraction(-y, FINER)), on) for x, y, on in contour])
             for contour in thicken(contours, *strengths, clockwise=clockwise)
         ]
 
@@ -484,8 +484,13 @@ class GlyphSource(OutlineFont):
             if bold:
                 # Its curves are lines before it gets bolder.
                 pixels = Fraction(max(1, width >> 10), self.units_per_em)
+                across, down = self.smoothing.samples
                 lines = [
-                    [(x * pixels, y, on) for (x, y), on in contour] for contour in raw_contours(plain, self.pieces)
+                    [
+                        (x / across, -y / down, on)
+                        for (x, y), on in self._lines(((x * pixels * across, -y * down), on) for (x, y), on in contour)
+                    ]
+                    for contour in raw_contours(plain, 0)
                 ]
                 moved = self._bolder(lines)
                 points = [(x / pixels, y) for x, y, _ in chain.from_iterable(moved)]
@@ -522,6 +527,10 @@ class GlyphSource(OutlineFont):
         xx, xy, yx, yy = self._leaned()
         size = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
         return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
+
+    def _lines(self, contour):
+        """A contour in 64ths of samples, y down, with lines for its cubic arcs."""
+        return bent_lines(contour, self._pixels_up() * self.smoothing.down)
 
     def _exact(self, index: int) -> PlainOutline | None:
         """The outline of a PostScript glyph, in 26.6 pixels that are not rounded, with its stems moved."""
@@ -608,7 +617,7 @@ class GlyphSource(OutlineFont):
             halved = self.postscript and not bold and not cubic
             contours = raw_contours(outline, 0 if cubic or halved else self.pieces)
             contours = [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
-            return [bent_lines(contour, self._pixels_up() * down) for contour in contours] if halved else contours
+            return list(map(self._lines, contours)) if halved else contours
         _, contours, _ = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 
