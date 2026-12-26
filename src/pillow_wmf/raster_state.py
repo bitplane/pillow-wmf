@@ -623,7 +623,7 @@ class DrawingState:
         if not (shape or pen or name in TRANSFORM_CALLS or name in TEXT_CALLS):
             return
         if self.transform_changed and not (shape and self.mapping.mode in (MM_ISOTROPIC, MM_ANISOTROPIC)):
-            self.current = self.current.mapped_anew(self.inverted)
+            self.current = self.current.mapped_anew(self.inverted, self.mapping.fineness)
         self.transform_changed = False
         if self.current.device is None and self._draws_path(name):
             self.drawn_to(*self.current.logical)

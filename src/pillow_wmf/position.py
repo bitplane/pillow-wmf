@@ -24,12 +24,16 @@ class CurrentPosition:
         """The logical point, as GetCurrentPositionEx gives it."""
         return self.logical if self.logical is not None else mapping.text_end(self.device)
 
-    def mapped_anew(self, inverted) -> "CurrentPosition":
+    def mapped_anew(self, inverted, fineness: int = 1) -> "CurrentPosition":
         """The position once another transform is used, which leaves the logical point.
 
         GDI maps the device point of an arc or text back as if its sixteenths of a pixel were whole pixels, and by the
-        transform it last ``inverted``, at first none.
+        transform it last ``inverted``, at first none. Then the result is in units of the page, of which one that is
+        recorded with a ``fineness`` has as many for each.
         """
         if self.logical is not None:
             return CurrentPosition(self.logical, None)
-        return CurrentPosition(self.device if inverted is None else inverted.device_logical_point(*self.device), None)
+        if inverted is None:
+            x, y = self.device
+            return CurrentPosition((x * fineness, y * fineness), None)
+        return CurrentPosition(inverted.device_logical_point(*self.device), None)
