@@ -8,7 +8,7 @@ from itertools import accumulate, pairwise
 from math import hypot
 from unicodedata import normalize
 
-from ..bidi import reorders
+from ..bidi import reorders, zero_width
 from ..bitmap_font import OEM_CHARSET
 from ..clip import PolygonRegion
 from ..constants import (
@@ -168,7 +168,10 @@ class Texts:
                     return
         placed = a | {"x": x, "y": y}
         runs, apart, rest = (), (), layout
-        if lacked:
+        if lacked and not lost and (unseen := self._unseen(placed, lacked, steps, form, page, along, layout)):
+            form, page, text, steps = unseen
+            self.dc.show_font(form)
+        elif lacked:
             found = self._apart(placed, lacked, steps, form, along, layout)
             if found is None:
                 self._pictured(layout, moved)
@@ -372,6 +375,42 @@ class Texts:
             return ()
         # A font of letters stands in for one of symbols, and draws them.
         return [place for place, character in enumerate(text.text) if ord(character) >> 8 not in (0, 0xF0)]
+
+    def _unseen(self, a, lacked, steps, form, page, along, layout):
+        """The text without marks that never show, if a WMF lacks no more than those, with its font, code page and steps.
+
+        They are left out, or blanks without an advance stand for them. The result is None if neither leaves the letters
+        in their order, or if more than marks lack.
+        """
+        text = a["text"].text
+        marks = {place for place in lacked if zero_width(text[place])}
+        if not marks or layout is None or not _storable(form):
+            return None
+        blanked = "".join(" " if place in marks else letter for place, letter in enumerate(text))
+        if letters := [place for place in lacked if place not in marks]:
+            charset = self.letters.charset_of_all(blanked, letters)
+            if charset is None:
+                return None
+            form, page = replace(form, charset=charset), codepage(charset)
+        spread = []
+        for place, (across, up) in enumerate(steps):
+            if place not in marks:
+                spread.append((across, up))
+            elif spread:  # The letter before has its advance.
+                spread[-1] = spread[-1][0] + across, spread[-1][1] + up
+            elif across or up:
+                break  # The line starts with a gap.
+        bare_text = "".join(letter for place, letter in enumerate(text) if place not in marks)
+        for shown, each in ((bare_text, spread), (blanked, steps)):
+            if not shown or len(each) != len(shown):
+                continue
+            shown = UnicodeText(shown)
+            data, each = self._encoded(shown, each, page)
+            advances = self._spaced(a["x"], a["y"], each, along, a["options"])
+            written = variable.ExtTextOut(*self.dc.places.at(a["x"], a["y"]), data, a["options"], None, advances)
+            if self._fitted(form, written, layout)[0] is not None:
+                return form, page, shown, each
+        return None
 
     def _apart(self, a, lacked, steps, form, along, layout):
         """The runs of a text that are drawn apart from it, as the code page of its font lacks letters in them.
