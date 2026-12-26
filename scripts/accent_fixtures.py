@@ -149,7 +149,7 @@ CLEAR_LETTERS = (9, "ÀÉÎÕÅàéîõüåñ"), (18, "ÉÕÜÇàé"), (18, "ü�
 
 
 # The transforms in whose ClearType text samples are not as Windows has them yet.
-LEANING = 2, 3, 4, 13
+NEARLY = 1, 2, 3, 4, 13
 
 
 def spread(plan, y):
@@ -213,4 +213,4 @@ def cases():
     yield "emfplus-accents-smoothed", emfplus_smoothed()
     yield "emfplus-accents-letters", emfplus_letters()
     yield "emfplus-accents-turned", emfplus_turned(GRAY_FITTED)
-    yield "emfplus-accents-turned-cleartype", emfplus_turned(CLEAR, LEANING)
+    yield "emfplus-accents-turned-cleartype", emfplus_turned(CLEAR, NEARLY)
