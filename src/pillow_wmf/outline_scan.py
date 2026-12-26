@@ -644,7 +644,7 @@ def _centres(segments, crossed, unit, *, closed, alternate=False):
 def _without_edges(covered, segments, unit):
     """The ``covered`` pixels without those whose centres are only just inside lines, as unsmoothed text in thin
     PostScript outlines has it. A stretch of a row that would lose all of them keeps the one at its middle, and so does
-    one of a column unless it runs along an upright edge.
+    one of a column unless it runs along an upright edge. The pixels along level edges all stay.
 
     An edge takes more the further it leans. What it takes is fitted to Windows' pictures of circles and slanted
     strokes of 8 to 48 pixels; round letters come out a pixel or two off.
@@ -676,6 +676,12 @@ def _without_edges(covered, segments, unit):
             held = {(column, row) for row in range(first - 1, stop + 1)} & before
             if end - start < UPRIGHT * whole and held and not held & covered:
                 covered.add((column, floor((start + end) / (2 * whole))))
+    for (x, y, *_), *_, (next_x, next_y, *_) in segments:
+        if y == next_y:
+            left, right, below = min(x, next_x), max(x, next_x), -((half - y) // whole)
+            for column in range(-((half - left) // whole), (right - half) // whole + 1):
+                sides = {(column, below - 1), (column, below)} & before
+                covered |= sides if len(sides) == 1 else set()
     result = defaultdict(set)
     for column, row in covered:
         result[row].add(column)

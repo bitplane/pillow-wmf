@@ -131,11 +131,12 @@ def test_glyphs_on_their_side_have_their_stems_moved(load_script, em, quality, e
     assert (left - 60, first, right - 61, top, bottom) == expected
 
 
-def grid(stems, pixels, *, zones=None, widths=(), groups=(), smoothed=False):
-    """Where a coordinate goes, in pixels to the nearest hundredth, with an em of so many ``pixels``."""
-    scale = round(pixels * UNIT / 1000)
+def grid(stems, pixels, *, zones=None, widths=(), groups=(), smoothed=False, parts=None):
+    """Where a coordinate goes, in pixels, with an em of so many ``pixels``: to the nearest pixel, or with smoothing
+    sample, or to so many ``parts`` of a pixel."""
+    scale, parts = round(pixels * UNIT / 1000), parts or (4 if smoothed else 1)
     moved = StemGrid(stems, scale, zones, widths, groups, smoothed)
-    return lambda *values: [round(float(moved(value)) * scale / UNIT, 2) for value in values]
+    return lambda *values: [round(float(moved(value)) * scale / UNIT * parts) / parts for value in values]
 
 
 def test_without_stems_nothing_moves():
