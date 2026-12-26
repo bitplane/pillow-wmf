@@ -4,6 +4,8 @@
 that have the first 256 characters, with a letter and with a space for others.
 """
 
+import random
+
 import missing_control_cases as controls
 from kerning_font import GLYPHS, font_bytes
 
@@ -131,6 +133,29 @@ TEXTS = (
     "\u05e9\x01",
     "\t\u03b1",
 )
+# One character for each of Windows' fonts that lends any, in two orders.
+ALL = (
+    "\u03b1\u05e9\u0e44\u0e81\u0928\u0f40\u1000\uac01\u13a0\u1820\u1200\u1980\u1950\ua840\ua984\ua000"
+    "\u0780\u0710\u2713\u263a\u3044\U00010d00\U00020000\U00030000"
+)
+PARTS = (
+    *"AB 1,(-\u2013\u00e9\u20ac\u00a0\u2192\u2190\u263a\u2713",
+    *"\u03b1\u03b2\u0416\u0439\u0101\u20ab\u0378\ue000\x01\t\u200e\u200b\u200d\u00ad",
+    *"\u05d0\u05e9\u0628\u0639\u0631\u0e01\u0e44\u0e17\u0915\u0928\u0f40\u1000\ua000\u0531\u0710",
+    *"\u3042\u3044\u4e00\u6f22\uac00\ud55c\U0001f600\U00020000\U000104a0",
+    "e\u0301",
+    "\u0438\u0306",
+    "\u05e9\u05b0",
+)
+
+
+def mixed(count):
+    """Texts of some parts by chance, always the same."""
+    chance = random.Random(851)
+    return ["".join(chance.choice(PARTS) for _ in range(chance.randint(2, 6))) for _ in range(count)]
+
+
+TEXTS = *TEXTS, ALL, ALL[::-1], *mixed(400)
 SIZES = {"outline": -40, "strikes": 14, "strokes": -40}
 
 

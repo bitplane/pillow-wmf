@@ -41,6 +41,9 @@ ASSIGNED = *range(0x40000), *range(0xE0000, 0xE1000)
 STEP = 997
 EMR_SELECTOBJECT, EMR_DELETEOBJECT = 37, 40
 SECONDS = 900
+# Between two letters, by itself, and before and between letters of other scripts.
+PLACES = {"between": "BB", "alone": ("", ""), "first": ("", "\u03b1"), "inside": "\u03b1\u0416"}
+HEIGHTS = 400
 SIZES = {"em 40": (-40, 0), "em 9": (-9, 0), "cell 70": (70, 0), "font 30": (-40, 300), "font 90": (-40, 900)}
 
 
@@ -105,6 +108,18 @@ class Asking:
         name = int.from_bytes(tag.encode(), "little")
         return data.raw if self.fonts.data(self.dc, name, 0, data, size) == size else None
 
+    def cell(self, name, charset, height):
+        """The ascent and descent of a font of a height."""
+        fields = {"face": name, "height": height, "charset": charset}
+        font, previous = fallback.select_font(self.api, self.dc, fields)
+        try:
+            metric = fallback.TextMetric()
+            self.api.GetTextMetricsW(self.dc, ctypes.byref(metric))
+            return metric.ascent, metric.descent
+        finally:
+            self.api.SelectObject(self.dc, previous)
+            self.api.DeleteObject(font)
+
     def family(self, name, charset):
         """What a font's cells are made of, and the cells at some heights and angles."""
         cells = {}
@@ -120,7 +135,11 @@ class Asking:
             finally:
                 self.api.SelectObject(self.dc, previous)
                 self.api.DeleteObject(font)
+        heights = {}
+        for sign in (-1, 1):
+            heights[sign] = [self.cell(name, charset, sign * height) for height in range(1, HEIGHTS)]
         return {
+            "heights": heights,
             "selected": selected.value,
             "em": head and struct.unpack_from(">H", head, 18)[0],
             "box": head and struct.unpack_from(">4h", head, 36),
@@ -146,8 +165,10 @@ def main():
             answered = [[*case, asking.steps(*case)] for case in helper_font_cases.cases()]
             print(f"{len(answered)} texts, {time.monotonic() - started:.0f} s", flush=True)
             for kind, (family, height) in KINDS.items():
-                for place, before, after in (("between", "B", "B"), ("alone", "", "")):
-                    last = 0x110000 if kind == "outline" else 0x10000
+                for place, (before, after) in PLACES.items():
+                    if kind != "outline" and place in ("first", "inside"):
+                        continue
+                    last = 0x110000 if kind == "outline" and place == "between" else 0x10000
                     texts = ((code, f"{before}{chr(code)}{after}") for code in characters(last))
                     texts = (text for text in texts if time.monotonic() - started < SECONDS)
                     answers[f"{kind} {place}"] = runs = asking.runs(family, height, texts)
@@ -167,7 +188,7 @@ def main():
             made = {(font[0], font[4]) for one in lists for font in one}
             families = {f"{name} {charset}": asking.family(name, charset) for name, charset in sorted(made)}
     for name, numbers in families.items():
-        print(name, numbers)
+        print(name, {what: value for what, value in numbers.items() if what != "heights"})
     faces.save(
         output / "helper-fonts.json.gz",
         {"characters": answers, "lists": lists, "turned": turned, "families": families, "steps": answered},
