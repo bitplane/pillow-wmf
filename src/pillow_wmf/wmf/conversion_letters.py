@@ -8,7 +8,7 @@ from math import ceil, floor, hypot
 
 from ..bidi import combining
 from ..bitmap_font import SYMBOL_CHARSET, font_codepage
-from ..complex_text import _whole
+from ..complex_text import whole_characters
 from ..constants import (
     BS_SOLID,
     ETO_CLIPPED,
@@ -91,11 +91,11 @@ class Letters:
         if page is None or isinstance(text, GlyphIndices):
             return False
         letters = text.text if isinstance(text, UnicodeText) else decode_codepage(text.data, page).text
-        return any(not (letter.isspace() or _has(face, letter)) for letter in set(_whole(letters)))
+        return any(not (letter.isspace() or _has(face, letter)) for letter in set(whole_characters(letters)))
 
     def charset_of_all(self, text, lacked):
         """A charset that has all of a text, as long as its letters stay in the font that they have, or None."""
-        whole, face = _whole(text), self.face()
+        whole, face = whole_characters(text), self.face()
         missing = {whole[place] for place in lacked}
         kept = {letter for place, letter in enumerate(whole) if place not in lacked and not letter.isspace()}
         if self._symbolic(face) and all(ord(letter) < 0x100 or _private(letter) for letter in whole):
@@ -113,7 +113,7 @@ class Letters:
         Text in which a mark would come apart from the letter that it is on is one run of outlines, unless GDI doesn't
         join them in the EMF either.
         """
-        whole, face = _whole(text), self.face()
+        whole, face = whole_characters(text), self.face()
         choices = {letter: self._choices(letter, face) for letter in {whole[place] for place in lacked}}
         ranks = Counter(charset for charsets in choices.values() for charset in charsets)
         chosen = {letter: max(charsets, key=ranks.get, default=None) for letter, charsets in choices.items()}

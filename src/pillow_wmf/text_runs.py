@@ -52,7 +52,7 @@ def substitutes_latin(face):
     return face.outline and "latn" in face.substituted_scripts
 
 
-def _spaceless(face):
+def spaceless(face):
     """Whether a raster face of a charset the language pack shapes has no code as low as the space."""
     return face.raster and face.scripted and min(strike.first_char for strike in face.strikes) > 0x20
 
@@ -113,7 +113,7 @@ class TextRuns(TextRealization):
         flags = (language_flags(character) for character in characters)
         if (
             any(COMPLEX if flag is None else flag & tested for flag in flags)
-            or _spaceless(face)
+            or spaceless(face)
             or (substitutes_latin(face) and not face.whole_advances and face.turned is None)
             or (face is not None and (lacks_letters(characters, face) or leaves_signs(characters, face)))
         ):
