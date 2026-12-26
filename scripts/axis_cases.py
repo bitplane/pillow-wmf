@@ -11,6 +11,7 @@ axes.
 
 import struct
 
+from cff_font import FAMILY as PLAIN
 from emf_feature_fixtures import ext_text_w
 from style_font import CURVED, DRAWN, DRAWN_BENT, SEPARATE, WEIGHTS
 
@@ -129,6 +130,8 @@ def cases():
         records.append(ext_text_w(None, 1 + 42 * (index % 3), 32 * (index // 3) - 2, "AB"))
     yield "emf-text-axis-values", picture(records, (128, 128))
     yield "emf-text-named-styles", named_styles()
+    yield "emf-text-style-cells", style_cells()
+    yield "emf-text-style-kerning", style_kerning()
     yield "emf-text-slanted-styles", slanted_styles()
     yield "emf-text-bent-axes", bent_axes()
     yield "emf-text-static-weights", static_weights()
@@ -154,6 +157,35 @@ def named_styles():
         *((CURVED, {"weight": weight, "charset": 178}, letters) for weight in (400, 700)),
     )
     return sheet(cells, 40, (56, 42), (224, 256))
+
+
+def style_cells():
+    """Styles in cells of a height, which are not as high as those of the default design, and lines between pixels."""
+    lines, bold = {"underline": 1, "strikeout": 1}, {"weight": 700}
+    cells = (
+        *((face, {"height": height} | bold | lines, "A") for face in (DRAWN, CURVED) for height in (13, 20, 23, 26)),
+        *((face, {"height": height, "width": 11} | bold, "A") for face in (DRAWN, CURVED) for height in (19, 25)),
+        *((DRAWN, {"height": 24, "escapement": turn, "orientation": turn} | bold, "A") for turn in (150, 3300)),
+        *((CURVED, {"height": 24, "escapement": turn, "orientation": turn} | bold, "A") for turn in (150, 3300)),
+        # A line of one and a half pixels, and one three and a half below.
+        *((face, {"height": height} | lines, "A") for face in (DRAWN, CURVED) for height in (-10, -30)),
+        *((face, {"height": -25} | lines, "A") for face in (DRAWN, CURVED)),
+        # A font with PostScript outlines without the measures of a line.
+        *((PLAIN, {"height": height, "underline": 1}, "A") for height in (17, 25)),
+    )
+    return sheet(cells, 24, (32, 32), (128, 192))
+
+
+def style_kerning():
+    """Pairs that are nearer to each other in bold: the font's own distance and the change are rounded apart."""
+    # No size is there both as a cell and as an em: Windows would take the widths of the first for the other.
+    fields = {"weight": 700, "charset": 178}
+    cells = [
+        (face, fields | {"height": height}, "\u0627\u062f\u0627")
+        for face in (DRAWN, CURVED)
+        for height in (12, 14, 15, 19, 23, 26, 31, -11, -13, -17, -21, -29)
+    ]
+    return sheet(cells, 24, (48, 36), (192, 216))
 
 
 def bent_axes():
