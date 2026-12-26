@@ -150,6 +150,7 @@ on:
           - vertical-faces
           - vertical-places
           - vertical-boxes
+          - vertical-sizes
           - postscript-text
           - postscript-stems
           - postscript-faces

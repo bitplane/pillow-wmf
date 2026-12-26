@@ -338,7 +338,8 @@ def test_glyphs_off_the_axes_start_no_sooner_than_the_box_of_the_font(face, text
     "name, text, height, turn, ink, paper",
     [
         (NAME, IDEOGRAPH, 14, 600, (6, -5, 16, 7), (0, -12, 20, 7)),
-        (NAME, IDEOGRAPH, 40, 450, (15, -7, 48, 25), (0, -28, 55, 27)),
+        (NAME, IDEOGRAPH, 100, 600, (41, -40, 118, 42), (0, -90, 132, 46)),
+        (NAME, IDEOGRAPH, 100, 3300, (-28, 41, 54, 118), (-45, 1, 82, 127)),
         (NAME, IDEOGRAPH, 100, 1200, (2, -109, 77, -28), (-50, -133, 80, 0)),
         # A glyph goes to the box by a single pixel as well.
         (NAME, IDEOGRAPH, 14, 3300, (-6, 6, 6, 16), (-6, 1, 11, 19)),
@@ -346,6 +347,7 @@ def test_glyphs_off_the_axes_start_no_sooner_than_the_box_of_the_font(face, text
         (NAME, IDEOGRAPH, 40, 2100, (-44, -30, -11, -1), (-51, -31, 0, 19)),
         # A font without heights for its cells has those of the Windows cell.
         (f"{NAME} Bare", IDEOGRAPH, 14, 100, (2, 6, 12, 14), (0, -2, 18, 14)),
+        (f"{NAME} Bare", IDEOGRAPH, 40, 3300, (-13, 17, 20, 47), (-18, 1, 39, 54)),
         (f"{NAME} Bare", IDEOGRAPH, 40, 2100, (-44, -30, -11, -1), (-56, -31, 0, 22)),
     ],
 )
@@ -540,3 +542,27 @@ def test_the_cell_of_postscript_outlines_is_no_lower_than_the_em(name, down):
     """Windows' paper is as high as the em, not the font's cell, which has 13 pixels."""
     _, top, _, bottom = paper(name, "A")
     assert (top, bottom) == down
+
+
+@pytest.mark.parametrize(
+    "weight, height, ink, paper",
+    [
+        # Half a pixel of an advance is dropped, 164.5 and 211.5 here.
+        (400, 175, (38, 95, 154, 183), (164, 193)),
+        (400, 225, (49, 122, 198, 235), (211, 248)),
+        # Simulated bold has room made for it, by a smaller em from 51 pixels.
+        (700, 52, (10, 27, 45, 55), (49, 57)),
+        (700, 100, (21, 53, 87, 104), (94, 110)),
+        (700, 265, (52, 140, 229, 276), (245, 291)),
+        (700, 400, (80, 212, 346, 417), (370, 440)),
+    ],
+)
+def test_large_letters_on_their_side(face, weight, height, ink, paper):
+    context = RasterContext(400, 460, fonts=FontCollection([face]))
+    font = Font(height=-height, weight=weight, quality=3, charset=1, face_name=f"@{NAME}".encode())
+    context.select_object(context.create_font(font))
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(0, 0, UnicodeText(IDEOGRAPH))
+    assert box(context.image) == ink
+    assert box(context.image, below=255) == (0, 0, *paper)
