@@ -33,6 +33,9 @@ MODULES = (
     # GDI+, the text engine it uses, and the imaging codecs that decode its image files.
     "gdiplus.dll",
     "DWrite.dll",
+    # What arranges the letters of complex scripts, for GDI and for DirectWrite.
+    "TextShaping.dll",
+    "usp10.dll",
     "WindowsCodecs.dll",
 )
 
