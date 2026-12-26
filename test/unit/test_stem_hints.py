@@ -390,7 +390,7 @@ def test_stems_keep_their_width_in_letters_that_paint_every_pixel_they_touch(ste
     ],
 )
 def test_level_stems_of_emf_plus_begin_at_the_edge_in_a_zone(stem, edges):
-    moved = StemGrid([stem], round(20 * UNIT / 1000), replace(ZONES, emf_plus=True), (), (), False)
+    moved = StemGrid([stem], round(20 * UNIT / 1000), replace(ZONES, emf_plus=True, centred=False), (), (), False)
     assert [moved(edge) * 20 / 1000 for edge in stem] == pytest.approx(edges, abs=0.01)
 
 

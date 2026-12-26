@@ -76,6 +76,7 @@ class Zones:
     family_bottoms: tuple = ()
     family_tops: tuple = ()
     emf_plus: bool = False
+    centred: bool = True
 
     @classmethod
     def read(cls, private) -> "Zones":
@@ -257,7 +258,7 @@ class StemGrid:
         emf_plus = zones is not None and zones.emf_plus
         if not self._smoothed:
             middle = Fraction(start + end) / 2
-            if emf_plus:
+            if emf_plus and not zones.centred:
                 drawn = min(max(width, pixels - MOST_LEVEL_SPARE), pixels - LEVEL_SPARE)
                 if bottom is not None:
                     middle = start + OUTER_SPARE + drawn / 2
@@ -495,11 +496,13 @@ class StemHints:
             private = draw(names[index], pen)
             return pen.points, Zones.read(private)
 
-    def fitted(self, index, outline, across, down, *, smoothed, corner=None, emf_plus=False, touched=False):
+    def fitted(
+        self, index, outline, across, down, *, smoothed, corner=None, emf_plus=False, touched=False, centred=True
+    ):
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
         pixels a unit. One without hints, or with ones that cannot be read, is as it was. ``corner`` is the point of a
         glyph on its side that lies where the glyph starts. ``emf_plus`` is for its level text, whose units are samples
-        ``across``, and ``touched`` as in ``StemGrid``."""
+        ``across``, and ``touched`` as in ``StemGrid``. Unless ``centred``, its stems lie against an edge in a zone."""
         try:
             with reading_font():
                 drawn, zones = self._drawn(index)
@@ -508,7 +511,7 @@ class StemHints:
         across, down = (scale * 0x10000 if emf_plus else fix(scale) for scale in (across, down))
         if not across or not down:
             return outline
-        zones = replace(zones, emf_plus=emf_plus)
+        zones = replace(zones, emf_plus=emf_plus, centred=centred)
         grids, held, grid, at, points = {}, None, None, 0, []
         for x, y in outline.points:
             # FreeType leaves out the points of lines without a length, and parts of units.

@@ -554,7 +554,9 @@ class GlyphSource(OutlineFont):
         across, down = self._sample_scales(width, height)
         touched = self._touched() and not self.embolden
         gray = self.smoothing is Smoothing.GRAY
-        moved = self.stem_hints.fitted(index, plain, across, down, smoothed=gray, emf_plus=True, touched=touched)
+        moved = self.stem_hints.fitted(
+            index, plain, across, down, smoothed=gray, emf_plus=True, touched=touched, centred=self._touched()
+        )
         if self.oblique:
             # Stems that lean don't stand between samples.
             return moved._replace(points=[(x, y) for (x, _), (_, y) in zip(plain.points, moved.points, strict=True)])
