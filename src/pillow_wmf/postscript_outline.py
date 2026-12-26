@@ -18,7 +18,7 @@ from .smoothing import GRAY_SAMPLES
 
 # Halved as often, points still are exact in a float.
 MOST_HALVINGS = 8
-FLAT = 2.4  # Found by measuring; see ``_halved``.
+FLAT, FLAT_SMOOTHED = 2.4, 1.6  # Found by measuring; see ``_halved``.
 # From this many samples an em, outlines paint every sample that they touch, and their curves have fewer lines.
 LARGE = 400
 LARGE_FLAT = 40
@@ -113,7 +113,7 @@ def postscript_contours(outline, matrix, samples=1, *, touched=False, shift=(0, 
     a, b, c, d = (fix(value) / 1024 for value in matrix)
     right, down = (64 * float(pixels) for pixels in shift)
     points = [(a * u + b * v + right, c * u + d * v + down) for u, v in outline.points]
-    area = (64 / samples) ** 2 * (LARGE_FLAT if touched else FLAT)
+    area = (64 / samples) ** 2 * (LARGE_FLAT if touched else FLAT if samples == 1 else FLAT_SMOOTHED)
     contours, start = [], 0
     for end in outline.contours:
         raw = [(points[i], outline.tags[i] & 3) for i in range(start, end + 1)]

@@ -22,8 +22,8 @@ from .smoothing import GRAY_SAMPLES
 LOWER_EDGE, UPPER_EDGE = -21, -20
 # From this far up or to the right, smoothing keeps the far edge of a stem sharp and not the near one.
 FAR = 200
-# Where stems are moved, points lie on parts of a pixel; this many come closest to Windows' pictures.
-STEPS = 128
+# Where stems are moved, points lie on parts of a pixel.
+STEPS = 1024
 # Stems that are wider or narrower than a usual width by less than these parts of a pixel are drawn as wide. With
 # smoothing, they are parts of a sample. All 1,810 stems measured in Windows' pictures agree with these numbers; those
 # for narrower ones may be up to 0.002 off.
@@ -40,16 +40,14 @@ MOST_RAISED_LEVEL = Fraction(7, 20)
 CLOSE = Fraction(1, 6)
 # As many stems as a Type 2 glyph may have. Those of a damaged font with more are not compared with each other.
 MOST_STEMS = 96
-LEAST = Fraction(1, 1 << 20)
-# Without smoothing, what lies outside of all stems is whole parts of a pixel away from the nearest: so many to a pixel.
-# It gives up this share of what that stem was made wider by. Any from 3/16 to 19/96 does.
-WHOLE, WIDENED = 16, Fraction(3, 16)
+# So many parts to a pixel; see ``_beyond``.
+WHOLE = 16
 # With smoothing, flat and round letters are as high up to a scale larger by this many pixels a unit. From there an
 # overshoot shows from this part of a pixel on; without smoothing, from the least.
 LATER, SHOWN = Fraction(1, 800), Fraction(3, 8)
-# In letters that paint every pixel they touch, a stem is thinner than its whole pixels by this much at least, or its
-# curves would touch one more.
-SPARE = Fraction(1, 8)
+# A stem is thinner than its whole pixels, or samples, by this part of one at least and at most, so that its curves don't
+# reach the next.
+SPARE, MOST_SPARE = Fraction(1, 8), Fraction(5, 16)
 
 
 class Stems(NamedTuple):
@@ -251,14 +249,17 @@ class StemGrid:
             beyond = Fraction(way, STEPS) if width <= pixels - SPARE else 0
             middle, half = Fraction(start + end + way * (pixels - width)) / 2, min(width, pixels - SPARE) / 2
             return low, high, middle - half + min(beyond, 0), middle + half + max(beyond, 0)
+        whole = max(1, _nearest(width * self._parts))
+        drawn = min(max(width, (whole - MOST_SPARE) / self._parts), (whole - SPARE) / self._parts)
         if not self._smoothed:
-            return low, high, Fraction(start), Fraction(end)
+            middle = Fraction(start + end) / 2
+            return low, high, middle - drawn / 2, middle + drawn / 2
         if zones is not None and zones.emf_plus:
             # GDI+ keeps the edge sharp that moves less.
             far = abs(high * scale - end) < abs(low * scale - start)
-        if bottom is None and (top is not None or far):
-            return low, high, end - width, Fraction(end)
-        return low, high, Fraction(start), start + width
+        # The edge that is kept sharp is that of the stem at its own width, in whose middle it lies.
+        middle = end - width / 2 if bottom is None and (top is not None or far) else start + width / 2
+        return low, high, middle - drawn / 2, middle + drawn / 2
 
     def _lone(self, edge, zones, *, top):
         """An edge without a stem goes to the nearest row of pixels, or of samples with smoothing."""
@@ -299,9 +300,7 @@ class StemGrid:
         """Where a coordinate goes, in font units still."""
         if not self._stems:
             return value
-        place = Fraction(floor(self._place(value) * STEPS), STEPS)
-        # Without smoothing, a pixel whose centre is on the far edge isn't in the stem.
-        return (place if self._smoothed or self._touched else place - LEAST) / self._scale
+        return Fraction(floor(self._place(value) * STEPS), STEPS) / self._scale
 
     def _place(self, value):
         """Where a coordinate goes, in pixels. Close edges of two stems that overlap share a place if each stem alone
@@ -309,8 +308,8 @@ class StemGrid:
         for (low, high, start, end), (inner, until, inner_start, inner_end) in self._overlaps:
             close = (high - low) * CLOSE
             upper = min(high, until)
-            starts = start == inner_start and inner - low < close
-            ends = end == inner_end and 0 <= high - until < close
+            starts = self._together(start, inner_start) and inner - low < close
+            ends = self._together(end, inner_end) and 0 <= high - until < close
             if starts and low <= value <= inner:
                 return start
             if ends and until <= value <= high:
@@ -320,6 +319,10 @@ class StemGrid:
                 stop = end if ends else self._placed_in_first(upper)
                 return begin + (value - inner) * (stop - begin) / Fraction(upper - inner)
         return self._placed_in_first(value)
+
+    def _together(self, edge, other):
+        """Whether two edges are those of the same pixel, or sample."""
+        return abs(edge - other) * self._parts < Fraction(1, 2)
 
     def _placed_in_first(self, value):
         """Where the first of the stems that has a coordinate takes it, or those nearest to it."""
@@ -340,15 +343,11 @@ class StemGrid:
     def _beyond(self, value, stem):
         """Where a point goes that has stems on one side only, of which this is the nearest."""
         low, high, start, end = stem
-        way, off, place = (1, value - high, end) if value >= high else (-1, low - value, start)
-        off = Fraction(off) * self._scale
-        if self._smoothed or self._touched:
-            return place + way * off
-        if low == high:
-            return place + Fraction(floor(way * off * WHOLE), WHOLE)
-        off -= max(0, end - start - (high - low) * self._scale) * WIDENED
-        # A pixel whose centre the edge just reaches isn't covered.
-        return place + way * max(0, Fraction(floor(off * WHOLE), WHOLE) - Fraction(1, STEPS))
+        if low == high and not self._touched:
+            # From an edge alone, points are whole parts of a pixel or sample away, and just below.
+            parts = WHOLE * self._parts
+            return start + Fraction(floor((value - low) * self._scale * parts), parts) - Fraction(1, 2 * STEPS)
+        return end + (value - high) * self._scale if value >= high else start - (low - value) * self._scale
 
 
 class _Hints(OutlineExtractor):
