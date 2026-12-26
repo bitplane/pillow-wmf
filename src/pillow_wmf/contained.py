@@ -113,12 +113,17 @@ class _Search:
         self._left = self._most = limits.memory
         # Where the archives in the bytes that are looked through end, by where they start, for each depth.
         self._archives = {}
+        # Which bytes have been taken for the start of a record of a WMF, likewise.
+        self._records = {}
 
     def _take(self, data):
-        self._left -= len(data)
+        self._count(len(data))
+        return data
+
+    def _count(self, size):
+        self._left -= size
         if self._left < 0:
             raise ResourceLimitError(f"The parts of the document take more than {self._most} bytes")
-        return data
 
     @property
     def _limits(self):
@@ -140,6 +145,7 @@ class _Search:
                 yield from self.inside(content, place, depth + 1)
             return
         self._archives.pop(depth + 1, None)
+        self._records[depth + 1] = bytearray(len(data))
         at = 0
         if found := wrapped.inside(data):
             at, end, pict = found
@@ -153,7 +159,7 @@ class _Search:
 
     def _wmf(self, data, start, place, depth):
         at = start.start()
-        if end := _end(data, at, len(data)):
+        if end := _end(data, at, len(data), self._records[depth]):
             pict = None if data.startswith(wmf_loader.PLACEABLE_KEY, at) else _pict_before(data, at)
             yield ContainedMetafile(place, data[at:end], pict)
         return end
@@ -181,7 +187,7 @@ class _Search:
 
     def _compound(self, data, start, place, depth):
         try:
-            compound = compound_file.CompoundFile(data, start.start())
+            compound = compound_file.CompoundFile(data, start.start(), self._count)
         except struct.error as error:
             _cannot_read(place, error)
             return None
@@ -198,6 +204,7 @@ class _Search:
         try:
             archive = zipfile.ZipFile(BytesIO(data[start.start() : end]))
         except (zipfile.BadZipFile, NotImplementedError, struct.error, ValueError) as error:
+            self._count(end - start.start())  # As others may cover the same bytes.
             _cannot_read(place, error)
             return None
         with archive:
@@ -215,12 +222,12 @@ class _Search:
     def _deflated(self, data, start, place, depth):
         """An OLE object of PowerPoint, MS-PPT 2.10.35, which is a compound file."""
         size, unpacked = struct.unpack_from("<II", data.ljust(start.end() + 8, b"\0"), start.end())
-        packed = data[start.end() + 8 : start.end() + 4 + size]
+        packed = memoryview(data)[start.end() + 8 : start.end() + 4 + size]
         try:
+            if zlib.decompressobj().decompress(packed[:1024], len(compound_file.SIGNATURE)) != compound_file.SIGNATURE:
+                return None
             content = zlib.decompressobj().decompress(packed, min(unpacked, self._left) + 1)
         except zlib.error:
-            return None
-        if not content.startswith(compound_file.SIGNATURE):
             return None
         yield from self.inside(content, place, depth)
         return start.end() + 4 + size
@@ -268,8 +275,12 @@ def _last_digits(digits):
     return rest.ljust(4, b"=") if len(rest) > 1 else b""
 
 
-def _end(data, at, most):
-    """Where the complete metafile ends that starts at a place, or None if there is none."""
+def _end(data, at, most, seen=None):
+    """Where the complete metafile ends that starts at a place, or None if there is none.
+
+    ``seen`` has a mark for each byte where a record was before. From there on it would only come to no end again: what
+    is within a complete metafile is not looked through.
+    """
     if data.startswith(wmf_loader.PLACEABLE_KEY, at):
         at += wmf_loader.PLACEABLE_SIZE
     header = data[at : at + emf_loader.HEADER_BYTES]
@@ -283,7 +294,9 @@ def _end(data, at, most):
         return None
     # The size that a WMF has in its header is often wrong.
     place = at + 18
-    while place + 6 <= most:
+    while place + 6 <= most and not (seen and seen[place]):
+        if seen:
+            seen[place] = 1
         size, function = struct.unpack_from("<IH", data, place)
         if size < 3 or place + 2 * size > most:
             return None

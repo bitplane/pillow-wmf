@@ -2,6 +2,7 @@
 
 import base64
 import gzip
+import tracemalloc
 import warnings
 import zipfile
 import zlib
@@ -296,6 +297,79 @@ def test_parts_that_unpack_to_too_much_are_refused(document, monkeypatch):
     monkeypatch.setattr("pillow_wmf.limits.MAX_MEMORY", 1 << 19)
     with pytest.raises(ResourceLimitError):
         list(pillow_wmf.metafiles(document, limits=Limits(max_bytes=1 << 15)))
+
+
+def repeated_sector():
+    """A compound file whose table of 64 KB sectors is one of them, 4,000 times."""
+    sector = 1 << 16
+    head = pack("<8s16x5H6x", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 62, 3, 0xFFFE, 16, 6)
+    head += pack("<9I", 0, 0, END, 0, 4096, END, 0, 0, 1) + b"\xff" * 4 * 109
+    return head.ljust(sector, b"\0") + pack("<16384I", *[1] * 4000, *[FREE] * 12383, END) + bytes(sector)
+
+
+def deep_storages():
+    return compound({"/".join(["x" * 30] * 300): b""})
+
+
+@pytest.mark.parametrize("document", (repeated_sector, deep_storages))
+def test_a_small_compound_file_takes_little_memory(document):
+    data = document()
+    tracemalloc.start()
+    try:
+        assert list(pillow_wmf.metafiles(data)) == []
+        assert tracemalloc.get_traced_memory()[1] < 16 * len(data)
+    finally:
+        tracemalloc.stop()
+
+
+def streams_of_the_same_sectors():
+    document = bytearray(compound({f"{index:02}": bytes(1 << (12 if index else 16)) for index in range(20)}))
+    first, *others = (document.index(f"{index:02}".encode("utf-16le") + bytes(60)) for index in range(20))
+    for at in others:
+        document[at + 116 : at + 128] = document[first + 116 : first + 128]  # The first sector and the size.
+    return bytes(document)
+
+
+def archives_over_each_other():
+    """Ends of archives that all begin before the same directory, which no one can read."""
+    directory = (b"PK\x01\x02" + bytes(42)) * 300
+    starts = b"PK\x03\x04" * 200
+    document = starts + directory + b"PK\x05\x06" + b"\xff" * 18
+    for start in range(4, len(starts), 4):
+        size = len(document) - len(starts)
+        document += pack("<4s4x2H2IH", b"PK\x05\x06", 300, 300, size, len(starts) - start, 0)
+    return document
+
+
+def pieces_over_each_other():
+    """A drawing of Visio with an object of 50 pieces, each nearly all of the file."""
+    body = b"Visio (TM) Drawing\r\n".ljust(26, b"\0") + pack("<H8x", 11)
+    pointers = b"".join(pack("<4IH", 0x1F, 0, 64, 60000 - index, 0) for index in range(50))
+    body += pack("<4IH", 0x14, 0, 54, 12 + len(pointers), 0x50) + pack("<3I", 4, 50, 0) + pointers
+    return body.ljust(1 << 16, b"\0")
+
+
+@pytest.mark.parametrize("document", (streams_of_the_same_sectors, archives_over_each_other, pieces_over_each_other))
+def test_what_names_the_same_bytes_again_counts_again(document, monkeypatch):
+    data = document()
+    monkeypatch.setattr("pillow_wmf.limits.MAX_MEMORY", 1 << 19)
+    with _quiet(), pytest.raises(ResourceLimitError):
+        list(pillow_wmf.metafiles(data, limits=Limits(max_bytes=1 << 15)))
+
+
+@pytest.mark.parametrize(
+    "document",
+    (
+        # Headers of WMFs, from each of which there are 25,000 records and no end; it took 15 seconds.
+        TEXT
+        + (pack("<3HIHIH", 1, 9, 0x300, 0x7FFFFFFF, 0, 0x7FFFFFFF, 0) * 8000).ljust(1179668, b"\xff")
+        + pack("<IH", 3, 0x107) * 25000,
+        pack("<HHII4s", 0x10, 0x1011, 0x7FFFFFFF, 100, b"\xff" * 4) * 100000,
+    ),
+    ids=("WMF", "PowerPoint"),
+)
+def test_false_starts_are_soon_done(document):
+    assert list(pillow_wmf.metafiles(document)) == []
 
 
 def test_a_part_may_be_larger_than_a_metafile():
