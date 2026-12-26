@@ -205,6 +205,13 @@ def test_the_document_gives_the_size(document):
         assert (image.size, image.info["dpi"]) == (SIZED, (72, 72))
 
 
+def test_an_emf_has_its_own_size_whatever_is_before_it():
+    (found,) = pillow_wmf.metafiles(TEXT + pict16(EMF))
+    assert found.pict is None
+    with found.open() as image, Image.open(BytesIO(EMF)) as expected:
+        assert image.size == expected.size
+
+
 def test_all_are_found_in_their_order():
     parts = [WMF, EMF, blip(EMF, "EMF"), PLACEABLE, blip(WMF), help_picture(WMF, 3)]
     found = [one.data for one in pillow_wmf.metafiles(TEXT.join(parts))]

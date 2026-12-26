@@ -154,7 +154,11 @@ class _Search:
             yield ContainedMetafile(place, data[at:end], pict)
         return end
 
-    _emf = _wmf
+    def _emf(self, data, start, place, depth):
+        at = start.start()
+        if end := _end(data, at, len(data)):
+            yield ContainedMetafile(place, data[at:end])
+        return end
 
     def _picture(self, data, start, place, depth):
         stream = BytesIO(data)
