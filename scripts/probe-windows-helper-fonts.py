@@ -3,7 +3,9 @@
 ``helper-fonts.json.gz`` has under "characters", for an outline, a bitmap and a vector font, alone and between two
 letters, runs of characters with the fonts that a metafile's DC records for them: the first and last character and a
 number in "lists". "turned" has the fonts for one character of each list at other sizes and angles, and "families" the
-numbers that the cells of those fonts are made of, and the cells. Only names and numbers are kept.
+numbers that the cells of those fonts are made of, and the cells. "steps" has what is recorded in full for each of
+``helper_font_cases.cases``: ["font", the handle, name, height, width, weight, character set], ["select", the handle]
+and ["delete", the handle]. Only names and numbers are kept.
 """
 
 import argparse
@@ -11,12 +13,11 @@ import ast
 import ctypes
 import importlib.util
 import struct
-import sys
 import tempfile
 import time
-import unicodedata
 from pathlib import Path
 
+import helper_font_cases
 import missing_control_cases
 from default_fallback_cases import letter_modules
 from windows_wmf_render import private_fonts, reference_surface
@@ -35,30 +36,34 @@ KINDS = {
     "bitmap": (f"{missing_control_cases.NAME} Bitmap Space", 14),
     "vector": (f"{missing_control_cases.NAME} Vector Space", 24),
 }
-# Where neighbours are alike, one of this many is asked about.
-ALIKE = (
-    (0x3400, 0x4DC0),
-    (0x4E00, 0xA000),
-    (0xAC00, 0xD7A4),
-    (0xE000, 0xF900),
-    (0x20000, 0x40000),
-    (0xF0000, 0x110000),
-)
-STEP = 101
+# Beyond these planes nothing is assigned; every so many characters are asked about there.
+ASSIGNED = *range(0x40000), *range(0xE0000, 0xE1000)
+STEP = 997
+EMR_SELECTOBJECT, EMR_DELETEOBJECT = 37, 40
 SECONDS = 900
 SIZES = {"em 40": (-40, 0), "em 9": (-9, 0), "cell 70": (70, 0), "font 30": (-40, 300), "font 90": (-40, 900)}
 
 
 def characters(last):
-    """The characters asked about: all that have a name, and the first and last of each row of others."""
-    code = 0x20
-    while code < last:
-        alike = next((end for start, end in ALIKE if start <= code < end), None)
-        if not 0xD800 <= code < 0xE000 and (
-            alike or unicodedata.category(chr(code)) != "Cn" or not code & 0xF or code & 0xF == 0xF
-        ):
-            yield code
-        code = min(code + STEP, alike) if alike else code + 1
+    """The characters asked about."""
+    others = (*range(0x40000, 0xE0000, STEP), *range(0xE1000, 0x110000, STEP))
+    return (code for code in sorted((*ASSIGNED, *others)) if 0x20 <= code < last and not 0xD800 <= code < 0xE000)
+
+
+def steps(data):
+    """The fonts that an EMF makes, selects and deletes."""
+    result, position = [], 0
+    while position + 8 <= len(data):
+        kind, size = struct.unpack_from("<II", data, position)
+        if kind in (EMR_SELECTOBJECT, EMR_DELETEOBJECT):
+            handle = struct.unpack_from("<I", data, position + 8)[0]
+            result.append(["select" if kind == EMR_SELECTOBJECT else "delete", handle])
+        elif kind == fallback.EMR_EXTCREATEFONT:
+            handle = struct.unpack_from("<I", data, position + 8)[0]
+            [(_, *numbers, _)] = fallback.records(data[position : position + size])
+            result.append(["font", handle, *numbers])
+        position += max(size, 8)
+    return result
 
 
 class Asking:
@@ -69,8 +74,17 @@ class Asking:
     def made(self, family, height, angle, text):
         """The fonts recorded after the text's own."""
         fields = {"face": family, "height": height, "escapement": angle, "orientation": angle, "quality": 3}
-        records = fallback.recorded(self.api, self.dc, fields, "text", text, None)
+        records = fallback.records(self.recorded(fields, text))
         return [record[1:6] for record in records if record[0] == "font"][1:]
+
+    def recorded(self, fields, text):
+        """The bytes of the metafile that a text makes."""
+        return fallback.recorded(self.api, self.dc, fields, "text", text, None, bytes)
+
+    def steps(self, family, vertical, turn, text):
+        angle, height = helper_font_cases.TURNS[turn], helper_font_cases.height(family)
+        fields = {"face": "@" * vertical + family, "charset": 128 if vertical else 0, "quality": 3}
+        return steps(self.recorded(fields | {"height": height, "escapement": angle, "orientation": angle}, text))
 
     def number(self, made):
         return self.lists.setdefault(repr(made), len(self.lists))
@@ -120,8 +134,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     output = parser.parse_args().output
     output.mkdir(parents=True, exist_ok=True)
-    data = missing_control_cases.fonts()
-    fonts = [letter_modules()["letters-bare.ttf"], *(data[KINDS[kind][0]] for kind in ("bitmap", "vector"))]
+    fonts = [*helper_font_cases.fonts().values(), letter_modules()["letters-bare.ttf"]]
     started, answers, turned = time.monotonic(), {}, {}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, reference_surface(64, 64) as (gdi, dc, _):
         paths = []
@@ -130,6 +143,8 @@ def main():
             paths[-1].write_bytes(content)
         with private_fonts(paths):
             asking = Asking(gdi, dc)
+            answered = [[*case, asking.steps(*case)] for case in helper_font_cases.cases()]
+            print(f"{len(answered)} texts, {time.monotonic() - started:.0f} s", flush=True)
             for kind, (family, height) in KINDS.items():
                 for place, before, after in (("between", "B", "B"), ("alone", "", "")):
                     last = 0x110000 if kind == "outline" else 0x10000
@@ -155,7 +170,7 @@ def main():
         print(name, numbers)
     faces.save(
         output / "helper-fonts.json.gz",
-        {"characters": answers, "lists": lists, "turned": turned, "families": families, "python": sys.version},
+        {"characters": answers, "lists": lists, "turned": turned, "families": families, "steps": answered},
     )
 
 
