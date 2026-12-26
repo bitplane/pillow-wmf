@@ -24,14 +24,12 @@ LOWER_EDGE, UPPER_EDGE = -21, -20
 FAR = 200
 # Where stems are moved, points lie on parts of a pixel; this many come closest to Windows' pictures.
 STEPS = 128
-# Without smoothing, stems that are wider or narrower than a usual width by less than these parts of a pixel are drawn
-# as wide.
-WIDER, NARROWER = Fraction(27, 40), Fraction(9, 25)
+# Stems that are wider or narrower than a usual width by less than these parts of a pixel are drawn as wide. With
+# smoothing, they are parts of a sample. All 1,810 stems measured in Windows' pictures agree with these numbers; those
+# for narrower ones may be up to 0.002 off.
+WIDER, NARROWER, NARROWER_SMOOTHED = Fraction(27, 40), Fraction(179, 500), Fraction(169, 500)
 # Between two usual widths that are both near enough, it is the narrower up to this share of the way to the other.
 NARROW_SHARE = Fraction(2, 3)
-# Of the usual widths between two that stems are compared with, the one nearest to this share of the way is next. Any
-# from 0.627 to 0.645 gives the widths in Windows' pictures of the Nimbus fonts and P052.
-BETWEEN = Fraction(7, 11)
 # A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
 # half of the difference, but by no more than this.
 MOST_RAISED = Fraction(3, 8)
@@ -169,11 +167,12 @@ def _nearest(value) -> int:
     return floor(value + Fraction(1, 2))
 
 
-def _used_widths(widths, scale):
-    """Those of a font's usual widths, the standard one first, that stems are compared with at a scale.
+def _used_widths(widths, scale, parts=1, narrower=NARROWER):
+    """Those of a font's usual widths, the standard one first, that stems are compared with at a scale, in ``parts`` of
+    a pixel.
 
-    They are the standard width, the least and the greatest, and then between any two of them the one nearest to
-    ``BETWEEN``, until all others are near one of them. A standard width of one pixel stands alone.
+    They are the standard width, the least and the greatest, and then between any two of them the one farthest from
+    being near either, until all others are near one of them. A standard width of one pixel stands alone.
     """
     if not widths:
         return ()
@@ -181,16 +180,17 @@ def _used_widths(widths, scale):
     used = [standard]
     if _nearest(standard * scale) <= 1:
         return used
-    if (standard - listed[0]) * scale >= NARROWER:
+    scale *= parts
+    if (standard - listed[0]) * scale >= narrower:
         used.insert(0, listed[0])
     if (listed[-1] - standard) * scale >= WIDER:
         used.append(listed[-1])
     place = 1
     while place < len(used):
         low, high = used[place - 1], used[place]
-        between = [w for w in listed if (w - low) * scale >= WIDER and (high - w) * scale >= NARROWER]
+        between = [w for w in listed if (w - low) * scale >= WIDER and (high - w) * scale >= narrower]
         if between:
-            used.insert(place, min(between, key=lambda w: abs(w - low - (high - low) * BETWEEN)))
+            used.insert(place, max(between, key=lambda w: min((w - low) / WIDER, (high - w) / narrower)))
         else:
             place += 1
     return used
@@ -202,7 +202,9 @@ class StemGrid:
 
     def __init__(self, stems, scale, zones, widths, groups, smoothed, origin=0, touched=False):
         self._scale, self._smoothed, self._touched = Fraction(scale, 0x10000), smoothed, touched
-        self._widths = () if smoothed else _used_widths(widths, self._scale)
+        # With smoothing, widths are compared in samples.
+        self._parts, self._narrower = (GRAY_SAMPLES, NARROWER_SMOOTHED) if smoothed else (1, NARROWER)
+        self._widths = _used_widths(widths, self._scale, self._parts, self._narrower)
         self._origin = origin
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
@@ -228,7 +230,7 @@ class StemGrid:
         if zones is not None:
             bottom = zones.aligned(low, scale, top=False, smoothed=self._smoothed)
             top = zones.aligned(high, scale, top=True, smoothed=self._smoothed)
-        width = (high - low if self._smoothed else self._usual(high - low)) * scale
+        width = self._usual(high - low) * scale
         pixels = _nearest(width)
         if not self._smoothed:
             pixels = max(1, pixels)
@@ -237,7 +239,9 @@ class StemGrid:
         elif top is not None:
             start = top - pixels
         else:
-            start = self._nearest(((low + high) * scale - pixels) / 2)
+            # With smoothing, a stem of one pixel goes by its own width.
+            across = width if self._smoothed and pixels <= 1 else pixels
+            start = self._nearest(((low + high) * scale - across) / 2)
         end = start + pixels
         if self._touched:
             # It keeps its width, from the edge that is in a zone, or else in the middle of its pixels. An edge in a zone
@@ -267,8 +271,9 @@ class StemGrid:
         """The usual width that a stem is wider or narrower than by little enough, or its own."""
         below = max((usual for usual in self._widths if usual <= width), default=-inf)
         above = min((usual for usual in self._widths if usual > width), default=inf)
-        wider = (width - below) * self._scale < WIDER
-        narrower = (above - width) * self._scale < NARROWER
+        scale = self._scale * self._parts
+        wider = (width - below) * scale < WIDER
+        narrower = (above - width) * scale < self._narrower
         if wider and narrower:
             return below if width - below <= (above - below) * NARROW_SHARE else above
         return below if wider else above if narrower else width
