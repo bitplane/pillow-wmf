@@ -26,7 +26,7 @@ from fontTools.ttLib.tables.ttProgram import Program
 
 from .cleartype_programs import INSTCTRL, PUSHB, PUSHW, SLOTS, adapted, opcodes, replaced
 from .cleartype_programs import STACK as ADAPTED_STACK
-from .components import Composites, glyph_program
+from .components import SIXTEENTHS, WHOLE, Composites, glyph_program, holding
 from .font_tables import NumberedFont
 from .outline_scan import bold_strength
 
@@ -123,13 +123,14 @@ def answering(
     symmetric: bool = False,
     bold: bool = False,
     large: bool = False,
+    grids: tuple[int, int] = (SIXTEENTHS, WHOLE),
 ) -> bytes | None:
     """A copy of one face for glyphs of a kind, or None if FreeType runs its programs as they are.
 
     ``smoothing`` is as for ``TransformedFont``. ClearType text says whether it has the widths of text without
     smoothing (``compatible``), has the parts of its pixels up the glyph (``vertical``) and is smoothed that way
     too (``symmetric``). It may be made ``bold`` afterwards, and ``large`` bold letters, which are scaled a little
-    smaller to make room for that, are widened before.
+    smaller to make room for that, are widened before. ``grids`` are what ``offset_grids`` gives for the glyphs.
     """
     with NumberedFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
         codes = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
@@ -154,7 +155,8 @@ def answering(
             # Letters are fitted to the widths of text without smoothing, unless they are made bold.
             em = font["head"].unitsPerEm
             widened = bold_strength(em) / em if bold and large else 0
-            changed = _across(font, changed, vertical=vertical, corrected=compatible and not bold, widened=widened)
+            corrected = compatible and not bold
+            changed = _across(font, changed, vertical=vertical, corrected=corrected, widened=widened, grids=grids)
         if changed == codes:
             return None
         for tag, code in changed.items():
@@ -165,7 +167,7 @@ def answering(
         return _file(font)
 
 
-def _across(font, programs, *, vertical, corrected, widened) -> dict[str, bytes]:
+def _across(font, programs, *, vertical, corrected, widened, grids) -> dict[str, bytes]:
     """Give the font's glyphs programs that move points across ClearType's stripes as Windows does, and return its
     other programs with what those need."""
     data, maxp = font.reader["glyf"], font["maxp"]
@@ -174,15 +176,24 @@ def _across(font, programs, *, vertical, corrected, widened) -> dict[str, bytes]
     if not programs and not places:
         return programs
     points = Composites(glyphs.__getitem__, len(glyphs))
+    # Nothing else of a variable font would fit more glyphs and control values.
+    parted, holders, held = holding(points, glyphs) if "fvar" not in font else ({}, [], [])
+    lenders, followers = points.lenders()
+    controls = font.reader["cvt "] if "cvt " in font else b""
     result = adapted(
         programs,
-        [(glyphs[i][first:last], points.size(i)[1]) for i, (first, last) in places.items()],
+        [
+            (glyphs[i][first:last], points.size(i)[1], i in lenders, i in followers)
+            for i, (first, last) in places.items()
+        ],
         storage=maxp.maxStorage,
         twilight=maxp.maxTwilightPoints,
         vertical=vertical,
         corrected=corrected,
         variable="fvar" in font,
         widened=widened,
+        held=[(size, offset, grids, contours) for offset, contours, size in held],
+        control=len(controls) // 2,
     )
     if result is None:
         return programs
@@ -190,11 +201,23 @@ def _across(font, programs, *, vertical, corrected, widened) -> dict[str, bytes]
     longest = max(map(len, codes), default=0)
     if longest > 0xFFFF:
         return programs
-    for (i, (first, last)), code in zip(places.items(), codes, strict=True):
+    for i, glyph in parted.items():
+        glyphs[i] = glyph
+        if i in places:
+            places[i] = glyph_program(glyph)
+    for (i, (first, last)), code in zip(places.items(), codes, strict=False):
         glyph = glyphs[i]
         size = int.from_bytes(glyph[first - 2 : first], "big") + len(code) - (last - first)
         glyphs[i] = glyph[: first - 2] + size.to_bytes(2, "big") + code + glyph[last:]
         glyphs[i] += bytes(-len(glyphs[i]) % 4)
+    for holder, code in zip(holders, codes[len(places) :], strict=True):
+        glyph = holder + len(code).to_bytes(2, "big") + code
+        glyphs.append(glyph + bytes(-len(glyph) % 4))
+    if holders:
+        maxp.numGlyphs = len(glyphs)
+        maxp.maxComponentDepth += 1
+        font["cvt "] = DefaultTable("cvt ")
+        font["cvt "].data = controls[: len(controls) // 2 * 2] + bytes(2)
     font["glyf"] = DefaultTable("glyf")
     font["glyf"].data = b"".join(glyphs)
     font["loca"].locations = array("I", accumulate(map(len, glyphs), initial=0))
