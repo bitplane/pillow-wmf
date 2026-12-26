@@ -468,7 +468,7 @@ class FontFace:
         return self._answered[key]
 
     @property
-    def _programs(self):
+    def programs(self):
         """``answered`` for glyphs that instructions fit after ``TransformedFont`` scales them; None without any."""
         return self.answered if self.hinted and self.truetype else None
 
@@ -675,7 +675,7 @@ class FontFace:
             bounds=self._bitmap_bounds(quarter),
             outlined=outlined,
             compatible_widths=not size.natural_widths,
-            programs=self._programs,
+            programs=self.programs,
             cleartype_rows=self.cleartype_rows(size.whole),
         )
 
@@ -886,7 +886,7 @@ class FontFace:
                 cleartype_rows=face.cleartype_rows(down),
                 whole_pixels=face.scaled_widths.whole_pixels,
                 compatible_widths=not natural_widths,
-                programs=face._programs,
+                programs=face.programs,
             )
 
         styles = synthetic_bold, synthetic_italic, blank, natural_widths, proportional

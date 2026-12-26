@@ -6,6 +6,7 @@ text, and the others count samples that are scanned like them.
 """
 
 from collections import defaultdict
+from collections.abc import Callable
 from ctypes import byref
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -23,7 +24,7 @@ from ..embolden import embolden, postscript_turned, repeated, thicken, turned_cl
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
 from ..font_tables import StandardStems
-from ..freetype_face import UnrealizedFont, load_placed
+from ..freetype_face import FREETYPE, Face, UnrealizedFont, load_placed
 from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
@@ -223,6 +224,8 @@ class GlyphSource(OutlineFont):
     # The widths of a PostScript font's upright stems, by glyph.
     standard_stems: StandardStems | None = None
     stem_hints: StemHints | None = None
+    # The font with what its instructions do on Windows, by the kind of text; see ``font_queries.answering``.
+    programs: Callable | None = field(default=None, repr=False, compare=False)
     _masks: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _samples: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
@@ -245,6 +248,7 @@ class GlyphSource(OutlineFont):
             postscript=not face.truetype,
             standard_stems=face.standard_stems,
             stem_hints=face.stem_hints,
+            programs=face.programs,
             **options,
         )
 
@@ -252,10 +256,21 @@ class GlyphSource(OutlineFont):
 
     def _ft_face(self):
         try:
+            if self._face is None and (data := self._instructed_as_cleartype()) is not None:
+                with FREETYPE:
+                    self._face = Face.outlines(data)
             return super()._ft_face()
         except UnsupportedOperation:
             self.ink_spans.get(0)  # Reading PostScript outlines names their table, if that is what is damaged.
             raise
+
+    def _instructed_as_cleartype(self) -> bytes | None:
+        """The font whose instructions move points as in ClearType, which those of gray text do as well."""
+        if self.programs is None or not (self.hinted and self.fitted) or self.smoothing is Smoothing.NONE:
+            return None
+        xx, xy, yx, yy = self.em
+        stretched = hypotenuse(xx, xy) != hypotenuse(yx, yy)
+        return self.programs(smoothing="cleartype", stretched=stretched, rotated=bool(xx and xy))
 
     def _leaned(self) -> Em:
         """The em as the glyphs are drawn, with the lean of a simulated italic."""
