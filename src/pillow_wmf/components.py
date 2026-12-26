@@ -15,6 +15,11 @@ finished glyph there. GDI rounds the origin as it does an offset, each part's
 by itself, and moves the part along. It applies the scale of a part together
 with the size, where FreeType rounds in between.
 
+In smoothed text, letters' own instructions work from offsets that are rounded,
+to sixteenths of a pixel in ClearType, which FreeType has no way to do. So the
+font is copied with each such part in a glyph of its own, whose instructions
+round where it lies: see ``holding``.
+
 ``Composites`` reads the components and says where FreeType and GDI put each
 contour of a glyph that FreeType assembled.
 """
