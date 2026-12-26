@@ -314,12 +314,8 @@ def deep_storages():
 @pytest.mark.parametrize("document", (repeated_sector, deep_storages))
 def test_a_small_compound_file_takes_little_memory(document):
     data = document()
-    tracemalloc.start()
-    try:
+    with _memory(16 * len(data)):
         assert list(pillow_wmf.metafiles(data)) == []
-        assert tracemalloc.get_traced_memory()[1] < 16 * len(data)
-    finally:
-        tracemalloc.stop()
 
 
 def streams_of_the_same_sectors():
@@ -353,7 +349,7 @@ def pieces_over_each_other():
 def test_what_names_the_same_bytes_again_counts_again(document, monkeypatch):
     data = document()
     monkeypatch.setattr("pillow_wmf.limits.MAX_MEMORY", 1 << 19)
-    with _quiet(), pytest.raises(ResourceLimitError):
+    with _quiet(), _memory(1 << 21), pytest.raises(ResourceLimitError):
         list(pillow_wmf.metafiles(data, limits=Limits(max_bytes=1 << 15)))
 
 
@@ -380,6 +376,16 @@ def test_a_part_may_be_larger_than_a_metafile():
 def test_a_size_that_lies_does_not_go_back():
     assert list(pillow_wmf.metafiles(TEXT + pack("<II4sI", 0, 0, b"LZFu", 0) + TEXT)) == []
     assert list(pillow_wmf.metafiles(TEXT + pack("<II4sI", 0x80000000, 0, b"LZFu", 0) + WMF)) == []
+
+
+@contextmanager
+def _memory(most):
+    tracemalloc.start()
+    try:
+        yield
+        assert tracemalloc.get_traced_memory()[1] < most
+    finally:
+        tracemalloc.stop()
 
 
 @contextmanager
