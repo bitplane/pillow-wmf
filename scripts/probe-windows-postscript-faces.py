@@ -52,7 +52,7 @@ def draw(native, output):
             widths = (integer * len(letters))()
             advance(dc, ord(letters[0]), ord(letters[-1]), widths)
             faces.append([name, em, quality, got.value, digest, list(widths)])
-            for x, y, text in postscript_faces.places():
+            for x, y, text in postscript_faces.places(em):
                 text_out(dc, x, y, text, len(text))
             flush()
             select(dc, previous)

@@ -497,10 +497,9 @@ class RasterFont(RealizedFont):
         across, down = Fraction(self.advance_fixed), Fraction(ppem, self.font.units_per_EM)
         lean = Fraction(self.slant * self.synthetic_italic, 0x10000)
         samples = GRAY_SAMPLES if self.smoothing else 1
-        touched = self._touched(ppem)
-        if not touched:
+        if not self._touched(ppem):
             plain = self.stem_hints.fitted(index, plain, across, down, smoothed=self.smoothing is not None)
-        return postscript_contours(plain, (across, down * lean, 0, -down), samples, touched=touched)
+        return postscript_contours(plain, (across, down * lean, 0, -down), ppem, samples)
 
     def _touched(self, ppem) -> bool:
         """Whether glyphs with PostScript outlines cover all that they touch."""

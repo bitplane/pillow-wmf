@@ -313,7 +313,8 @@ def italic_angle(font: TTFont) -> float:
 
 @dataclass(frozen=True)
 class StandardStems:
-    """The widths in font units that a font with PostScript outlines gives its upright stems, by glyph."""
+    """The widths in font units that a font with PostScript outlines gives its upright stems, by glyph: no less than
+    that of its level stems, and no more than twice that."""
 
     widths: tuple[int, ...] = (STANDARD_STEM,)
     # The font dictionary that each glyph takes its width from, where there are several.
@@ -348,7 +349,7 @@ class StandardStems:
     @classmethod
     def _stated(cls, dictionaries, chosen=()):
         stated = [_stated_stems(private) or (STANDARD_STEM,) for private in dictionaries]
-        return cls(tuple(widths[0] for widths in stated), chosen, tuple(map(max, stated)))
+        return cls(tuple(min(max(widths), 2 * widths[-1]) for widths in stated), chosen, tuple(map(max, stated)))
 
 
 def _stated_stems(private) -> tuple[int, ...]:

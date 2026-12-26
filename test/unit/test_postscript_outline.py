@@ -95,7 +95,7 @@ def test_unsmoothed_stems_are_scanned_where_they_lie(left, right, expected):
 
 
 # A stem of 1.4 pixels loses the pixel whose centre is .05 inside its edge, one of 1.6 doesn't, nor does a font that
-# states none. What loses all keeps its middle.
+# states none. What loses all keeps its middle, and what is along the level edges stays.
 @pytest.mark.parametrize(
     ("private", "left", "right", "expected"),
     [
@@ -108,8 +108,9 @@ def test_unsmoothed_stems_are_scanned_where_they_lie(left, right, expected):
     ],
 )
 def test_letters_with_thin_stems_lose_what_is_just_inside_their_edges(private, left, right, expected):
-    face = font(letters={"A": [box(left, 0, right, 700)]}, private=private)
-    assert columns(levels(face, em=10, quality=3)) == expected
+    covered = levels(font(letters={"A": [box(left, 0, right, 700)]}, private=private), em=10, quality=3)
+    assert columns([(x, y) for x, y in covered if y == -4]) == expected
+    assert columns(covered) == (1, floor(right / 100 + 0.5) if right > 200 else 2)
 
 
 def test_slanted_edges_lose_more():
@@ -135,7 +136,7 @@ def test_what_edges_take_leaves_no_gaps():
 def test_points_are_not_rounded_to_a_64th_of_a_pixel():
     # Rounded, the edge would lie on the first pixel's centre and cover it.
     outline = PlainOutline([(517, 0), (517, 2048), (2048, 2048), (2048, 0)], [1] * 4, [3])
-    (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024))
+    (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024), 1)
     assert min(x for x, _ in contour) == Fraction(517, 16)
     assert min(x for x, _ in scan_outline([contour], closed=True, dropout=False)) == 1
 
@@ -152,24 +153,24 @@ def test_small_contours_between_two_rows_of_centres_are_dropped():
     scale = 1 / 1000
     level = PlainOutline([(0, 600), (0, 1400), (5000, 1400), (5000, 600)], [1] * 4, [3])
     slanted = PlainOutline([(0, 600), (0, 1400), (5000, 1600), (5000, 800)], [1] * 4, [3])
-    assert postscript_contours(level, (scale, 0, 0, -scale)) == []
-    assert len(postscript_contours(slanted, (scale, 0, 0, -scale))) == 1
-    assert len(postscript_contours(level, (scale, 0, 0, -scale), touched=True)) == 1
+    assert postscript_contours(level, (scale, 0, 0, -scale), 100) == []
+    assert len(postscript_contours(slanted, (scale, 0, 0, -scale), 100)) == 1
+    assert len(postscript_contours(level, (scale, 0, 0, -scale), 400)) == 1
 
 
-# A quarter of a circle, whose radius is so many samples.
-@pytest.mark.parametrize(("radius", "lines", "touched"), [(4, 4, 4), (10, 4, 4), (20, 8, 4), (60, 16, 8)])
-def test_larger_curves_are_drawn_with_more_lines(radius, lines, touched):
+# A quarter of a circle, whose radius is so many samples, in letters of so many samples an em.
+@pytest.mark.parametrize(
+    ("radius", "size", "lines"),
+    [(10, 10, 8), (10, 20, 6), (10, 49, 4), (10, 50, 8), (10, 399, 8), (10, 400, 2), (50, 400, 6), (50, 1000, 4)],
+)
+def test_the_lines_of_curves_go_by_the_size_of_the_letters(radius, size, lines):
     handle = 552 * radius
     points = [(0, 0), (1000 * radius, 0), (1000 * radius, handle), (handle, 1000 * radius), (0, 1000 * radius)]
     outline = PlainOutline(points, [1, 1, 2, 2, 1], [4])
     scale = 1 / 1000
-    (contour,) = postscript_contours(outline, (scale, 0, 0, -scale))
-    assert len(contour) == 2 + lines
-    (finer,) = postscript_contours(outline, (scale / 4, 0, 0, -scale / 4), 4)
-    assert len(finer) == len(contour)
-    (coarser,) = postscript_contours(outline, (scale, 0, 0, -scale), touched=True)
-    assert len(coarser) == 2 + touched
+    (contour,) = postscript_contours(outline, (scale, 0, 0, -scale), size)
+    (smoothed,) = postscript_contours(outline, (scale / 4, 0, 0, -scale / 4), Fraction(size, 4), 4)
+    assert (len(contour) - 2, len(smoothed) - 2) == (lines, lines)
 
 
 def square(left, top, right, bottom):
