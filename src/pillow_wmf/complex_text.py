@@ -896,7 +896,7 @@ class Strike:
         window, viewport = context.mapping.extents
         if context.general_text(request) and request.height:
             # A turned or sheared cell's leading leaves the em as requested.
-            units = self.face.ascent + self.face.descent
+            units = self.face.cell_height
             size = -request.height if request.height < 0 else Fraction(request.height * self.face.units_per_em, units)
             angle, across = math.radians(request.orientation / 10), context.mapping.linear_scale[0]
             if context.font_xform is not None and across:

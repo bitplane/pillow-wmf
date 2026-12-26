@@ -163,7 +163,7 @@ def font_form(font, simple, preparation, places, lose, borrows):
     wide, high = (float(size * unit) for size, unit in zip((wide, high), per_pixel, strict=True))
     height, exact = simple.height, high
     if not places.unscaled or not height:
-        cell = (face.ascent + face.descent) / face.units_per_em if request.height > 0 else 1
+        cell = face.cell_height / face.units_per_em if request.height > 0 else 1
         size = max(1, round_half_away(high * cell))
         if high and face.rounds_scales and not (angle or font.escapement):
             if request.height > 0:
@@ -240,7 +240,7 @@ def _em_of(face, request, height):
 
 def _cell_for(face, em):
     """The height of an upright cell in pixels that GDI finds this em for, or the nearest one."""
-    middle = em * (face.ascent + face.descent) / face.units_per_em
+    middle = em * face.cell_height / face.units_per_em
     cells = range(max(1, int(middle * 0.9)), int(middle * 1.1) + 3)
     return min(cells, key=lambda cell: (abs(face.em_for_cell(cell)[0] - em), abs(cell - middle)))
 
