@@ -11,6 +11,7 @@ from fontTools.ttLib.tables.ttProgram import Program
 
 from pillow_wmf import FontFace
 from pillow_wmf.cleartype_programs import FREE
+from pillow_wmf.components import METRICS
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -106,6 +107,38 @@ def test_parts_of_a_letter_begin_anew():
         letter.components.append(part)
     font["maxp"].maxComponentElements, font["maxp"].maxComponentDepth = 2, 1
     assert sides(font) == [-20, 0, 0, 0, 0, 0, -1, 0]
+
+
+def lettered(lending=METRICS):
+    """An H of a letter whose instructions make it an eighth narrower, and of an accent that follows its advance."""
+    font = font_with("")
+    glyphs = font["glyf"]
+    glyphs["W"] = box("SVTCA[1] PUSH[] 5 PUSH[] -32 SHPIX[]")
+    glyphs["X"] = box("SVTCA[1] PUSH[] 5 SRP0[] PUSH[] 0 MDRP[00000]")
+    glyphs["H"] = letter = Glyph()
+    letter.numberOfContours, letter.components = -1, []
+    for name, flags in ("W", lending), ("X", 0):
+        part = GlyphComponent()
+        part.glyphName, part.x, part.y, part.flags = name, 0, 0, flags
+        letter.components.append(part)
+    font["maxp"].maxComponentElements, font["maxp"].maxComponentDepth = 2, 1
+    return font
+
+
+def test_an_accent_becomes_as_much_narrower_as_its_letter():
+    assert sides(lettered()) == [0, 0, 0, 0, -32, 0, 0, 0]
+    # Only that of the letter that has its metrics from a part is known.
+    assert sides(lettered(0)) == [0] * 8
+
+
+def test_an_accent_by_itself_keeps_its_width():
+    """Also after a letter with it was loaded."""
+    stream = BytesIO()
+    lettered().save(stream)
+    realized = FontFace(stream.getvalue()).realize(Font(height=-16, quality=CLEARTYPE), (1, 1))
+    for letter, moved in ("H", -32), ("X", 0):
+        realized.glyph(letter, 10000)
+        assert realized.font.glyph.outline.points[-4][0] == CORNERS[0][0] + moved
 
 
 ROUNDS = "SVTCA[1] PUSH[] 2 MDAP[1]"

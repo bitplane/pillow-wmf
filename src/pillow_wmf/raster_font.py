@@ -201,7 +201,8 @@ class RasterFont(RealizedFont):
             raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
 
     def _glyph_index(self, index, max_pixels):
-        if not 0 <= index < self.font.num_glyphs:
+        # The copy of a font that ClearType uses may have more glyphs than the font.
+        if not 0 <= index < (self.composites.count if self.composites else self.font.num_glyphs):
             index = 0
         if index in self.overflowing:
             raise UnrealizedFont(f"Glyph {index} has more points or contours than maxp allows")

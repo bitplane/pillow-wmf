@@ -595,6 +595,7 @@ class TransformedFont(OutlineFont):
             "stretched": hypotenuse(fix(a), fix(c)) != hypotenuse(fix(b + a * lean), fix(d + c * lean)),
             "compatible": self.compatible_widths and not c,
             "vertical": self._stripes_along(index),
+            "grids": offset_grids(scale.turn, cleartype=self._cleartype()),
         }
         key = tuple(kind.values())
         if key not in self._fitted:
@@ -604,7 +605,7 @@ class TransformedFont(OutlineFont):
                 self._fitted[key] = Face.outlines(self.data, index=self.index) if data is None else Face.outlines(data)
         face = self._fitted[key]
         face.scale(*(half_away(Fraction(em * 64, self.units_per_em)) for em in scale.per_em))
-        grids = offset_grids(scale.turn, cleartype=self._cleartype())
+        grids = kind["grids"]
         flags = hinting_target(self.smoothing) | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         outlines = []
         for more in (ft.FT_LOAD_NO_HINTING, 0):

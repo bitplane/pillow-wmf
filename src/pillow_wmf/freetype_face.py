@@ -158,7 +158,8 @@ def _scaled_parts(face, index, composites) -> dict:
 def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
     """Load a glyph at the face's size as ``load_glyph`` does, with its components where GDI's scaler puts them.
 
-    ``composites`` are the font's, None without any, and ``grids`` what ``offset_grids`` gives. A font of ``whole``
+    ``composites`` are the font's, None without any, and ``grids`` what ``offset_grids`` gives. The copy of a font with
+    glyphs for the parts of others, see ``holding``, has instructions that round offsets to them. A font of ``whole``
     pixels per em has its instructions see the size in them.
     """
     if composites is None or not composites.components(index):
@@ -168,7 +169,7 @@ def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
     face.load_glyph(index, flags | ft.FT_LOAD_NO_HINTING)
     plain = face.glyph.outline.points
     flags = load_glyph(face, index, flags)
-    size, applied, origins = face.size, (UNROUNDED, UNROUNDED), UNROUNDED
+    size, applied, origins, ppem = face.size, (UNROUNDED, UNROUNDED), UNROUNDED, None
     scales = size.x_scale, size.y_scale
     # The control value program may turn instructions off. Then FreeType rounds no offset. Instructions may also move
     # points back to where they were, but leave a mark on them.
@@ -177,7 +178,10 @@ def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
         if whole:
             scales = tuple(fix_div(pixels << 6, face.units_per_EM) for pixels in (size.x_ppem, size.y_ppem))
             plain = _at_scales(face, index, flags, scales, plain)
-        if flags >> 16 & 15 == ft.FT_RENDER_MODE_MONO:
+        unsmoothed = flags >> 16 & 15 == ft.FT_RENDER_MODE_MONO
+        if face.num_glyphs > composites.count:
+            applied, ppem = (WHOLE, WHOLE) if unsmoothed else grids, (size.x_ppem, size.y_ppem)
+        elif unsmoothed or grids == (WHOLE, WHOLE):
             _load_rounded(face, index, flags)
             applied = WHOLE, WHOLE
         else:
@@ -188,11 +192,21 @@ def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
         moved = any(x != at for (x, _), (at, _) in zip(face.glyph.outline.points, plain, strict=True))
         if moved and composites.instructed_origin(index):
             origins = WHOLE
-    shifts = composites.contour_shifts(index, sized_offsets(*scales, applied=applied, grids=grids, origins=origins))
-    if shifts is not None and applied == (UNROUNDED, WHOLE) and grids[0] == SIXTEENTHS:
+    placing = sized_offsets(*scales, applied=applied, grids=grids, origins=origins, ppem=ppem)
+    shifts = composites.contour_shifts(index, placing)
+    if shifts is not None and grids[0] == SIXTEENTHS and (ppem or applied == (UNROUNDED, WHOLE) != grids):
         origin = fix_mul(composites.origin(index), scales[0])
         rounded = to_grid(origin, origins) - origin
-        shifts = _aligned(shifts, _moves(face.glyph.outline, [(x - rounded, y) for x, y in plain]))
+        moves = _moves(face.glyph.outline, [(x - rounded, y) for x, y in plain])
+        if ppem:
+            # Not those of the instructions that round offsets.
+            placing = sized_offsets(*scales, applied=(UNROUNDED, UNROUNDED), grids=grids, origins=origins)
+            wanted = composites.contour_shifts(index, placing) or ((0, 0),) * len(shifts)
+            moves = [
+                [move + across - all_across for move in contour]
+                for contour, (across, _), (all_across, _) in zip(moves, shifts, wanted, strict=False)
+            ]
+        shifts = _aligned(shifts, moves)
     if shifts is not None:
         shift_outline(face.glyph.outline, shifts)
     if parts:
