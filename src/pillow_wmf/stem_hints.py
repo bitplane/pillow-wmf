@@ -48,6 +48,8 @@ LATER, SHOWN = Fraction(1, 800), Fraction(3, 8)
 # A stem is thinner than its whole pixels, or samples, by this part of one at least and at most, so that its curves don't
 # reach the next.
 SPARE, MOST_SPARE = Fraction(1, 8), Fraction(5, 16)
+# The same for level stems of EMF+ text that isn't gray, and how far their edge in a zone is from the edge of the pixel.
+LEVEL_SPARE, MOST_LEVEL_SPARE, OUTER_SPARE = Fraction(1, 32), Fraction(3, 8), Fraction(1, 64)
 
 
 class Stems(NamedTuple):
@@ -251,10 +253,17 @@ class StemGrid:
             return low, high, middle - half + min(beyond, 0), middle + half + max(beyond, 0)
         whole = max(1, _nearest(width * self._parts))
         drawn = min(max(width, (whole - MOST_SPARE) / self._parts), (whole - SPARE) / self._parts)
+        emf_plus = zones is not None and zones.emf_plus
         if not self._smoothed:
             middle = Fraction(start + end) / 2
+            if emf_plus:
+                drawn = min(max(width, pixels - MOST_LEVEL_SPARE), pixels - LEVEL_SPARE)
+                if bottom is not None:
+                    middle = start + OUTER_SPARE + drawn / 2
+                elif top is not None:
+                    middle = end - OUTER_SPARE - drawn / 2
             return low, high, middle - drawn / 2, middle + drawn / 2
-        if zones is not None and zones.emf_plus:
+        if emf_plus:
             # GDI+ keeps the edge sharp that moves less.
             far = abs(high * scale - end) < abs(low * scale - start)
         # The edge that is kept sharp is that of the stem at its own width, in whose middle it lies.
