@@ -655,8 +655,7 @@ class _Syllable:
     def _last_first(self, items):
         """Put the last mark, or a non-joiner, before the signs that have a later place.
 
-        Windows moves those signs on by as many bytes as there are of them and not by as many characters, so that at
-        most the first is kept, and only in part.
+        Windows loses signs here if there are two or more to move: it counts bytes for characters. We keep them all.
         """
         script, at = self.script, len(items) - 1
         if "stressed" in self.flags and at:
@@ -671,10 +670,7 @@ class _Syllable:
                 break
             to = before
         if to < at and self.signs_at:
-            codes = bytearray("".join(items).encode("utf-32-le"))
-            codes[4 * to + 4 : 4 * to + 4 + at - to] = codes[4 * to : 4 * to + at - to]
-            codes[4 * to : 4 * to + 4] = items[at].encode("utf-32-le")
-            items[:] = codes.decode("utf-32-le")
+            items.insert(to, items.pop(at))
 
     # The glyphs.
 

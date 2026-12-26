@@ -76,6 +76,14 @@ def test_gdi_items(font_of, text, names):
     assert [advance for item in items for advance in item.advances] == [150 * (name != "space") for name in names]
 
 
+def test_signs_before_a_late_mark_are_kept(font_of):
+    """Windows loses the tippi here, and we don't."""
+    face, names = font_of("every")
+    text = "\u0a30\u0a3e\u0a70\u200c"
+    shaped, _ = gdi_indic.glyphs(SimpleNamespace(cmap=face.cmap), face.script_shaper("gur2"), text, "gur2")
+    assert {"u0A30", "u0A3E", "u0A70"} <= {names[glyph.glyph] for glyph in shaped}
+
+
 @pytest.mark.parametrize("rule, sign", [("sub I' lookup NESTED M;", "I"), ("sub I' lookup NESTED M' P';", "I.wide")])
 def test_nested_rules_end_with_the_glyphs_of_the_outer_one(load_script, rule, sign):
     """Noto Sans Gujarati has a wide sign for m-pi this way, which Windows doesn't draw, as the rule only takes two."""
