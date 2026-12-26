@@ -28,7 +28,7 @@ from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import arc_lines, bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
+from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
 from ..postscript_outline import LARGE, PlainOutline, bent_lines, reaches_a_row, stem_darkening
 from ..stem_hints import StemHints
 from .outline import Builder, Outline
@@ -75,6 +75,11 @@ def enlarged(linear: Linear, units_per_em: int) -> Linear | None:
     down = floor((2 << 16) / units_per_em + 0.5)
     across = floor(down * abs(m11) / abs(m22) + 0.5)
     return (across if m11 >= 0 else -across) / 65536, 0.0, 0.0, (down if m22 >= 0 else -down) / 65536
+
+
+def _entry(numerator: int, denominator: int) -> int:
+    """The entry of a matrix in 16.16: a quotient to the nearest whole number."""
+    return (2 * numerator // denominator + 1) // 2
 
 
 def _aligned(linear: Linear) -> bool:
@@ -388,7 +393,7 @@ class GlyphSource(OutlineFont):
         strengths = (round(64 * FINER * strength) for strength in self._axis_strengths())
         clockwise = turned_clockwise(contours)
         return [
-            arc_lines([((Fraction(x, FINER), Fraction(-y, FINER)), on) for x, y, on in contour], self.pieces)
+            self._lines([((Fraction(x, FINER), Fraction(-y, FINER)), on) for x, y, on in contour])
             for contour in thicken(contours, *strengths, clockwise=clockwise)
         ]
 
@@ -479,8 +484,13 @@ class GlyphSource(OutlineFont):
             if bold:
                 # Its curves are lines before it gets bolder.
                 pixels = Fraction(max(1, width >> 10), self.units_per_em)
+                across, down = self.smoothing.samples
                 lines = [
-                    [(x * pixels, y, on) for (x, y), on in contour] for contour in raw_contours(plain, self.pieces)
+                    [
+                        (x / across, -y / down, on)
+                        for (x, y), on in self._lines(((x * pixels * across, -y * down), on) for (x, y), on in contour)
+                    ]
+                    for contour in raw_contours(plain, 0)
                 ]
                 moved = self._bolder(lines)
                 points = [(x / pixels, y) for x, y, _ in chain.from_iterable(moved)]
@@ -503,7 +513,7 @@ class GlyphSource(OutlineFont):
         if plain is None or len(plain.points) != len(outline.points):
             return advance, outline, None
         if self._stems_move():
-            moved, up = self._with_stems(index, plain, width, height), Fraction(height, self.units_per_em << 10)
+            moved, up = self._with_stems(index, plain, width, height), 64 * self._sample_scales(width, height)[1]
             # Letters that they leave alone need the rounding that FreeType gives them, or an edge on the centres of
             # pixels paints them.
             if moved.points != plain.points:
@@ -517,6 +527,10 @@ class GlyphSource(OutlineFont):
         xx, xy, yx, yy = self._leaned()
         size = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
         return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
+
+    def _lines(self, contour):
+        """A contour in 64ths of samples, y down, with lines for its cubic arcs."""
+        return bent_lines(contour, self._pixels_up() * self.smoothing.down)
 
     def _exact(self, index: int) -> PlainOutline | None:
         """The outline of a PostScript glyph, in 26.6 pixels that are not rounded, with its stems moved."""
@@ -536,18 +550,22 @@ class GlyphSource(OutlineFont):
         return plain._replace(points=self._placed(plain.points, width, height, turn, hinted=False))
 
     def _with_stems(self, index: int, plain: PlainOutline, width: int, height: int) -> PlainOutline:
-        """A PostScript outline in font units, its stems moved as in GDI's text, with samples of ClearType as pixels."""
-        gray = self.smoothing is Smoothing.GRAY
-        scales = (
-            Fraction(em * (1 if gray else samples), self.units_per_em << 16)
-            for em, samples in zip((width, height), self.smoothing.samples, strict=True)
-        )
+        """A PostScript outline in font units, its stems moved as in GDI's text, with samples across as pixels."""
+        across, down = self._sample_scales(width, height)
         touched = self._touched() and not self.embolden
-        moved = self.stem_hints.fitted(index, plain, *scales, smoothed=gray, emf_plus=True, touched=touched)
-        if self.oblique or gray:
-            # Stems that lean don't stand between samples, and gray ones stay where they are.
+        gray = self.smoothing is Smoothing.GRAY
+        moved = self.stem_hints.fitted(
+            index, plain, across, down, smoothed=gray, emf_plus=True, touched=touched, centred=self._touched()
+        )
+        if self.oblique:
+            # Stems that lean don't stand between samples.
             return moved._replace(points=[(x, y) for (x, _), (_, y) in zip(plain.points, moved.points, strict=True)])
         return moved
+
+    def _sample_scales(self, width: int, height: int) -> tuple[Fraction, Fraction]:
+        """The samples across and the pixels up that a font unit takes, in an em of so many pixels in 16.16."""
+        units, (across, down) = self.units_per_em, self.smoothing.samples
+        return Fraction(_entry(width * across, units), 0x10000), Fraction(_entry(height * down, units), down << 16)
 
     def _stems_move(self) -> bool:
         """Whether the font's hints move the stems of level PostScript letters."""
@@ -568,7 +586,7 @@ class GlyphSource(OutlineFont):
         units = self.units_per_em << 16
 
         def entry(part: int, em: int, samples: int) -> int:
-            return (2 * part * em * samples // units + 1) // 2
+            return _entry(part * em * samples, units)
 
         axes = [
             (
@@ -601,7 +619,7 @@ class GlyphSource(OutlineFont):
             halved = self.postscript and not bold and not cubic
             contours = raw_contours(outline, 0 if cubic or halved else self.pieces)
             contours = [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
-            return [bent_lines(contour) for contour in contours] if halved else contours
+            return list(map(self._lines, contours)) if halved else contours
         _, contours, _ = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 

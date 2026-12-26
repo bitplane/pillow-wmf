@@ -98,6 +98,7 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
+from stem_font import FAMILY as BARS
 from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
@@ -1924,6 +1925,25 @@ def postscript_smooth(sheet):
         y += max(sizes) * 6 // 5 + 1
 
 
+def postscript_hints(sheet):
+    """Letters with PostScript outlines whose stems have hints, and round ones, in each kind of smoothing."""
+    lines = (
+        (BARS, "H6", SMOOTH, (12, 17, 21, 25), 0),
+        (BARS, "H6", CLEAR, (13, 18, 22, 24), 0),
+        (BARS, "D4", SMOOTH, (15, 20), FontStyle.BOLD),
+        (CFF, "C", SMOOTH, (9, 12, 14, 22, 32), 0),
+        (CFF, "C", CLEAR, (11, 16, 23, 30), 0),
+    )
+    y = 1
+    for family, text, hint, sizes, style in lines:
+        sheet.hint(hint)
+        x = 1
+        for size in sizes:
+            sheet.string(text, (x, y, 0, 0), float(size), style=style, family=family, **TIGHT)
+            x += size * len(text) * 3 // 4 + 4
+        y += max(sizes)
+
+
 def devanagari(sheet):
     """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
 
@@ -2936,6 +2956,7 @@ SHEETS = {
     "arabic-numbers": arabic_numbers,
     "thai": thai,
     "lao": lao,
+    "postscript-hints": postscript_hints,
     "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,
     "indic": indic,
