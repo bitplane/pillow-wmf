@@ -199,7 +199,7 @@ def encoded(text, charset):
 def output(api, dc, variant, text, data):
     """Draw a run as the variant says; ExtTextOut's result."""
     x, y = ORIGIN
-    count = len(text)
+    count = len(text.encode("utf-16-le")) // 2
     api.SetBkMode(dc, TRANSPARENT if variant == "transparent" else OPAQUE)
     api.SetBkColor(dc, 0xC0C0C0)
     api.SetTextCharacterExtra(dc, 1 if variant == "extra" else 0)
@@ -244,7 +244,7 @@ def measure(api, dc, fields, text, data):
     return result
 
 
-def recorded(api, reference, fields, variant, text, data):
+def recorded(api, reference, fields, variant, text, data, read=records):
     dc = check(api.CreateEnhMetaFileW(reference, None, None, None), "CreateEnhMetaFileW")
     font, previous = select_font(api, dc, fields)
     try:
@@ -257,7 +257,7 @@ def recorded(api, reference, fields, variant, text, data):
         length = api.GetEnhMetaFileBits(metafile, 0, None)
         buffer = ctypes.create_string_buffer(length)
         api.GetEnhMetaFileBits(metafile, length, buffer)
-        return records(buffer.raw)
+        return read(buffer.raw)
     finally:
         api.DeleteEnhMetaFile(metafile)
 

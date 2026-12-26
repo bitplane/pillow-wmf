@@ -102,6 +102,7 @@ PROBES = {
             "missing-hangul": ("--hangul",),
         },
     ),
+    **_family("probe-windows-helper-fonts.py", "helper-fonts", {"helper-fonts": ()}),
     **_family("probe-windows-letter-sizes.py", "letter-sizes", {"letter-sizes": (), "letter-pages": ("--pages",)}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),
     **_family(
