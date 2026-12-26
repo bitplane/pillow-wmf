@@ -160,7 +160,8 @@ def _presented(source: _Source, format: int | None, offset: int, size: int, exte
     """The data of an OLE presentation of a clipboard format. Its extent is in 0.01 mm, and upside down in OLE 1."""
     pict = MetafilePict(MM_ANISOTROPIC, *map(abs, extent))
     if format == CF_ENHMETAFILE:
-        return _emf(source, offset, size)
+        # Excel also keeps the WMF there that Windows makes of an EMF.
+        return _emf(source, offset, size) or _wmf(source, offset, size, pict)
     if format == CF_METAFILEPICT:
         return _wmf(source, offset, size, pict)
     if format is NAMED:

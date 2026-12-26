@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import TYPE_CHECKING, BinaryIO
 
-from . import compound_file, compressed, document_pictures, unpacking, wrapped
+from . import compound_file, compressed, document_pictures, unpacking, visio, wrapped
 from .binary import Limits, ResourceLimitError
 from .constants import MM_ANISOTROPIC
 from .emf import loader as emf_loader
@@ -135,6 +135,10 @@ class _Search:
             data = self._take(stream.read(self._left + 1))
         elif _BIFF.match(data):
             data = _records(data)
+        elif data.startswith(visio.SIGNATURE):
+            for content in visio.streams(data, self._left):
+                yield from self.inside(content, place, depth + 1)
+            return
         self._archives.pop(depth + 1, None)
         at = 0
         if found := wrapped.inside(data):

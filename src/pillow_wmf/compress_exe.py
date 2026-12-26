@@ -49,11 +49,11 @@ def unpack(source: Source) -> Iterator[bytes]:
     if not header.startswith(KWAJ):
         old = header.startswith(SZ)
         source.give_back(header[SZ_HEADER if old else SZDD_HEADER :] + source.piece())
-        return _lzss(source, SZ_START if old else SZDD_START)
+        return lzss(source, SZ_START if old else SZDD_START)
     _, method, offset, _ = KWAJ_HEADER.unpack(header)
     source.take(offset - len(header))
     if method == LZSS:
-        return _lzss(source, SZ_START)
+        return lzss(source, SZ_START)
     if method == HUFFMAN:
         return _huffman(source)
     if method == MSZIP:
@@ -65,8 +65,9 @@ def _inverted(piece: bytes) -> bytes:
     return piece.translate(bytes(range(255, -1, -1)))
 
 
-def _lzss(source: Source, start: int) -> Iterator[bytes]:
-    out, data = bytearray(SPACES), b""
+def lzss(source: Source, start: int, window: bytes = SPACES) -> Iterator[bytes]:
+    """Undo LZSS, with what the window of 4096 bytes has at first and where in it the first byte goes."""
+    out, data = bytearray(window), b""
     pieces = source.pieces()
     place = start  # Of the start of ``out`` in the window.
     more = True

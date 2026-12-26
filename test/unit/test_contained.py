@@ -115,6 +115,37 @@ def mailed(text):
     return pack("<II4sI", len(packed) + 12, len(text), b"LZFu", 0) + packed
 
 
+def drawing(data, old=False, piece=40):
+    """A drawing of Visio with the data twice, in pieces: as streams that pointers in another lead to, and as chunks."""
+    body = b"Visio (TM) Drawing\r\n".ljust(26, b"\0") + pack("<HII", 5 if old else 11, 0, 0) + bytes(18)
+
+    def add(content):
+        """Pack a stream, as literals alone, and give the start and the size of it."""
+        nonlocal body
+        content = bytes(4) + content
+        start = len(body)
+        body += b"".join(b"\xff" + content[at : at + 8] for at in range(0, len(content), 8))
+        return start, len(body) - start
+
+    def pointer(kind, start, length, format):
+        if old:
+            return pack("<HHIII", kind, format, 0, start, length)
+        return pack("<IIIIH", kind, 0, start, length, format)
+
+    pieces = [data[at : at + piece] for at in range(0, len(data), piece)]
+    heads = [
+        pack("<HHII", 0x1F, n, 0, len(part)) if old else pack("<4IHB", 0x1F, n, 0, len(part), 3, 84)
+        for n, part in enumerate(pieces)
+    ]
+    chunks = add(TEXT + b"".join(head + part for head, part in zip(heads, pieces, strict=True)) + TEXT)
+    # The first pointer leads to the start of the file, and the last to the first stream again.
+    pointers = [pointer(0x15, 0, 99, 0xD0), *(pointer(0x1F, *add(part), 0x46) for part in pieces)]
+    pointers += [pointer(0x15, *chunks, 0xD2)] * 2
+    count = pack("<H", len(pointers)) if old else pack("<II", len(pointers), 0)
+    table = add((bytes(130) if old else pack("<I", 140).ljust(140, b"\0")) + count + b"".join(pointers))
+    return body[:36] + pointer(0x14, *table, 0x52).ljust(18, b"\0") + body[54:]
+
+
 def before(data, size, field, pict):
     """The header of ``size`` bytes that Word and Write put before a WMF, which says its own size at ``field``."""
     header = bytearray(size)
@@ -158,6 +189,8 @@ ANY = {
         rtf(rb"{\object\objemb{\*\objdata " + digits(embedding(b"", data)) + b"}{\\result none}}"),
         [""],
     ),
+    "a drawing of Visio": lambda data: (compound({"VisioDocument": drawing(data)}), ["VisioDocument"] * 2),
+    "a drawing of Visio 5": lambda data: (compound({"VisioDocument": drawing(data, old=True)}), ["VisioDocument"] * 2),
     "a mail of Outlook": lambda data: (
         compound({"__substg1.0_10090102": mailed(rtf(rb"{\pict\emfblip " + digits(data) + b"}"))}),
         ["__substg1.0_10090102"],
