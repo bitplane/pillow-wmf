@@ -1,8 +1,8 @@
 """Kana with a mark that a font lacks, and letters that a bitmap or vector font has as its default, as Windows drew them.
 
-Control characters that a bitmap or vector font lacks are here, too. Left out are texts that Windows drew in part with
-fonts of its own, those turned by 30 degrees that are a pixel off, and soft hyphens from right to left or in turned
-vector text.
+Control characters that a bitmap or vector font lacks are here, too, and Hangul, which Windows lays out with a shaper
+of its own also in a font that has all of it. Left out are texts that Windows drew in part with fonts of its own, and
+those turned by 30 degrees that are a pixel off.
 """
 
 import gzip
@@ -12,6 +12,7 @@ from pathlib import Path
 from re import findall
 
 import missing_control_cases
+import missing_hangul_cases
 import missing_kana_cases as cases
 import pytest
 from missing_accent_cases import SIDE, parts
@@ -21,10 +22,11 @@ from pillow_wmf import Font, FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.constants import OPAQUE
 from pillow_wmf.objects import FontRequest, UnicodeText
+from pillow_wmf.system_fonts import SystemFontCollection
 
-NATIVE, CONTROLS = (
+NATIVE, CONTROLS, HANGUL = (
     json.loads(gzip.decompress((Path(__file__).parent / f"missing_{name}.json.gz").read_bytes()))
-    for name in ("kana", "controls")
+    for name in ("kana", "controls", "hangul")
 )
 LEVELS = {"#": b"\0", ".": b"\x80", " ": b"\xff"}
 CENTER = SIDE // 2
@@ -61,6 +63,13 @@ def fonts(tmp_path_factory):
 @pytest.fixture(scope="module")
 def control_fonts(tmp_path_factory):
     return _collections(missing_control_cases, "signs", tmp_path_factory.mktemp("fonts"))
+
+
+@pytest.fixture(scope="module")
+def hangul_fonts():
+    asked = missing_hangul_cases
+    own = [*asked.fonts().values(), *asked.stand_ins().values(), *asked.beside("marks").values()]
+    return FontCollection(map(FontFace, own))
 
 
 def _context(fonts, family, vertical=False, turn="level", asked=cases):
@@ -118,28 +127,62 @@ def test_the_letters_of_another_font_stand_where_windows_puts_them(stand_in, nat
     assert not wrong
 
 
-@pytest.mark.parametrize(
-    ("stand_in", "family", "turn", "native"),
-    [
-        pytest.param(key[0], key[1], key[3], [*rows], id=" ".join((key[0], key[1], key[3])))
-        for key, rows in groupby(CONTROLS, lambda row: row[:4])
-    ],
-)
-def test_control_characters_that_a_bitmap_or_vector_font_lacks(stand_in, family, turn, native, control_fonts):
-    asked, wrong = missing_control_cases, []
-    for *_, name, alignment, bounds, rest, advances in native:
-        text, widths, *breaks = asked.TEXTS[name]
-        context = _context(control_fonts[stand_in], family, turn=turn, asked=asked)
+def _differing(asked, fonts, native):
+    """The texts whose advances or picture are not those of Windows."""
+    wrong = []
+    for _, family, vertical, turn, name, alignment, bounds, rest, advances in native:
+        text, widths, *spacing = asked.TEXTS[name]
+        context = _context(fonts, family, vertical, turn, asked=asked)
         context.set_text_alignment(alignment)
-        if breaks:
-            context.set_text_justification(*breaks[0])
+        if spacing:
+            context.set_text_justification(*spacing[0])
+            context.set_text_character_extra(*spacing[1:] or (0,))
         at = 0 if asked.TURNS[turn][1] else CENTER
         given = {"advances": widths} if widths else {}
         measured = context.measure_text({"x": at, "y": at, "text": UnicodeText(text), "options": 0, **given})[1]
         context.ext_text_out(at, at, UnicodeText(text), options=0, **given)
         if [*measured] != advances or not _agrees(context.image.convert("L").tobytes(), bounds, rest):
             wrong.append((name, alignment))
-    assert not wrong
+    return wrong
+
+
+@pytest.mark.parametrize(
+    ("stand_in", "native"),
+    [
+        pytest.param(key[0], [*rows], id=" ".join((key[0], key[1], key[3])))
+        for key, rows in groupby(CONTROLS, lambda row: row[:4])
+    ],
+)
+def test_control_characters_that_a_bitmap_or_vector_font_lacks(stand_in, native, control_fonts):
+    assert not _differing(missing_control_cases, control_fonts[stand_in], native)
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        pytest.param([*rows], id="@" * key[2] + f"{key[1]} {key[3]}")
+        for key, rows in groupby(HANGUL, lambda row: row[:4])
+    ],
+)
+def test_hangul_is_laid_out_by_its_shaper(native, hangul_fonts):
+    assert not _differing(missing_hangul_cases, hangul_fonts, native)
+
+
+@pytest.mark.parametrize("text", ["\uac00B", "\uac00\u0301B", "\u1112\u119e\u11abB"])
+def test_another_font_draws_hangul_where_that_of_windows_is_not_there(text, tmp_path):
+    asked = missing_hangul_cases
+    family = f"{asked.NAME} Bare Level"
+    own, other = asked.fonts()[family], asked.beside("marks")[asked.HANGUL]
+    windows, others = (name.encode("utf-16-be") for name in ("Malgun", "Others"))
+    pictures = []
+    for number, data in enumerate((own, other.replace(windows, others))):
+        (tmp_path / f"{number}.ttf").write_bytes(data)
+        fonts = SystemFontCollection(paths=[*tmp_path.iterdir()])
+        context = _context(fonts, family, asked=asked)
+        context.ext_text_out(20, 20, UnicodeText(text), options=0)
+        pictures.append(context.image.tobytes())
+    assert pictures[0] != pictures[1]
+    assert "Others Gothic" in {one.selected for one in fonts.substitutions}
 
 
 @pytest.mark.parametrize("name", ["beside", "marked"])

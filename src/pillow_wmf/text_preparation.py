@@ -6,9 +6,10 @@ import math
 from dataclasses import replace
 from itertools import chain
 
+from .bitmap_font import is_control
 from .borrowed_fonts import borrowed_fonts
 from .budget import charge_bitmap_work, hold_memory
-from .complex_text import ComplexRun, has_complex, lacking, takes_letters, takes_signs
+from .complex_text import ComplexRun, Strike, has_complex, lacking, takes_letters, takes_signs
 from .constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -213,6 +214,7 @@ class TextPreparation(LanguagePackText):
             has_complex(characters, face, explicit)
             or takes_signs(characters, request, face, self.fonts)
             or takes_letters(characters, request, face, self.fonts)
+            or self._takes_default(characters, request, face)
         )
         if self.borrowing and language_pack:
             borrowed = borrowed_fonts(self, run, reversed_reading, analysed, shaped)
@@ -344,6 +346,13 @@ class TextPreparation(LanguagePackText):
             for values in (advances, rises)
         )
         return decoded.text, None, advances, rises
+
+    def _takes_default(self, characters, request, face):
+        """Whether a text has letters that a bitmap or vector font lacks, among them its default character."""
+        if face.outline or not face.scripted:
+            return False
+        found = Strike(self, self._logical_font(request, face), face).cmap
+        return not all(is_control(one) or ord(one) in found for one in characters)
 
     def _complex_text(self, args, run, reversed_reading):
         """Lay out a run that needs shaping. It takes the DC's own font and alignment; its parts map them."""

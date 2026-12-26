@@ -96,6 +96,8 @@ class Item:
     in a call of its own whatever lies beside it. One is ``ruled`` whose
     letters need no layout but have rules in the face. Those of ``openings``
     are glyphs that open a cluster again, as a rule made them of its first.
+    The glyphs of a ``rigid`` item, Hangul of a vertical font, keep their
+    widths under explicit advances, and what follows stands after ``reach``.
     """
 
     backward: bool
@@ -116,6 +118,8 @@ class Item:
     alone: bool = False
     ruled: bool = False
     openings: list = ()
+    rigid: bool = False
+    reach: int | None = None
 
     def __post_init__(self):
         if self.trailing is None:

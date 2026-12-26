@@ -95,7 +95,12 @@ PROBES = {
     **_family(
         "probe-windows-missing-accents.py",
         "missing-accents",
-        {"missing-accents": (), "missing-kana": ("--kana",), "missing-controls": ("--controls",)},
+        {
+            "missing-accents": (),
+            "missing-kana": ("--kana",),
+            "missing-controls": ("--controls",),
+            "missing-hangul": ("--hangul",),
+        },
     ),
     **_family("probe-windows-letter-sizes.py", "letter-sizes", {"letter-sizes": (), "letter-pages": ("--pages",)}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),
