@@ -171,6 +171,7 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-synthetic",
         "-upright-lean",
         "-upright-smooth",
+        "-postscript-hints",
         "-postscript-smooth",
         "-ink-turned",
         "-turned-bold",

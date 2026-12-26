@@ -164,6 +164,7 @@ STRING_FONTS = [
         "fine-oblique.ttf",
         "fine-bold-italic.ttf",
         "layout-rounded.ttf",
+        "bars.otf",
         "cff.otf",
         "cff-stems.otf",
         "direction-curves.otf",
