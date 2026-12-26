@@ -42,7 +42,7 @@ LETTERS = "".join(map(chr, range(33, 127)))
 LINE = "Hamburgefonstiv 0123 Bold & quick"
 # Letters with curves, for larger sizes of some fonts. From 100 pixels smoothed ones cover all that they touch.
 CURVED = "S8a&"
-LARGER = 30, 34, 40, 46, 49, 51, 54, 60, 70, 84, 98, 99, 100, 101, 120, 150
+LARGER = 30, 34, 40, 46, 49, 51, 54, 60, 70, 84, 98, 99, 100, 101, 104, 108, 112, 116, 120, 150, 200
 SIZE = 640, 300
 
 
