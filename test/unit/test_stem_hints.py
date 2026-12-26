@@ -1,6 +1,7 @@
 """Where the stems go that the hints of PostScript outlines name. What letters of bars.otf look like is from Windows."""
 
 import pickle
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -268,6 +269,19 @@ def test_very_many_stems_are_not_compared_with_each_other():
     assert len(few._overlaps) == 6
 
 
+@pytest.mark.parametrize(
+    ("above", "expected"),
+    [
+        ((200, 380), [-0.007, 2.166, 2.166, 4.007]),  # They would overlap by a sample, but do not in the font.
+        ((260, 440), [-0.007, 2.166, 2.835, 5.007]),
+        ((170, 350), [-0.007, 2.166, 1.993, 4.165]),  # These do in the font too.
+    ],
+)
+def test_a_stem_begins_no_lower_than_the_one_before_it_ends(above, expected):
+    moved = StemGrid([(0, 180), above], round(12 * UNIT / 1000), None, (), (), True)
+    assert [stem for edges in moved._stems for stem in map(float, edges[2:])] == pytest.approx(expected, abs=0.01)
+
+
 def test_three_equal_stems_stay_evenly_spaced():
     stems = (0, 100), (230, 330), (460, 560)
     assert grid(stems, 14)(0, 230, 460) == [0, 3, 7]
@@ -364,6 +378,19 @@ def test_thin_letters_of_cleartype_are_higher_by_the_least_usual_width(zone, wid
 )
 def test_stems_keep_their_width_in_letters_that_paint_every_pixel_they_touch(stem, edges):
     moved = StemGrid([stem], round(20 * UNIT / 1000), ZONES, (), (), False, touched=True)
+    assert [moved(edge) * 20 / 1000 for edge in stem] == pytest.approx(edges, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("stem", "edges"),
+    [
+        ((0, 80), [1 / 64, 1.641]),  # Next to the edge that is in a zone,
+        ((620, 700), [13.359, 15 - 1 / 64]),  # which thin letters have a pixel higher,
+        ((300, 380), [6.1875, 7.8125]),  # and in the middle of their pixels where no zone is.
+    ],
+)
+def test_level_stems_of_emf_plus_begin_at_the_edge_in_a_zone(stem, edges):
+    moved = StemGrid([stem], round(20 * UNIT / 1000), replace(ZONES, emf_plus=True), (), (), False)
     assert [moved(edge) * 20 / 1000 for edge in stem] == pytest.approx(edges, abs=0.01)
 
 
