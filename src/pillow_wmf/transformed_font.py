@@ -444,7 +444,10 @@ class TransformedFont(OutlineFont):
         ones nearest to the bounds of what the font's box holds of the glyph's own."""
         (left, right), (bottom, top) = self.turned.level.ink_spans[index], self.turned.level.ink_heights[index]
         first, low, last, high = self.bounds
-        corners = [(x, y) for x in (max(left, first), min(right, last)) for y in (max(bottom, low), min(top, high))]
+        left, bottom, right, top = max(left, first), max(bottom, low), min(right, last), min(top, high)
+        if left >= right or bottom >= top:
+            return [(0, 0, inf)] * 2
+        corners = [(x, y) for x in (left, right) for y in (bottom, top)]
         box = []
         for (p, q), by in zip(batched(self._glyph_matrix(index), 2), self._shift(index), strict=True):
             edges = [p * x + q * y + by for x, y in corners]
@@ -719,7 +722,8 @@ class TransformedFont(OutlineFont):
             return None
         _, contours, _ = self._device_contours(index)
         run = hypot(a, c)
-        excess = 0
+        # The bitmap has the rows and columns that simulated bold adds past the font's box, though nothing shows there.
+        excess, bold = 0, self._strength() if self.embolden else 0
         for axis, ((low, high, _), (_, edge), along) in enumerate(
             zip(self.bitmap_box(index), self._cell_box(index), (a, c), strict=True)
         ):
@@ -727,7 +731,7 @@ class TransformedFont(OutlineFont):
                 continue
             values = [point[axis] for contour in contours for point, _ in contour]
             first, last = (min(values) + 31) // 64, (max(values) + 32) // 64
-            past = min(last, high) + self._raised(index, axis, first, low) - edge - PAST_CELL
+            past = min(last, high + bold) + self._raised(index, axis, first, low) - edge - PAST_CELL
             excess = max(excess, past * run / abs(along))
         start, end = self.ink(index)
         excess = half_away(16 * excess)
