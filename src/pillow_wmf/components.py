@@ -26,7 +26,7 @@ from fractions import Fraction
 from itertools import islice
 from math import floor, isqrt
 
-from .font_scaler import fix_mul
+from .font_scaler import fix_div, fix_mul
 
 ARGS_ARE_WORDS, ARGS_ARE_XY, ROUND_XY = 0x1, 0x2, 0x4
 SCALE, MORE, TWO_SCALES, MATRIX = 0x8, 0x20, 0x40, 0x80
@@ -401,11 +401,16 @@ class Placing:
     grids: tuple[int, int]
     # The step that FreeType rounds a glyph's origin to.
     origins: int = UNROUNDED
+    # What instructions take an offset for that they round: they move the part as far as that changes this.
+    taken: Callable[[int, int], tuple[int, int]] | None = None
 
     def __call__(self, component: Component) -> Offset:
-        applied, placed = self.scale(*component.offset())
+        offset = component.offset()
+        applied, placed = self.scale(*offset)
         if component.flags & ROUND_XY:
-            applied, placed = map(to_grid, applied, self.applied), map(to_grid, placed, self.grids)
+            taken = applied if self.taken is None else self.taken(*offset)
+            applied = (at + to_grid(x, step) - x for at, x, step in zip(applied, taken, self.applied, strict=True))
+            placed = map(to_grid, placed, self.grids)
         return *applied, *placed
 
     def origin(self, origin: int) -> tuple[int, int, int]:
@@ -423,19 +428,30 @@ def sized_offsets(
     applied: tuple[int, int],
     grids: tuple[int, int] = (WHOLE, WHOLE),
     origins: int = UNROUNDED,
+    ppem: tuple[int, int] | None = None,
 ) -> Placing:
     """Where FreeType and GDI put a component, in 26.6, for a glyph that FreeType loads at a size of 16.16 scales.
 
     ``applied`` are the steps that FreeType rounded it to across the em and
     down it, and ``grids`` GDI's, as for ``scaled_offsets``. ``origins`` is the
-    step that FreeType rounded the glyph's origin to.
+    step that FreeType rounded the glyph's origin to. With ``ppem``, the whole
+    pixels per em across and down, instructions rounded the offset: FreeType
+    scales their control values by the larger scale and the ratio of these.
     """
 
     def scaled(x, y):
         place = fix_mul(x, x_scale), fix_mul(y, y_scale)
         return place, place
 
-    return Placing(scaled, applied, grids, origins)
+    if ppem is None or x_scale == y_scale:
+        return Placing(scaled, applied, grids, origins)
+    larger = x_scale if ppem[0] >= ppem[1] else y_scale
+    ratios = [fix_div(size, max(ppem)) for size in ppem]
+
+    def taken(x, y):
+        return fix_mul(fix_mul(x, larger), ratios[0]), fix_mul(fix_mul(y, larger), ratios[1])
+
+    return Placing(scaled, applied, grids, origins, taken)
 
 
 def scaled_offsets(scale: Callable[[int, int], tuple[int, int]], *, grids: tuple[int, int] = (WHOLE, WHOLE)) -> Placing:

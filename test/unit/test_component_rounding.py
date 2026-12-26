@@ -7,10 +7,11 @@ from pathlib import Path
 import freetype as ft
 import pytest
 
-from pillow_wmf import FontFace
+from pillow_wmf import FontFace, font_queries
 from pillow_wmf.components import UNROUNDED, WHOLE, shift_outline, sized_offsets
 from pillow_wmf.emfplus.glyphs import GlyphSource, Smoothing
 from pillow_wmf.freetype_face import FREETYPE, Face
+from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
 NAMES = "accent", "accent-whole", "accent-native"
@@ -36,6 +37,13 @@ def interpreter(version):
             yield
         finally:
             ft.FT_Property_Set(library, *name, byref(usual))
+
+
+def rounds_already() -> bool:
+    """Whether the older interpreter is at work."""
+    version = c_uint()
+    assert not ft.FT_Property_Get(ft.get_handle(), b"truetype", b"interpreter-version", byref(version))
+    return version.value == 35
 
 
 def drawn(name, characters, qualities, smoothings) -> dict:
@@ -70,7 +78,9 @@ def test_unsmoothed_accents_are_the_same_where_freetype_rounds_across(kinds, nam
 
 @pytest.mark.skipif(ft.version() >= (2, 14), reason="FreeType rounds these offsets itself")
 def test_smoothed_accents_are_the_same_where_freetype_rounds_across(monkeypatch, kinds):
-    """From 2.14 on it does so for a font whose instructions work across in ClearType."""
+    """From 2.14 on it does so for a font whose instructions work across in ClearType, unless they can round offsets."""
+    # As for variable fonts.
+    monkeypatch.setattr(font_queries, "holding", lambda *_: ({}, [], []))
     load, composites = Face.load_glyph, FontFace.from_path(FONTS / "accent-native.ttf").composites
     rounded = []
 
@@ -79,7 +89,7 @@ def test_smoothed_accents_are_the_same_where_freetype_rounds_across(monkeypatch,
         smoothed = flags >> 16 & 15 != ft.FT_RENDER_MODE_MONO
         with interpreter(35) if hinted and not smoothed else nullcontext():
             load(self, index, flags)
-        if hinted and smoothed:
+        if hinted and smoothed and not rounds_already():
             scales = self.size.x_scale, self.size.y_scale
             shifts = composites.contour_shifts(
                 index, sized_offsets(*scales, applied=(UNROUNDED, WHOLE), grids=(WHOLE, WHOLE))
@@ -121,3 +131,28 @@ def test_accents_are_rounded_before_the_instructions_of_their_letter_run(kinds, 
     assert places(kinds, name, "quarter", 3) == [(x + 16, y + 16) for x, y in ROUNDED]
     # At 18 pixels to the em the font turns its instructions off.
     assert places(kinds, name, "quarter", 3, em=18) == places(kinds, name, "none", 3, em=18)
+
+
+@pytest.mark.parametrize("letters", ["far", "far-whole"])
+def test_offsets_in_stretched_text_are_rounded_from_their_exact_place(kinds, letters):
+    """FreeType's instructions see a width of whole pixels, 17 to the em here, not the 17.4 that letters are drawn at."""
+    face = FontFace.from_path(FONTS / "accent.ttf")
+    font = face.realize(Font(height=-20, width=8, quality=5), (1, 1))
+    places = []
+    for letter in kinds[letters]:
+        font._load_placed(face.cmap[ord(letter)], font._target)
+        places.append(font.font.glyph.outline.points[4][0])
+    assert font.font.size.x_ppem == 17
+    # The point is 178/64 across in the accent itself.
+    assert [x - 178 for x in places] == [964, 968, 980, 984]
+
+
+def test_emfplus_letters_run_their_instructions_as_cleartype_does():
+    """Also in gray, and not without smoothing."""
+    face, em = FontFace.from_path(FONTS / "accent.ttf"), 20 * 0x10000
+    copies = {
+        smoothing: GlyphSource.create(face, (em, 0, 0, em), 20, smoothing=smoothing)._instructed_as_cleartype()
+        for smoothing in Smoothing
+    }
+    assert copies[Smoothing.NONE] is None
+    assert copies[Smoothing.GRAY] == copies[Smoothing.CLEAR_TYPE] is not None

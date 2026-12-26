@@ -1,7 +1,7 @@
 """Font faces: their bytes, what GDI reads from their tables, and their realization at a size."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -469,7 +469,7 @@ class FontFace:
         return self._answered[key]
 
     @property
-    def programs(self):
+    def programs(self) -> Callable[..., bytes | None] | None:
         """``answered`` for glyphs that instructions fit after ``TransformedFont`` scales them; None without any."""
         return self.answered if self.hinted and self.truetype else None
 
