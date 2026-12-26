@@ -31,8 +31,8 @@ PAPER = 0xC0E0F0, 0xF0D0C0
 IDEOGRAPH, TEXT = "\u4e00", "\u4e00A"
 
 
-def _font(slot, family, height, width=0, *, charset=1, weight=400, quality=3, **style):
-    name = f"@{family}".encode("utf-16-le").ljust(64, b"\0")
+def _font(slot, family, height, width=0, *, charset=1, weight=400, quality=3, vertical=True, **style):
+    name = f"{'@' * vertical}{family}".encode("utf-16-le").ljust(64, b"\0")
     logfont = LogFont(
         height=height, width=width, weight=weight, charset=charset, quality=quality, face_name=name, **style
     )
@@ -237,6 +237,79 @@ BOXED = (
 )
 
 
+# The place in its own quarter of the page, height, angle and text of large letters in simulated bold, which are drawn
+# smaller to leave room for it.
+BOLD = (
+    (2, 2, 52, 0, IDEOGRAPH),
+    (2, 62, 60, 900, IDEOGRAPH),
+    (62, 62, 104, 1800, IDEOGRAPH),
+    (62, 2, 60, 2700, IDEOGRAPH),
+)
+# The place in its own cell, font, whether that is the vertical face, height, angle and text of what begins before its
+# cell. A text of one kind has paper there, others not: a sign before a letter is of another kind, a space after it not.
+# The last are in simulated bold and off the axes, then cut to a box that begins inside the em.
+PIECES = (
+    (4, 2, OVER, False, 20, 0, IDEOGRAPH),
+    (4, 2, OVER, False, 14, 0, IDEOGRAPH * 2),
+    (4, 2, OVER, False, 14, 0, COMMA + IDEOGRAPH),
+    (4, 2, OVER, False, 20, 0, IDEOGRAPH + " "),
+    (4, 2, OVER_CURVED, False, 14, 0, COMMA + IDEOGRAPH),
+    (4, 2, OVER_CURVED, False, 14, 0, COMMA * 2),
+    (2, 28, OVER, False, 20, 900, IDEOGRAPH + " "),
+    (2, 28, OVER, False, 14, 900, COMMA + IDEOGRAPH),
+    (3, 14, OVER, False, 20, 300, IDEOGRAPH),
+    (3, 18, OVER, False, 14, 300, COMMA + IDEOGRAPH),
+    (8, 2, OUTLINES, True, 100, 0, COMMA),
+    (8, -22, INSIDE, True, 100, 0, COMMA),
+    (-18, 16, VERTICAL, True, 60, 300, IDEOGRAPH, 700),
+    (12, -28, VERTICAL, True, 60, 3300, IDEOGRAPH, 700),
+    (-30, -80, INSIDE, True, 100, 100, LETTER),
+)
+
+
+def _clipped(cells, side):
+    """Records that draw each cell, a place and what draws there, in its own square of the page."""
+    records = [fixed.SetBkMode(2), fixed.SetTextAlign(0)]
+    for number, (x, y, font, text) in enumerate(cells):
+        row, column = divmod(number, 128 // side)
+        left, top = side * column, side * row
+        records += [
+            fixed.SaveDC(),
+            fixed.IntersectClipRect(left, top, left + side, top + side),
+            *font,
+            fixed.SetBkColor(PAPER[(row + column) % 2]),
+            ext_text_w(None, left + x, top + y, text),
+            fixed.RestoreDC(-1),
+            fixed.DeleteObject(1),
+        ]
+    return records
+
+
+def _bold():
+    return _clipped(
+        (
+            (x, y, _font(1, VERTICAL, -em, escapement=turn, orientation=turn, weight=700), text)
+            for x, y, em, turn, text in BOLD
+        ),
+        64,
+    )
+
+
+def _pieces():
+    return _clipped(
+        (
+            (
+                x,
+                y,
+                _font(1, family, -em, escapement=turn, orientation=turn, vertical=vertical, weight=(*weight, 400)[0]),
+                text,
+            )
+            for x, y, family, vertical, em, turn, text, *weight in PIECES
+        ),
+        32,
+    )
+
+
 def _placed(places):
     records = []
     for number, (x, y, family, height, angle, text) in enumerate(places):
@@ -262,6 +335,8 @@ def emf_cases():
         "outlines": _outlines(),
         "places": _placed(PLACES),
         "boxes": _placed(BOXED),
+        "bold": _bold(),
+        "pieces": _pieces(),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)

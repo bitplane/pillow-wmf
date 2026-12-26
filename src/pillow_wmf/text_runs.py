@@ -11,7 +11,7 @@ from operator import add
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .bitmap_font import CodedGlyphs, font_codepage
-from .complex_text import lacks_letters, leaves_signs
+from .complex_text import is_one_item, lacks_letters, leaves_signs
 from .constants import (
     ETO_GLYPH_INDEX,
     ETO_IGNORELANGUAGE,
@@ -246,7 +246,7 @@ class TextRuns(TextRealization):
             whole_advances=face.whole_advances,
             ansi_run=characters is None or set(characters) <= single_byte_characters(ansi_page),
             mixed_run=characters is not None and mixes_pages(characters, ansi_page),
-            covers_ink=face.turned is not None,
+            covers_ink=face.turned is not None or is_one_item(characters or ""),
             coded=run.coded,
         )
         if run.turns == 0:
@@ -576,13 +576,11 @@ class TextRuns(TextRealization):
     def _covers_ink(self, run, letters):
         """Whether the cell of a run without explicit advances widens over protruding ink, as upright.
 
-        It does for characters that the ANSI code page holds or the language
-        pack draws, and in vertical faces of PostScript outlines.
+        It does for a text of one item, and in vertical faces of PostScript outlines.
         """
         characters, face = run.characters, run.face
         return characters is not None and (
-            set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
-            or self._language_pack(run.options, characters, face)[0]
+            is_one_item(characters)
             or face.turned is not None
             and (not face.truetype or any(drawn.slanted_ink(index) for drawn, index in letters))
         )

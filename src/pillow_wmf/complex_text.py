@@ -693,6 +693,15 @@ def _take_letters(characters, letters):
             break
 
 
+def is_one_item(characters) -> bool:
+    """Whether GDI measures a text in one piece: it is one item at most, whose first sign is no letter's."""
+    if not characters:
+        return True
+    first = itemize_letters(characters[0], range(1))[0][0]
+    items = itemize_letters(characters, range(len(characters)))
+    return len(items) == 1 and (first != NEUTRAL or items[0][0] == NEUTRAL or characters[0].isspace())
+
+
 def _join_items(characters, scripts):
     """Items out of pieces of text, each its script and its characters' indices; see ``itemize``."""
     tokens = []

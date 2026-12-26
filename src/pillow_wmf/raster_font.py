@@ -603,9 +603,14 @@ class RasterFont(RealizedFont):
         elif not self.postscript and source.turned is not None and index in source.turned:
             # A glyph on its side is turned in a level run too, and advances there as at an em of whole pixels.
             em, scale = self.font.units_per_EM, Fraction(self.advance_scale)
-            if not self.escapement % 1800:
-                scale = Fraction(rounded(scale * em), em)
-            advance = rounded(units * Fraction(rounded(scale * 0x10000), 0x10000))
+            pixels = rounded(scale * em)
+            # Simulated bold has room made for it.
+            room = bold_strength(pixels) if self.synthetic_bold and pixels > 50 else 0
+            if self.escapement % 1800:
+                advance = rounded(units * Fraction(rounded((scale - Fraction(room, em)) * 0x10000), 0x10000))
+            else:
+                # Halves go down.
+                advance = ceil(Fraction(units * (pixels - room), em) - Fraction(1, 2))
         elif self.escapement % 1800 and not self.postscript:
             # A quarter turn takes whole pixels of the advance in 28.4, as ``TransformedFont.glyph_advance`` does.
             advance = (half_away(float32(units * float32(16 * self.advance_scale))) + 8) >> 4
@@ -613,14 +618,19 @@ class RasterFont(RealizedFont):
             advance = self._scaled_advance(index)
         start, end = (Fraction(self.advance_scale) * value for value in source.ink_spans.get(index, (0, 0)))
         ink_span = rounded(start), rounded(end)
+        if source.turned is None and (self.escapement or self.synthetic_bold or self.synthetic_italic):
+            # Through a plain scale, the column where the driver's black box starts.
+            first_column = floor(start + Fraction(1, 2))
+        elif source.turned is not None and self.postscript:
+            # The bitmap is cut to the font's box as it lies.
+            first_column = glyph.bearing[0]
+        else:
+            first_column = source.black_box_left(index)
         return glyph.changed(
             advance=advance + bool(self.widened and advance),
             ink_span=ink_span,
             background_ink_span=ink_span,
-            # Through a plain scale, the column where the driver's black box starts.
-            first_column=floor(start + Fraction(1, 2))
-            if source.turned is None and (self.escapement or self.synthetic_bold or self.synthetic_italic)
-            else source.black_box_left(index),
+            first_column=first_column,
             source=source,
         )
 
