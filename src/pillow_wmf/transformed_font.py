@@ -623,10 +623,16 @@ class TransformedFont(OutlineFont):
         descent = self.turned.descent
         if level:
             _, top = self.turned.cell(index)
+            top *= self._room()
             return tuple(half_away(along * top) - half_away(up * descent) for along, up in ((a, b), (c, d)))
         area = abs(a * d - b * c)
         top = self.turned.ascent * (hypot(a, c) * hypot(b, d) / float(area) if area else 1)
         return tuple(half_away(float(along) * top - float(up * descent)) for along, up in ((a, b), (c, d)))
+
+    def _room(self) -> Fraction:
+        """The share of its em that a glyph on its side is drawn at, which leaves room for simulated bold."""
+        em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
+        return Fraction(em - bold_strength(em), em) if self.embolden and em > 50 else Fraction(1)
 
     def _corner(self, a, b, c, d) -> tuple:
         """Where the em of PostScript outlines on their side starts through a matrix.
@@ -758,6 +764,7 @@ class TransformedFont(OutlineFont):
         """
         left, _, right, _ = self.bounds
         _, top = self.turned.cell(index)
+        top *= self._room()
         box = []
         for axis, along in enumerate(map(Fraction, self.matrix[::2])):
             if not along:
@@ -838,7 +845,7 @@ class TransformedFont(OutlineFont):
             scale = Fraction(half_away(abs(Fraction(a)) * 65536), 65536)
             if self._sideways(index) and not (self.matrix[1] or self.matrix[2]):
                 # A glyph on its side is turned in a level run too, and advances as at an em of whole pixels.
-                scale = _fixed(Fraction(half_away(scale * self.units_per_em), self.units_per_em))
+                scale = _fixed(Fraction(half_away(scale * self.units_per_em), self.units_per_em) * self._room())
             pixels = half_away(units * scale)
             return pixels + (1 if bold and self.widened and pixels else 0)
         bold = 1 if bold and self.widened and units else 0
