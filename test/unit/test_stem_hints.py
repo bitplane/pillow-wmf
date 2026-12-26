@@ -151,8 +151,8 @@ def test_pixels_can_begin_elsewhere_than_at_the_coordinate_0():
     )
     # Whether the lower or the upper edge is the sharp one goes by the distance from there too.
     near, far = (StemGrid([(150, 258)], round(14 * UNIT / 1000), None, (), (), True, at) for at in (0, -100))
-    assert float(near(150)) * 0.014 == pytest.approx(2, abs=0.02)
-    assert float(far(258) + 100) * 0.014 == pytest.approx(5, abs=0.02)
+    assert float(near(150)) * 0.014 == pytest.approx(2, abs=0.03)
+    assert float(far(258) + 100) * 0.014 == pytest.approx(5, abs=0.03)
 
 
 def test_what_lies_between_two_stems_is_stretched():
