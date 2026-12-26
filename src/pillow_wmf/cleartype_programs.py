@@ -34,10 +34,11 @@ KNOWN = bytes.fromhex("4b53234b515a58381b212159"), bytes.fromhex("4b5458381b2121
 
 # What the replacements remember in the storage area, past the font's own: whether text is in ClearType, whether a
 # glyph's program runs, whether the font asks for the native mode, whether glyphs go without what the font's own
-# program set, the state that instructions cannot ask for, which every glyph starts with, and how many points it has.
+# program set, the state that instructions cannot ask for, which every glyph starts with, how many points it has, and
+# of the part that a composite glyph has its metrics from, the advance as scaled and as its instructions left it.
 SLOTS = (
     *("CLEARTYPE", "GLYPH", "NATIVE", "DEFAULTS", "FIRST_LEAST", "FIRST_CUTIN", "LEAST", "CUTIN", "WHOLE"),
-    *("ZONE0", "ZONE1", "ZONE2", "FREEDOM_X", "FREEDOM_Y", "POINTS"),
+    *("ZONE0", "ZONE1", "ZONE2", "FREEDOM_X", "FREEDOM_Y", "POINTS", "SCALED", "FITTED"),
 )
 STACK = 24  # What the replacements need at most.
 SIXTEENTH = "PUSHW[] 1024 MUL[] ROUND[00] PUSHW[] 1024 DIV[]"  # Round to one, where ROUND goes to whole pixels.
@@ -220,7 +221,9 @@ def _rounding(offset, steps, contours, control):
 def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variable, widened=0, held=(), control=0):
     """The ``programs`` by table and the ``glyphs``' as they are to run, and how many IDEFs are new.
 
-    Each of the ``glyphs`` is a program and how many points it is for.
+    Each of the ``glyphs`` is a program, how many points it is for, whether composite glyphs have their metrics from
+    it, and whether it is a part of any that have them from another part. If ``corrected``, such a part, an accent,
+    becomes as much wider or narrower as the letter did before it.
 
     ``vertical`` is whether the stripes lie up the glyph. ``storage`` and ``twilight`` are how many places and
     points of the twilight zone the font has. One more point is needed. ``None`` if the font leaves no room.
@@ -237,8 +240,8 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     """
     fpgm = programs.get("fpgm", b"")
     programs = {tag: pieces(code) for tag, code in programs.items()}
-    glyphs = [(pieces(code), points) for code, points in glyphs]
-    letters = [frozenset(b"".join(parts[::2])) for parts, _ in glyphs]
+    glyphs = [(pieces(code), *kind) for code, *kind in glyphs]
+    letters = [frozenset(b"".join(parts[::2])) for parts, *_ in glyphs]
     used = frozenset(b"".join(part for parts in programs.values() for part in parts[::2])).union(*letters)
     kinds = {_kind(opcode) for opcode in used}
     texts, unneeded = _definitions(vertical, corrected), {SHPIX}
@@ -248,7 +251,7 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     if not used & {0x76, 0x77}:
         unneeded |= {0x18, 0x19, 0x3D, 0x7D, 0x7C}
     free = [code for code in (*FREE, *([] if variable else [VARIABLE])) if code not in used]
-    if len(free) < 3 or max(storage + len(SLOTS), twilight) > 0x7FFF:
+    if len(free) < 4 or max(storage + len(SLOTS), twilight) > 0x7FFF:
         return None
     names = {name: str(storage + i) for i, name in enumerate(SLOTS)} | {"SCRATCH": str(twilight)}
 
@@ -277,16 +280,26 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
         # Bold adds a pixel to the whole advance. The wider letter is fitted to it, so the plain one gets its share.
         end = f"""DUP[] ROUND[00] PUSHB[] 64 ADD[] SWAP[] MPPEM[] PUSHW[] {round(4096 * widened)} MUL[]
             DUP[] ROLL[] ADD[] PUSHB[] 3 CINDEX[] ROLL[] MUL[] SWAP[] DIV[] SUB[]"""
-    ends = f"""PUSH[] GLYPH RS[] IF[] PUSH[] POINTS RS[] PUSH[] 1 ADD[]
-        DUP[] DUP[] GC[1] {end} SWAP[] GC[0] SUB[] SHPIX[] EIF[]"""
+    ends = """PUSH[] GLYPH RS[] {} IF[] PUSH[] POINTS RS[] PUSH[] 1 ADD[]
+        DUP[] DUP[] GC[1] {} SWAP[] GC[0] SUB[] SHPIX[] {} EIF[]"""
+    # As many points as no letter has: then no correction is one of its advance.
+    uncorrected = "PUSH[] POINTS 32767 WS[]"
+    share = f"PUSH[] FITTED RS[] MUL[] PUSH[] SCALED RS[] DIV[] {SIXTEENTH}"
+    follows = ends.format("PUSH[] SCALED RS[] PUSH[] 0 GT[] AND[]", share, uncorrected)
+    ends = ends.format("", end, "")
     begin = """PUSH[] POINTS SWAP[] WS[] {}
         PUSH[] LEAST PUSH[] FIRST_LEAST RS[] WS[] PUSH[] CUTIN PUSH[] FIRST_CUTIN RS[] WS[]
         PUSH[] WHOLE 0 WS[] PUSH[] ZONE0 1 WS[] PUSH[] ZONE1 1 WS[] PUSH[] ZONE2 1 WS[]"""
     reading = [corrected and GC in letter for letter in letters]
     ends = "" if vertical else ends
     starts = define(begin.format("" if corrected else ends))
-    # As many points as no letter has: then no correction is one of its advance.
-    starts_reading = define(begin.format(ends + "PUSH[] POINTS 32767 WS[]")) if any(reading) else starts
+    starts_reading = define(begin.format(ends + uncorrected)) if any(reading) else starts
+    lends = b""
+    starts_following = starts
+    if corrected and not vertical and any(follower for *_, follower in glyphs):
+        starts_following = define(begin.format(follows))
+        lends = assembled("""PUSH[] CLEARTYPE RS[] IF[] SVTCA[1] PUSH[] 1 SZP2[] PUSH[] POINTS RS[] PUSH[] 1 ADD[]
+            DUP[] PUSH[] FITTED SWAP[] GC[0] WS[] PUSH[] SCALED SWAP[] GC[1] WS[] EIF[]""")
     corrects = define(texts[SHPIX]) if known else SHPIX
     # A font with nearly every instruction needs more than there are. Then the last ones stay as they are.
     wanted = [code for code in texts if code in kinds - unneeded]
@@ -298,17 +311,17 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
         changed["fpgm"] = changed["fpgm"].replace(function, function.replace(bytes((SHPIX,)), bytes((corrects,))))
     # Only text in ClearType is drawn so, not the glyphs without smoothing that text takes its widths from.
     before = """PUSH[] CLEARTYPE 64 GETINFO[] PUSH[] 0 NEQ[] WS[] PUSH[] GLYPH 0 WS[] PUSH[] NATIVE 0 WS[]
-        PUSH[] DEFAULTS 0 WS[] PUSH[] FIRST_LEAST 64 WS[] PUSH[] FIRST_CUTIN 68 WS[] PUSH[] 0"""
+        PUSH[] SCALED 0 WS[] PUSH[] DEFAULTS 0 WS[] PUSH[] FIRST_LEAST 64 WS[] PUSH[] FIRST_CUTIN 68 WS[] PUSH[] 0"""
     after = """PUSH[] DEFAULTS RS[] NOT[] IF[]
         PUSH[] FIRST_LEAST PUSH[] LEAST RS[] WS[] PUSH[] FIRST_CUTIN PUSH[] CUTIN RS[] WS[] EIF[]
         PUSH[] GLYPH PUSH[] CLEARTYPE RS[] WS[] PUSH[] 4 3 INSTCTRL[]"""
     changed["prep"] = assembled(before) + bytes((starts,)) + changed.get("prep", b"") + assembled(after)
     changed["fpgm"] = b"".join(definitions) + changed.get("fpgm", b"")
-    counts = {points: assembled(f"PUSH[] {min(points, 0x7FFF)}") for points in {points for _, points in glyphs}}
-    codes = [
-        counts[points] + bytes((starts_reading if reads else starts,)) + _joined(parts, table)
-        for (parts, points), reads in zip(glyphs, reading, strict=True)
-    ]
+    counts = {points: assembled(f"PUSH[] {min(points, 0x7FFF)}") for points in {points for _, points, *_ in glyphs}}
+    codes = []
+    for (parts, points, lender, follower), reads in zip(glyphs, reading, strict=True):
+        begins = starts_reading if reads else starts_following if follower else starts
+        codes.append(counts[points] + bytes((begins,)) + _joined(parts, table) + lends * lender)
     for points, *placing in held:
         codes.append(
             assembled(f"PUSH[] {min(points, 0x7FFF)}") + bytes((starts,)) + assembled(_rounding(*placing, control))

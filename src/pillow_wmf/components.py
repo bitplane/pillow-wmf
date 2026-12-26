@@ -231,6 +231,16 @@ class Composites:
             lenders.append(borrowed[-1])
         return lenders
 
+    def lenders(self) -> tuple[set[int], set[int]]:
+        """The glyphs that others have their metrics from, and the other parts of those."""
+        lenders, others = set(), set()
+        for index in range(self.count):
+            parts = self.components(index)
+            if any(part.flags & METRICS for part in parts):
+                for part in parts:
+                    (lenders if part.flags & METRICS else others).add(part.glyph)
+        return lenders, others
+
     def instructed_origin(self, index: int) -> bool:
         """Whether instructions run with a glyph's origin, which FreeType then rounds to a whole pixel."""
         return any(

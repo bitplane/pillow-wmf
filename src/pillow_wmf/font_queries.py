@@ -178,10 +178,14 @@ def _across(font, programs, *, vertical, corrected, widened, grids) -> dict[str,
     points = Composites(glyphs.__getitem__, len(glyphs))
     # Nothing else of a variable font would fit more glyphs and control values.
     parted, holders, held = holding(points, glyphs) if "fvar" not in font else ({}, [], [])
+    lenders, followers = points.lenders()
     controls = font.reader["cvt "] if "cvt " in font else b""
     result = adapted(
         programs,
-        [(glyphs[i][first:last], points.size(i)[1]) for i, (first, last) in places.items()],
+        [
+            (glyphs[i][first:last], points.size(i)[1], i in lenders, i in followers)
+            for i, (first, last) in places.items()
+        ],
         storage=maxp.maxStorage,
         twilight=maxp.maxTwilightPoints,
         vertical=vertical,
