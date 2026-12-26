@@ -199,7 +199,7 @@ def encoded(text, charset):
 def output(api, dc, variant, text, data):
     """Draw a run as the variant says; ExtTextOut's result."""
     x, y = ORIGIN
-    count = len(text)
+    count = len(text.encode("utf-16-le")) // 2
     api.SetBkMode(dc, TRANSPARENT if variant == "transparent" else OPAQUE)
     api.SetBkColor(dc, 0xC0C0C0)
     api.SetTextCharacterExtra(dc, 1 if variant == "extra" else 0)
