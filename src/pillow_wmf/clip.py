@@ -61,20 +61,31 @@ def too_far(edges) -> bool:
 
 def _combined_row(first, second, keep) -> tuple[int, ...]:
     """The endpoints of what ``keep`` chooses from two rows. Each endpoint changes whether its row has what follows."""
+    if len(first) < len(second):
+        return _spliced(second, first, lambda long, short: keep(short, long))
+    return _spliced(first, second, keep)
+
+
+def _spliced(long, short, keep):
+    """``_combined_row`` for a row with no fewer endpoints than the other, which only changes it from its first one to
+    its last one."""
+    i, end = bisect_left(long, short[0]), bisect_right(long, short[-1])
+    alone = keep(True, False)
+    head, tail = (long[:i], long[end:]) if alone else ((), ())
     endpoints = []
-    i = j = 0
-    inside = False
-    while i < len(first) or j < len(second):
-        if j == len(second) or (i < len(first) and first[i] <= second[j]):
-            x = first[i]
+    inside = alone and i % 2 == 1
+    j, count = 0, len(short)
+    while i < end or j < count:
+        if j == count or (i < end and long[i] <= short[j]):
+            x = long[i]
         else:
-            x = second[j]
-        i += i < len(first) and first[i] == x
-        j += j < len(second) and second[j] == x
+            x = short[j]
+        i += i < end and long[i] == x
+        j += j < count and short[j] == x
         if keep(i % 2 == 1, j % 2 == 1) != inside:
             endpoints.append(x)
             inside = not inside
-    return tuple(endpoints)
+    return (*head, *endpoints, *tail)
 
 
 def _runs(region: "RegionMask | None", y: int, start: int, end: int, charged: bool = True):
@@ -87,6 +98,37 @@ def _runs(region: "RegionMask | None", y: int, start: int, end: int, charged: bo
         left, right = max(left, start), min(right, end)
         if left < right:
             yield left, right
+
+
+def _combined_bands(first, second, keep):
+    """The bands that ``keep`` chooses from those of two regions."""
+    alone, other_alone = keep(True, False), keep(False, True)
+    rows = sorted({y for each in (first, second) for band in each for y in band[:2]})
+    first, second = iter(first), iter(second)
+    upper, lower = next(first, None), next(second, None)
+    bands = []
+    for top, bottom in pairwise(rows):
+        while upper and upper[1] <= top:
+            upper = next(first, None)
+        while lower and lower[1] <= top:
+            lower = next(second, None)
+        ours = upper[2] if upper and upper[0] <= top else ()
+        theirs = lower[2] if lower and lower[0] <= top else ()
+        charge_painting(BAND_WORK)
+        if ours and theirs:
+            charge_painting(END_WORK * (len(ours) + len(theirs)))
+            endpoints = _combined_row(ours, theirs, keep)
+        elif ours:
+            endpoints = ours if alone else ()
+        else:
+            endpoints = theirs if other_alone else ()
+        if not endpoints:
+            continue
+        if bands and bands[-1][1] == top and bands[-1][2] == endpoints:
+            bands[-1] = (bands[-1][0], bottom, endpoints)
+        else:
+            bands.append((top, bottom, endpoints))
+    return bands
 
 
 @dataclass(frozen=True)
@@ -229,31 +271,28 @@ class RegionMask:
         canonical form: no empty bands and no equal adjacent bands.
         """
         alone, other_alone = keep(True, False), keep(False, True)
-        first, second = iter(self.bands), iter(other.bands)
-        upper, lower = next(first, None), next(second, None)
-        bands = []
-        for top, bottom in pairwise(sorted({y for region in (self, other) for band in region.bands for y in band[:2]})):
-            while upper and upper[1] <= top:
-                upper = next(first, None)
-            while lower and lower[1] <= top:
-                lower = next(second, None)
-            ours = upper[2] if upper and upper[0] <= top else ()
-            theirs = lower[2] if lower and lower[0] <= top else ()
-            charge_painting(BAND_WORK)
-            if ours and theirs:
-                charge_painting(END_WORK * (len(ours) + len(theirs)))
-                endpoints = _combined_row(ours, theirs, keep)
-            elif ours:
-                endpoints = ours if alone else ()
-            else:
-                endpoints = theirs if other_alone else ()
-            if not endpoints:
-                continue
-            if bands and bands[-1][1] == top and bands[-1][2] == endpoints:
-                bands[-1] = (bands[-1][0], bottom, endpoints)
-            else:
-                bands.append((top, bottom, endpoints))
-        return RegionMask(tuple(bands))
+        above, ours, below = self._around(other)
+        other_above, theirs, other_below = other._around(self)
+        head = [*(above if alone else ()), *(other_above if other_alone else ())]
+        tail = [*(below if alone else ()), *(other_below if other_alone else ())]
+        charge_painting(BAND_WORK * (len(above) + len(other_above) + len(below) + len(other_below)))
+        middle = _combined_bands(ours, theirs, keep)
+        # What was apart can have become alike.
+        for bands in middle, tail:
+            if head and bands and head[-1][1] == bands[0][0] and head[-1][2] == bands[0][2]:
+                head[-1] = (head[-1][0], *bands[0][1:])
+                bands = bands[1:]
+            head += bands
+        return RegionMask(tuple(head))
+
+    def _around(self, other):
+        """The bands that lie above another region, those between, and those below. Either is empty if that is."""
+        if not self.bands or not other.bands:
+            return (), self.bands, ()
+        start = bisect_right(self.tops, other.bands[0][0])
+        start -= start > 0 and self.bands[start - 1][1] > other.bands[0][0]
+        end = max(start, bisect_left(self.tops, other.bands[-1][1]))
+        return self.bands[:start], self.bands[start:end], self.bands[end:]
 
     def _edit_rows(self, top, bottom, edit):
         """Apply ``edit`` to the endpoints of each covered row in ``[top, bottom)``.
@@ -312,6 +351,8 @@ class RegionMask:
         """Intersection with one ordered, non-empty half-open rectangle."""
         left, top, right, bottom = rectangle
         charge_painting(VISIT_WORK * len(self.bands))
+        if not self.bands or self.bands[0][0] >= top and self.bands[-1][1] <= bottom and self._between(left, right):
+            return self
         merged = []
         for band_top, band_bottom, endpoints in self.bands:
             band_top, band_bottom = max(band_top, top), min(band_bottom, bottom)
@@ -327,6 +368,10 @@ class RegionMask:
             else:
                 merged.append((band_top, band_bottom, endpoints))
         return RegionMask(tuple(merged))
+
+    def _between(self, left, right):
+        """Whether no row reaches beyond these columns."""
+        return all(endpoints[0] >= left and endpoints[-1] <= right for _, _, endpoints in self.bands)
 
     def frame(self, width, height, *, point=None):
         """Inner rectangular border: subtract the rectangular erosion.

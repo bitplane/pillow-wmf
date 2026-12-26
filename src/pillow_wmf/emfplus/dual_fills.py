@@ -206,7 +206,11 @@ class Fills(Canvas):
         if not self.as_windows and ink.copies(grid_of(state.smoothing)):
             copied = partial(or_, 0xFF000000)  # Even pixels that turn out to have no opacity.
         strips = isinstance(source, LinearGradient) and not (source.across and source.down)
-        rows = [] if strips and self.as_windows else self._rows(source, box)
+        if strips:  # All of its rows are alike, or all of its columns.
+            one = (left, top, box[2], top + 1) if source.across else (left, top, left + 1, box[3])
+            rows = [] if self.as_windows else self._rows(source, one)
+        else:
+            rows = self._rows(source, box)
         if copied:
             rows = [tuple(map(copied, row)) for row in rows]
         if strips and opaque(rows):
