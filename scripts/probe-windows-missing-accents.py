@@ -7,7 +7,7 @@ for the name, which its bytes tell, ``NAME.json.gz`` has the same and ``NAME.zip
 
 ``--kana`` asks about ``missing_kana_cases`` instead. Its marks and kana may come from a font that Windows links to
 its own, which ``windows.json.gz`` names. The last stand-in has a made-up font linked to it. ``--controls`` asks about
-``missing_control_cases``, with a second stand-in beside each.
+``missing_control_cases``, with a second stand-in beside each, and ``--hangul`` about ``missing_hangul_cases``.
 """
 
 import argparse
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import missing_accent_cases as asked
 import missing_control_cases
+import missing_hangul_cases
 import missing_kana_cases
 from missing_accent_cases import SIDE, parts
 from PIL import Image
@@ -46,6 +47,7 @@ class Asking:
         self.graphics = bind(gdi, "SetGraphicsMode", integer, pointer, integer)
         self.world = bind(gdi, "SetWorldTransform", integer, pointer, pointer)
         self.justify = bind(gdi, "SetTextJustification", integer, pointer, integer, integer)
+        self.space = bind(gdi, "SetTextCharacterExtra", integer, pointer, integer)
         self.modify = bind(gdi, "ModifyWorldTransform", integer, pointer, pointer, ctypes.c_uint32)
 
     def bytes_of(self, family, charset):
@@ -111,11 +113,13 @@ class Asking:
             name = ctypes.create_unicode_buffer(64)
             fonts.face(dc, 64, name)
             self.justify(dc, *(breaks[0][::-1] if breaks else (0, 0)))
+            self.space(dc, breaks[1] if breaks[1:] else 0)
             given = (ctypes.c_int * len(widths))(*widths) if widths else None
             fonts.draw(dc, at, at, 0, None, text, len(text), given)
             return name.value
         finally:
             self.justify(dc, 0, 0)
+            self.space(dc, 0)
             fonts.select(dc, previous)
             fonts.delete(handle)
             if world:
@@ -200,9 +204,13 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--kana", action="store_true")
     parser.add_argument("--controls", action="store_true")
+    parser.add_argument("--hangul", action="store_true")
     arguments = parser.parse_args()
-    output, kana = arguments.output, arguments.kana or arguments.controls
-    if kana:
+    output, others_beside = arguments.output, arguments.controls or arguments.hangul
+    kana = arguments.kana or others_beside
+    if arguments.hangul:
+        asked = missing_hangul_cases
+    elif kana:
         asked = missing_control_cases if arguments.controls else missing_kana_cases
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, reference_surface(SIDE, SIDE) as native:
@@ -213,13 +221,16 @@ def main():
         with private_fonts(paths):
             asking = Asking(*native)
             numbers = asking.numbers(asked.WINDOWS)
+            if arguments.hangul:
+                numbers["hangul"] = asking.numbers(asked.HANGUL)["metric"]
+                print("hangul", numbers["hangul"], flush=True)
             if kana:
                 numbers |= system_links(asking)
             faces.save(output / "windows.json.gz", {"font": numbers, "cases": asking.answers()})
             for name, data in asked.stand_ins().items():
                 path = Path(folder) / f"{name}.ttf"
                 path.write_bytes(data)
-                others = asked.beside(name) if arguments.controls else {}
+                others = asked.beside(name) if others_beside else {}
                 more = [Path(folder) / f"{name}{number}.ttf" for number in range(len(others))]
                 for other, data_beside in zip(more, others.values(), strict=True):
                     other.write_bytes(data_beside)

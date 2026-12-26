@@ -47,6 +47,7 @@ on:
           - missing-accents
           - missing-kana
           - missing-controls
+          - missing-hangul
           - letter-sizes
           - letter-pages
           - vector-fonts
