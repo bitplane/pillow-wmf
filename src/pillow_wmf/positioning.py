@@ -117,6 +117,7 @@ class Positions(OpenTypeLayout):
             self._corrected(anchor.YCoordinate, getattr(anchor, "YDeviceTable", None)),
         )
         # Windows takes what the design adds here for pixels, whatever the size, and puts marks far from their letters.
+        # We differ on purpose and scale it like the rest, so that marks are where the font wants them.
         return tuple((units + varied, device, 0) for units, device, varied in values)
 
     def _corrected(self, value, table):
