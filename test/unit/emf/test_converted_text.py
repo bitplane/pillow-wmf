@@ -1,5 +1,6 @@
 """Text of a WMF, and what is drawn from where it ends, in the EMF that is made of it."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from pillow_wmf.emf import from_wmf
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.rendering import render
 from pillow_wmf.wmf import PlaceableHeader, Recorder
+from pillow_wmf.wmf.records import UnknownRecord
 
 FACE = FontFace.from_path(Path(__file__).parents[2] / "fonts/any-marks.ttf")
 FACE_NAME = "Pillow WMF Any Marks"
@@ -85,3 +87,10 @@ def test_a_line_starts_where_the_text_ended(angle, between):
             between(dc)
         dc.line_to(325, 50)
         assert differing(dc, dpi=dpi) == 0
+
+
+def test_an_unknown_record_may_come_first():
+    metafile = recorded("Aafi").metafile()
+    changed = replace(metafile, records=(UnknownRecord(0x7F, b"\0\0"), *metafile.records))
+    fonts = FontCollection([FACE])
+    assert from_wmf(changed, fonts=fonts).header.frame == from_wmf(metafile, fonts=fonts).header.frame

@@ -199,6 +199,7 @@ def _first_window(metafile: WindowsMetafile) -> tuple[int, int] | None:
     LibreOffice scales a font by the window that there is when the font is made, which many programs do first.
     """
     from ..wmf.constants import RecordType
+    from ..wmf.records import UnknownRecord
 
     before = {
         RecordType.CREATEBRUSHINDIRECT,
@@ -218,6 +219,8 @@ def _first_window(metafile: WindowsMetafile) -> tuple[int, int] | None:
         RecordType.SETWINDOWORG,
     }
     for record in metafile.records:
+        if isinstance(record, UnknownRecord):
+            continue
         if record.kind == RecordType.SETWINDOWEXT:
             return (record.x, record.y) if record.x and record.y else None
         no_spacing = record.kind == RecordType.SETTEXTJUSTIFICATION and not (record.break_count or record.break_extra)

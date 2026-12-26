@@ -26,6 +26,7 @@ from ..numeric import float32
 from ..raster import RasterContext
 from ..raster_paint import RasterPainter
 from ..raster_state import PEN_CALLS, RecordedPath
+from ..widener import edge_distance
 from . import fixed, variable
 from .bindings import RECORDS
 from .conversion_clip import RaggedClip
@@ -45,6 +46,13 @@ DASHES = 24  # Their patterns repeat after this many pixels, or a part of it.
 BOXES = "rectangle", "round_rect", "ellipse"
 LINES = fixed.LineTo, fixed.Arc, variable.Polyline  # The records that draw, but don't fill.
 EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
+
+
+def _extent(figure):
+    """From where to where the line of a figure runs, across and down, in 28.4."""
+    points = figure.box.corners and figure.box.corners[::2]  # The others can be a sixteenth off.
+    points = points or [point for command in figure.path.commands for point in command]
+    return [(min(axis), max(axis)) for axis in zip(*points, strict=True)]
 
 
 class _Sheet(NamedTuple):
@@ -468,20 +476,22 @@ class Figures(Objects):
     def _thin_box(self, name, a):
         """The box of a figure whose edges are not simply the nearest pixels, or None.
 
-        They are rounded up with a pen of one pixel around a rectangle and without a pen. A pen that stays inside
-        the box draws the pixels whose middle its line reaches.
+        They are rounded up with a pen of one pixel around a rectangle and without a pen. A wide pen draws the pixels
+        whose middle its line reaches.
         """
         pen = self._painter().realized_pen
-        inside = self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic
+        wide = self._state.pen.style != PS_NULL and not pen.cosmetic
         thin = pen.cosmetic and (name == "rectangle" or self._state.pen.style == PS_NULL)
-        figure = BoxFigures(self._state).figure(name, a, pen) if (thin or inside) and not self.as_windows else None
+        figure = BoxFigures(self._state).figure(name, a, pen) if (thin or wide) and not self.as_windows else None
         if figure is None:
             return None
         edges = figure.box.pixels
-        if inside:
-            if figure.covered or not figure.box.corners:
+        if wide:
+            if figure.covered:
                 return None
-            box = self._box_inside(figure.box.corners[::2], pen, a)
+            box = self._box_of_line(name, pen, a)
+            if box is None:
+                return None
         elif self.units.fineness == 1:
             box = self.units.box(*edges)
         else:
@@ -493,25 +503,38 @@ class Figures(Objects):
             box = [self.units.near(edge, place) for edge, place in zip(edges, meant, strict=True)]
         return dict(zip(("left", "top", "right", "bottom"), box, strict=True))
 
-    def _box_inside(self, corners, pen, a):
-        """The edges with which a pen that stays inside of a box draws the same pixels from a WMF.
+    def _box_of_line(self, name, pen, a):
+        """The edges with which a wide pen draws the same pixels around a box from a WMF.
 
-        GDI rounds the edges to pixels and moves the corners of the pen's line in by half of the width. Which pixels it
-        reaches then is up to the width that the pen has in the WMF.
+        GDI rounds the edges to pixels there, and moves the line in by half of its width if the pen stays inside of the
+        box. Which pixels it reaches then is up to the width that the pen has in the WMF.
         """
+        shape = name if name in ("rectangle", "round_rect") else "ellipse"
         fineness, width = self.units.fineness, self.places.pen_width(self._state.pen.width)
         page = self.units.page or Mapping(
             mode=MM_ANISOTROPIC, window_extent=(fineness, fineness), viewport_extent=(1, 1)
         )
-        written = replace(self._state, mapping=page, pen=replace(self._state.pen, width=width)).realize_pen()
-        any_box = page.shape_box(0, 0, *page.window_extent)
-        whole, inset = (page.shape_corners(any_box, inside_frame=each) for each in (0, width))
+        written = replace(self._state, mapping=page, pen=replace(self._state.pen, width=width, geometric=False))
+        written_pen = written.realize_pen()
+        size = 2 * self.places.widest(self._state.pen.width) + 100
+        ends = [round_half_away(size * unit) for unit in self.units.per_pixel]
+        sample = {"left": 0, "top": 0, "right": ends[0], "bottom": ends[1]}
+        if shape == "round_rect":
+            sample |= {"ellipse_width": ends[0] // 4, "ellipse_height": ends[1] // 4}
+        figures = BoxFigures(self._state).figure(shape, a, pen), BoxFigures(written).figure(shape, sample, written_pen)
+        if None in figures:
+            return None
+        line, lies = map(_extent, figures)
         meant = [sorted(axis) for axis in zip(*self._corners(a), strict=True)]
         box = []
-        for axis, (low, high) in enumerate(map(sorted, zip(*corners, strict=True))):
-            reach, goes = (max(vertex[axis] for vertex in each.vertices) for each in (pen, written))
-            near, far = (abs(inset[corner][axis] - whole[corner][axis]) for corner in (0, 2))
-            box.append((-(reach - low >> 4) + (goes - near >> 4), -(-(high + reach) >> 4) + (far - goes >> 4)))
+        for axis, ((low, high), (near, far)) in enumerate(zip(line, lies, strict=True)):
+            reach, goes = (edge_distance(max(vertex[axis] for vertex in each.vertices)) for each in (pen, written_pen))
+            far = 16 * size - far
+            if shape == "ellipse" or written_pen.cosmetic:  # Of an ellipse, only four points are at the edges.
+                half = 7 if written_pen.cosmetic else 8  # Hairlines go to the lower of two pixels.
+                box.append((low - near + half >> 4, high + far + half >> 4))
+            else:
+                box.append((-(reach - low >> 4) + (goes - near >> 4), -(-(high + reach) >> 4) + (far - goes >> 4)))
         if fineness > 1:
             box = [list(map(self.units.near, *each)) for each in zip(box, meant, strict=True)]
         (left, right), (top, bottom) = box
