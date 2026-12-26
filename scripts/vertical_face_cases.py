@@ -262,7 +262,6 @@ PIECES = (
     (8, 2, OUTLINES, True, 100, 0, COMMA),
     (8, -22, INSIDE, True, 100, 0, COMMA),
     (-18, 16, VERTICAL, True, 60, 300, IDEOGRAPH, 700),
-    (-48, 0, VERTICAL, True, 60, 300, IDEOGRAPH, 700),
     (12, -28, VERTICAL, True, 60, 3300, IDEOGRAPH, 700),
     (-30, -80, INSIDE, True, 100, 100, LETTER),
 )
