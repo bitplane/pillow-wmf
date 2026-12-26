@@ -4,6 +4,7 @@ import struct
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from fractions import Fraction
+from functools import partial
 from itertools import accumulate, pairwise
 from math import hypot
 from unicodedata import normalize
@@ -129,7 +130,7 @@ class Texts:
         if moved:
             x, y = self._start(a)
             self.dc.started(self.dc.places.at(x, y))
-        form, along, lost = self.dc.fitting_font()
+        form, along, lost = self.dc.fitting_font(partial(self.letters.borrows, text, self._page()))
         if lost or not self._reached(x, y, steps, form):
             polygons = self.letters.of_text(a | {"x": x, "y": y}, layout)
             coarser = not lost and self.dc.units.fineness > COARSE

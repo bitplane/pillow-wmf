@@ -130,11 +130,12 @@ def sized(font, places, *, as_windows):
     return replace(font, height=height, width=width)
 
 
-def font_form(font, simple, preparation, places, lose):
+def font_form(font, simple, preparation, places, lose, borrows):
     """The font of a WMF that draws as one of the EMF does under the transform of the moment.
 
     ``simple`` is the font in the size that it has without a turn. The second result is what a logical unit along the
-    line of the text is in pixels, or None for text as it is upright.
+    line of the text is in pixels, or None for text as it is upright. ``borrows`` tells of a face whether the text has
+    letters that it lacks.
     """
     mapping, per_pixel = places.mapping, places.units.per_pixel
     try:
@@ -194,7 +195,7 @@ def font_form(font, simple, preparation, places, lose):
             exact / per_pixel[1],
             high / per_pixel[1],
             places.units,
-            turned=bool(angle or font.escapement),
+            plain=bool(angle or font.escapement) or borrows(face),
         )
     elif width and average > 0:
         width = max(1, round_half_away(wide * average))
@@ -203,7 +204,7 @@ def font_form(font, simple, preparation, places, lose):
     return form, None if not angle and upright else along
 
 
-def _width_for(face, wide, exact, high, units, *, turned):
+def _width_for(face, wide, exact, high, units, *, plain):
     """The width of a font whose em is ``wide`` by ``exact`` pixels, or 0 if it has the font's proportions.
 
     In the WMF it is ``high`` pixels high.
@@ -211,7 +212,8 @@ def _width_for(face, wide, exact, high, units, *, turned):
     A font with instructions has other shapes once its em isn't square to the driver's 16.16, however little it lacks.
     Whether it is depends on the size of the picture, which is taken to be its own here. If it isn't, the width is the
     nearest with which it isn't in the WMF either, unless the units are so coarse that the letters are nearer without a
-    width.
+    width. A ``plain`` text needs none of it: one that is turned, or that has letters of another font, which the width
+    would stretch.
     """
 
     def square(across, down):
@@ -219,7 +221,7 @@ def _width_for(face, wide, exact, high, units, *, turned):
         across, down = (fix(Fraction(size) * scale / face.units_per_em) for size, scale in sizes)
         return across == down
 
-    if abs(wide - exact) <= 0.02 * exact and (turned or square(wide, exact)):
+    if abs(wide - exact) <= 0.02 * exact and (plain or square(wide, exact)):
         return 0
     average = Fraction(face.average_width, face.units_per_em) * units.per_pixel[0]
     wanted = wide * average

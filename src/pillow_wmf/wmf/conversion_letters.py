@@ -29,9 +29,10 @@ from ..font_requests import DEFAULT_FONT
 from ..font_scaler import driver_matrix
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
+from ..objects import GlyphIndices, UnicodeText
 from ..palette import colorref
 from ..raster import RasterContext
-from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS
+from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS, decode_codepage
 from ..text_layout import TextLayout
 from ..text_preparation import text_path_figures
 from . import fixed, variable
@@ -83,6 +84,14 @@ class Letters:
             return self.dc._text_preparation().device_em()[1]
         except UnsupportedOperation:
             return None
+
+    @staticmethod
+    def borrows(text, page, face):
+        """Whether a text, whose bytes are of this code page, has letters of another font, as the face lacks them."""
+        if page is None or isinstance(text, GlyphIndices):
+            return False
+        letters = text.text if isinstance(text, UnicodeText) else decode_codepage(text.data, page).text
+        return any(not (letter.isspace() or _has(face, letter)) for letter in set(_whole(letters)))
 
     def charset_of_all(self, text, lacked):
         """A charset that has all of a text, as long as its letters stay in the font that they have, or None."""

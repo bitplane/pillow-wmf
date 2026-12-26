@@ -401,6 +401,32 @@ def test_the_instructions_of_a_font_see_the_same_em(device, height, quality):
     assert drawn(metafile, fonts).tobytes() == drawn(converted, fonts).tobytes()
 
 
+@pytest.mark.parametrize("name", ("records", "double-bytes", "small-glyphs", "justification"))
+def test_texts_of_bytes_and_of_glyph_numbers_have_a_font_too(name):
+    metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/emf-text-{name}-unit.emf").read_bytes())
+    converted = wmf.from_emf(metafile, embed=False, fonts=FontCollection([FontFace.bundled_sans()]))
+    assert any(type(record) is wmf_variable.ExtTextOut for record in converted.records)
+
+
+@pytest.mark.parametrize("text", (UnicodeText("A日"), "A日".encode("cp932")), ids=("unicode", "bytes"))
+def test_a_font_has_no_width_that_would_stretch_letters_of_another(text):
+    """The width is that of the font named, and the one that has the letters may have other proportions."""
+    dc = Recorder(fonts=FontCollection([FontFace.bundled_sans()]))
+    dc.select_object(dc.create_font(Font(height=-13, face_name=b"Liberation Sans", charset=128)))
+    for each in (text, b"Alone"):
+        count = len(each.text) if isinstance(each, UnicodeText) else len(each)
+        dc.ext_text_out(10, 10, each, advances=(13,) * count)
+    fonts = dc.fonts
+    converted = wmf.from_emf(dc.metafile(frame=dc.frame((0, 0, 200, 150))), embed=False, fonts=fonts)
+    shown, widths = None, []
+    for record in converted.records:
+        if type(record) is wmf_variable.CreateFontIndirect:
+            shown = record.font.width
+        elif type(record) is wmf_variable.ExtTextOut:
+            widths.append(shown)
+    assert widths[0] == 0 < widths[1]
+
+
 @pytest.mark.parametrize("advances", ((), (13,) * 5), ids=("natural", "spaced"))
 @pytest.mark.parametrize(
     ("string", "alignment", "written"),
