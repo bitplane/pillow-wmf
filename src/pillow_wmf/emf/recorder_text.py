@@ -23,7 +23,7 @@ from ..constants import (
     TRANSPARENT,
 )
 from ..gdi import Call
-from ..mapping import IDENTITY_TRANSFORM, Mapping
+from ..mapping import Mapping
 from ..numeric import float32
 from ..objects import EncodedText, GlyphIndices, UnicodeText
 from ..raster import RasterContext
@@ -106,14 +106,28 @@ class Texts(RecorderBase):
         a |= {key: coarser(a[key], fineness) for key in ("rectangle", "advances") if a.get(key)}
         return replace(state.snapshot(), mapping=page, text_state=texts, current=current), a
 
-    def _as_replayed(self, state, a, drawn, units, advances):
+    def _played_world(self, state):
+        """The world transform that playback puts the page in, from the extents that are written, or None if it can't.
+
+        That of a page that is stretched to undo what the frame does can be a last bit away from the page's own, which
+        moves words that are read from the right by a pixel.
+        """
+        mapping = state.mapping
+        if self._stretched(state):
+            window, viewport = self._written_extents(state)
+            origin = mapping.origin
+            mapping = replace(
+                mapping, window_extent=window, viewport_extent=viewport, window_origin=origin, fineness=1, pixel=(1, 1)
+            )
+        return multiply(tuple(map(float32, mapping.device_world)), self.played)
+
+    def _as_replayed(self, state, a, drawn, units, advances, *, letters=False):
         """The options and advances with which a replay, which is in GM_ADVANCED, places the letters as they are
-        ``drawn``, and its layout, if it is known."""
+        ``drawn``, or only the ``letters`` and not the background, and its layout, if it is known."""
         given = a.get("options", 0)
         packed = self._text_context(state).language_pack_draws(a)
         pixels = float(max(map(abs, state.mapping.linear_scale)))
-        played = IDENTITY_TRANSFORM if self._stretched(state) else self.played
-        world = multiply(tuple(map(float32, state.mapping.device_world)), played)
+        world = self._played_world(state)
         if not pixels or world is None:
             return given, advances, None
         # Playback has the page in its world transform, no layout, and no record of the extra spacing.
@@ -132,8 +146,11 @@ class Texts(RecorderBase):
                 return context.prepare_text(a | {"options": options | more, "advances": advances}, cutting=False)[0]
 
             step = 2 if options & ETO_PDY else 1
-            near = 1 if state.mapping.fineness == 1 else 0  # A page is made finer to have the letters right.
-            return given | more, *fitted_advances(drawn, replay, advances, pixels, step=step, near=near)
+            # Larger units may have to do on the first try, after which the page is made finer.
+            near = 1 if state.mapping.fineness == 1 and pixels > 1 else 0
+            return given | more, *fitted_advances(
+                drawn, replay, advances, pixels, step=step, near=near, letters=letters
+            )
 
         packed_again = context.language_pack_draws(a) and not packed
         found = replayed(ETO_IGNORELANGUAGE if packed_again else 0)
@@ -189,7 +206,7 @@ class Texts(RecorderBase):
         for request in fonts:
             other = replace(state.snapshot(), mapping=plain)
             other.text_state = replace(texts, alignment=alignment, font=request)
-            found = self._as_replayed(other, content, drawn, units, advances)
+            found = self._as_replayed(other, content, drawn, units, advances, letters=True)
             misses = distances(drawn, found[2], blank=False) if found[2] is not None else None
             if misses:
                 # What most letters miss, as by another alignment, the page makes up for.
@@ -197,7 +214,7 @@ class Texts(RecorderBase):
                 if across or down:
                     x, y = place
                     other.mapping = replace(plain, viewport_origin=(x - across, y - down))
-                    found = self._as_replayed(other, content, drawn, units, advances)
+                    found = self._as_replayed(other, content, drawn, units, advances, letters=True)
             astray = strays(drawn, found[2], ends=False)
             if astray < missed:
                 best, missed = (other, *found), astray
@@ -376,11 +393,18 @@ class Texts(RecorderBase):
         )
         fineness = state.mapping.fineness
         advances, position = tuple(value * fineness for value in advances), refined_point(position, fineness)
-        end, instead = position, None
+        end, instead, layout = position, None, None
         if self._as_drawn and advances and state.mapping.graphics_mode == GM_COMPATIBLE:
             drawn, _ = self._text_context(own).prepare_text(own_a, cutting=False)
             position, fixed_position = refined_point(drawn.position, fineness), drawn.fixed_position
             options, advances, layout = self._as_replayed(state, a, drawn, units, advances)
+            if strays(drawn, layout, ends=False) > ASTRAY and any(unit < " " for unit in units):
+                # A font can show control characters where the language pack, which leaves them out, has no part in a
+                # replay. A space of the same width is as blank, and where a line can be read from as well.
+                spaced = "".join(" " if unit < " " else unit for unit in units)
+                found = self._as_replayed(state, a, drawn, spaced, advances)
+                if strays(drawn, found[2], ends=False) < strays(drawn, layout, ends=False):
+                    units, (options, advances, layout) = spaced, found
             if layout is not None:
                 end = layout.position
                 # Between units larger than a pixel no advance puts some letters where they are.
@@ -397,7 +421,11 @@ class Texts(RecorderBase):
             records += instead
         else:
             records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, written))
-        if position is not None and (instead is not None or end not in (None, position)):
+        if self._as_drawn and fixed_position is not None:
+            if instead is not None or layout is None or layout.fixed_position != fixed_position:
+                there = self._move_near(state, fixed_position, records)
+                self._missed_end = None if there else fixed_position
+        elif position is not None and (instead is not None or end != position):
             records.append(fixed.MoveToEx(*position))
         self._settle(state, bounds)
         self._record_borrowed_fonts(state, borrowed, records)

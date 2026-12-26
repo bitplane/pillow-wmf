@@ -156,7 +156,7 @@ def test_a_flood_can_fill_an_endless_picture():
 
 
 def test_letters_on_one_spot_need_no_advance_between_them():
-    assert _changes([[1.0, 0.0, 1.0]], [0, 1, 2], [0.0, 0.0, 5.0]) == {}
+    assert _changes([[1.0, 0.0, 1.0]], [0, 1, 2], [0.0, 0.0, 5.0], letters=3) == {}
 
 
 def turned_picture(size, limits=None):

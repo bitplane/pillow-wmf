@@ -3,7 +3,9 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
+from fractions import Fraction
 from functools import lru_cache
+from math import floor
 from typing import TYPE_CHECKING
 
 from ..binary import FieldError
@@ -142,6 +144,7 @@ class RecorderBase(TraceContext):
         self.needed = 1  # The fineness of a page that has boxes as they were, if this one's isn't enough.
         self.needed_by_letters = 1
         self.resized = 0  # How many letters a replay has in another size.
+        self._missed_end = None  # The 28.4 point where the last text ended, if no unit of the page lies there.
         # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
         self.picture_pixel = (1, 1)
         self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
@@ -339,7 +342,14 @@ class RecorderBase(TraceContext):
             a = a | {"region": None}  # As NULL: RGN_COPY resets the clip.
         if name in _CLIP_CALLS:
             self._settle(state)
-        state.use_transform(name)
+        moved = state.current.logical is None
+        state.use_transform(name, as_recorded=not self._as_drawn)
+        if self._as_drawn and moved and state.current.logical is not None:
+            # GDI makes another point of where a text or an arc ended, which a page with other units has to be told.
+            fineness = state.mapping.fineness
+            state.move_to(*(rounded(Fraction(value, fineness)) * fineness for value in state.current.logical))
+            there = self._move_near(state, state.mapping.figure_point(*state.current.logical), records)
+            self._fine_enough(state, there or name != "line_to")  # The only one of a WMF that draws from there.
         if name in TEXT_CALLS:
             state.realize_font()
         if state.recording_path and name in _PATH_CALLS:
@@ -392,6 +402,37 @@ class RecorderBase(TraceContext):
         if not fine:
             self.needed = max(self.needed, state.mapping.fineness * finer_page(state))
 
+    def _place_near(self, state, point) -> tuple[tuple[int, int], bool]:
+        """The logical point that playback has nearest to a 28.4 one, and whether it is there."""
+        mapping = state.mapping
+        m11, m12, m21, m22, dx, dy = map(Fraction, mapping.device_world)
+        x, y = (Fraction(value, 16) - offset for value, offset in zip(point, (dx, dy), strict=True))
+        if not (area := m11 * m22 - m12 * m21):
+            return state.position, False
+        x, y = floor((x * m22 - y * m21) / area), floor((y * m11 - x * m12) / area)
+
+        def distance(place):
+            return sum(abs(value - wanted) for value, wanted in zip(mapping.fixed_point(*place), point, strict=True))
+
+        nearest = min(((x + right, y + down) for right in (0, 1) for down in (0, 1)), key=distance)
+        return nearest, not distance(nearest)
+
+    def _move_near(self, state, point, records) -> bool:
+        """Record a move to a 28.4 point, and return whether playback has it there."""
+        place, there = self._place_near(state, point)
+        records.append(fixed.MoveToEx(*place))
+        return there
+
+    def _start_line(self, state, records, *, line=False) -> None:
+        """Have a line start where a text or an arc ended, for which this page may not be fine enough."""
+        device = state.current.device
+        if not self._as_drawn or state.current.logical is not None:
+            return
+        if line and state.plain_line:  # From the pixel that the end lies in, but a page that scales would take the end.
+            self._fine_enough(state, self._move_near(state, tuple(value & ~15 for value in device), records))
+        elif device == self._missed_end:
+            self._fine_enough(state, False)
+
     def _place_letters_finer(self, state, missed: float) -> None:
         """Ask for a finer page if its units can be why letters are ``missed`` by so many pixels."""
         unit = max(map(abs, state.mapping.linear_scale))
@@ -399,11 +440,24 @@ class RecorderBase(TraceContext):
             self.needed_by_letters = max(self.needed_by_letters, state.mapping.fineness * finer_page(state))
 
     def _written_extents(self, state: RecordingState) -> tuple[tuple[int, int], tuple[int, int]]:
-        """The extents of the page, in units so fine that the viewport can be a part of a pixel larger."""
+        """The extents of the page, in units so fine that the viewport can be a part of a pixel larger.
+
+        Played, the page then has its own scale to the last bit, if a unit or two can bring it about. One bit more or
+        less moves what lies between two pixels, such as words that are read from the right.
+        """
         window, viewport = state.mapping.extents
         if not self._stretched(state):
             return window, viewport
-        return enlarged(window, viewport, self.stretch)
+        units, larger = enlarged(window, viewport, self.stretch)
+        result = []
+        for side, unit, large, fit in zip(
+            viewport, zip(window, units, strict=True), larger, self.played[::3], strict=True
+        ):
+            wanted, across = float32(side / unit[0]) if unit[0] else None, unit[1]
+            tries = (large + step for step in (0, 1, -1, 2, -2) if 0 < abs(large + step) < 2**31)
+            same = (each for each in tries if float32(float32(each / across) * fit) == wanted)
+            result.append(next(same, large))
+        return units, tuple(result)
 
     def _change_state(self, name: str, a: dict, state: RecordingState) -> list:
         """Change the DC, and record that as GDI does: also a call that fails, with its arguments as given."""

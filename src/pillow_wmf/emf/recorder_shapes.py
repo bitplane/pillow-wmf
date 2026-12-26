@@ -247,6 +247,7 @@ class Shapes(Regions):
         if inner is None:
             return
         start, end = (a["start_x"], a["start_y"]), (a["end_x"], a["end_y"])
+        self._start_line(state, records)
         records.append(fixed.ArcTo(*inner, *start, *end))
         path = arc_to_path(state, a)
         if path is None:
@@ -258,6 +259,7 @@ class Shapes(Regions):
         state.move_to(a["x"], a["y"])
 
     def _record_line_to(self, a, state, records):
+        self._start_line(state, records, line=True)
         records.append(fixed.LineTo(a["x"], a["y"]))
         self._draw(state, line_box(state, ((a["x"], a["y"]),), line_start(state, line=True)))
         state.drawn_to(a["x"], a["y"])
@@ -267,6 +269,8 @@ class Shapes(Regions):
         # The *To forms start from the current position, unless PolyDraw
         # opens with a move.
         moves = "types" in a and a["types"][:1] == bytes((PT_MOVETO,))
+        if to and not moves:
+            self._start_line(state, records)
         start = line_start(state) if to and not moves else ((), (), ())
         figure = narrow in (variable.Polyline16, variable.Polygon16)
         if figure and not points:

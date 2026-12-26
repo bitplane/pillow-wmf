@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import replace
 from itertools import pairwise, zip_longest
 from math import ceil, hypot
+from statistics import median
 
 PROBE = 32  # Pixels
 ROUNDS = 3
@@ -16,17 +17,21 @@ ROUNDS = 3
 MAX_CHARACTERS = 256
 
 
-def fitted_advances(drawn, replay, advances, pixels, *, step=1, near=1):
+def fitted_advances(drawn, replay, advances, pixels, *, step=1, near=1, letters=False):
     """``advances``, or others if those put a letter more than ``near`` pixels from where it is ``drawn``, and their layout.
 
     ``replay`` lays the text out by advances; a unit of them is about ``pixels`` long. With a ``step`` of 2 each is
-    followed by its rise, which stays.
+    followed by its rise, which stays. With ``letters`` the background and the rules don't count.
     """
     layout = replay(advances)
     drawn = _in_order(drawn, layout)
     # Where the blank ones are right as well there is no need to look which show, for which they'd have to be drawn.
     if not drawn.glyphs or any(
-        _score(_misses(_places(drawn, blank=blank), _places(layout, blank=blank)))[0] <= near for blank in (True, False)
+        _score(_misses(_places(drawn, ends=not letters, blank=blank), _places(layout, ends=not letters, blank=blank)))[
+            0
+        ]
+        <= near
+        for blank in (True, False)
     ):
         return advances, layout
     count = len(advances) // step
@@ -43,7 +48,7 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1, near=1):
     all_wider = replay(moved(advances, dict.fromkeys(range(count), wider)))
     layouts = drawn, layout, all_wider
     fillings = _fillings(*layouts)
-    ends = len({len(_ends(each)) for each in layouts}) == 1
+    ends = not letters and len({len(_ends(each)) for each in layouts}) == 1
     wanted = _places(drawn, fillings, ends)
 
     def shifts():
@@ -75,13 +80,15 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1, near=1):
     totals = [sum(column) for column in zip(*moves, strict=True)]
     order = sorted(range(len(wanted)), key=totals.__getitem__)
 
+    shown = _places(layout, fillings, ends=False)
+
     def along(point):
         return point[0] * line[0] + point[1] * line[1]
 
     best, kept = (score(layout), advances), layout
     for _ in range(ROUNDS):
         misses = [along(miss) for miss in _misses(wanted, _places(layout, fillings, ends))]
-        fitted = moved(best[1], _changes(moves, order, misses))
+        fitted = moved(best[1], _changes(moves, order, misses, letters=len(shown)))
         layout = replay(fitted)
         if (found := (score(layout), fitted)) >= best:
             break
@@ -149,8 +156,15 @@ def _turned(one, other):
 def _in_order(drawn, layout):
     """What is ``drawn`` with its glyphs in the order in which a ``layout`` has the same ones, if it does."""
     order, wanted = ([glyph.index for *_, glyph in each.glyphs] for each in (drawn, layout))
-    if order == wanted or Counter(order) != Counter(wanted):
+    if order == wanted:
         return drawn
+    if Counter(order) != Counter(wanted):
+        # One of them can have more blanks, as at each change of direction.
+        shown = [[entry for entry in each.glyphs if _shows(entry[2])] for each in (drawn, layout)]
+        order, wanted = ([glyph.index for *_, glyph in glyphs] for glyphs in shown)
+        if Counter(order) != Counter(wanted):
+            return drawn
+        drawn, layout = (replace(each, glyphs=tuple(kept)) for each, kept in zip((drawn, layout), shown, strict=True))
     # The same letter comes as often in both, one after the other along the line.
     ours, theirs = (
         sorted(range(len(order)), key=lambda place: (each.glyphs[place][2].index, *each.glyphs[place][:2]))
@@ -187,16 +201,27 @@ def _in_a_row(layout, all_wider, ever_wider, wider, ends):
     beside = set(range(last + 1)) - set(characters)
     if len(beside) != 1:
         return None
-    characters += beside  # Its advance comes after the last glyph, and counts only for the alignment.
+    # Its advance comes after the last glyph, or from right to left before the first, which it then moves with the rest.
+    # By the alignment each moves the whole text, too.
+    (index,), count = beside, last + 1
+    for leads in 0, 1:
+        ahead = same[order[0]] / unit - leads
+        if abs(more[order[0]] / unit - leads * index - ahead * last / 2) <= 1 / 2:
+            break
+    else:
+        return None
+    ahead *= unit / count
+    characters.append(index)
     shown = [index for index, (_, _, glyph) in enumerate(layout.glyphs) if _shows(glyph)]
     rank = {glyph: place for place, glyph in enumerate(order)}
-    ahead = same[order[0]] / (last + 1)
-    moves = [[]] * (last + 1)
+    moves = [[]] * count
     for place, character in enumerate(characters):
-        moves[character] = [(ahead + unit * (rank[glyph] > place)) / wider for glyph in shown]
+        moves[character] = [
+            (ahead + unit * (rank[glyph] > place if place < last else leads)) / wider for glyph in shown
+        ]
     # A background and rules begin and end where the text does.
     for x, y in _misses(_ends(all_wider), _ends(layout)) if ends else ():
-        follows = (x * line[0] + y * line[1] - same[order[0]]) / unit / (last + 1)
+        follows = (x * line[0] + y * line[1]) / unit / count - ahead / unit
         if abs(follows - round(follows)) > 1 / 4:
             return None
         for row in moves:
@@ -204,8 +229,11 @@ def _in_a_row(layout, all_wider, ever_wider, wider, ends):
     return line, moves
 
 
-def _changes(moves, order, misses):
-    """What each character's advance is to grow by to undo the ``misses``, from how far each moves the letters."""
+def _changes(moves, order, misses, letters):
+    """What each character's advance is to grow by to undo the ``misses``, from how far each moves the letters.
+
+    The first ``letters`` of the misses are those of letters, and what follows are the ends of the background and rules.
+    """
     changes, moved = {}, [0.0] * len(order)
 
     def change(index, distance, letter, base=None):
@@ -215,21 +243,29 @@ def _changes(moves, order, misses):
             for at, move in enumerate(moves[index]):
                 moved[at] += move * units
 
+    def opened(before, letter):
+        """How far each character moves two that follow each other apart, and which one the most, if any does."""
+        gaps = [abs(row[letter] - row[before]) for row in moves]
+        widest = max(range(len(moves)), key=gaps.__getitem__)
+        return gaps, widest if gaps[widest] > least else None
+
     first = order[0]
-    spacing = set()
     least = max(max(row) - min(row) for row in moves) / 2
     for before, letter in pairwise(order):
-        opened = [abs(row[letter] - row[before]) for row in moves]
-        index = max(range(len(moves)), key=opened.__getitem__)
-        if opened[index] > least:
-            spacing.update(index for index, gap in enumerate(opened) if gap > opened[index] / 2)
+        _, index = opened(before, letter)
+        if index is not None:
             distance = misses[letter] - misses[first] - moved[letter] + moved[first]
             change(index, distance, letter, first)
+    spacing = set()
+    for pair in pairwise(index for index in order if index < letters):
+        gaps, widest = opened(*pair)
+        if widest is not None:
+            spacing.update(index for index, gap in enumerate(gaps) if gap > gaps[widest] / 2)
     # What is beside the letters moves the whole of a text that is not aligned to the left.
     beside = [index for index in range(len(moves)) if index not in spacing and moves[index][first]]
     if beside:
-        rest = [miss - move for miss, move in zip(misses, moved, strict=True)]
-        change(max(beside, key=lambda index: abs(moves[index][first])), sum(rest) / len(rest), first)
+        rest = [miss - move for miss, move in zip(misses, moved, strict=True)][:letters]
+        change(max(beside, key=lambda index: abs(moves[index][first])), median(rest), first)
     return changes
 
 
@@ -267,8 +303,39 @@ def _places(layout, fillings=(), ends=True, *, blank=False):
 
 def _ends(layout):
     """The corners of the background and of the rules."""
-    corners = *(layout.background or ()), *(corner for rule in layout.decorations for corner in rule)
+    corners = *(layout.background or ()), *(corner for rule in _whole_rules(layout.decorations) for corner in rule)
     return [(float(x), float(y)) for x, y in corners]
+
+
+def _whole_rules(rules):
+    """The rules of a text, each in one piece. A layout can have them by its words or directions, and any piece twice.
+
+    A rule goes along the line from its first corner to its second, and across from there to the third.
+    """
+    rules = [rule for rule in rules if rule[0] != rule[1]]
+    if len(rules) < 2:
+        return rules
+    (left, top), (right, bottom) = rules[0][:2]
+    length = hypot(right - left, bottom - top)
+    x, y = (right - left) / length, (bottom - top) / length
+
+    def along(point):
+        return point[0] * x + point[1] * y
+
+    def across(point):
+        return point[1] * x - point[0] * y
+
+    whole = []
+    for rule in sorted(rules, key=lambda rule: along(rule[0])):
+        for index, other in enumerate(whole):
+            beside = all(abs(across(one) - across(corner)) <= 2 for one, corner in zip(rule, other, strict=True))
+            if beside and along(rule[0]) <= along(other[1]) + 1:
+                end = max(other, rule, key=lambda rule: along(rule[1]))
+                whole[index] = other[0], end[1], end[2], other[3]
+                break
+        else:
+            whole.append(rule)
+    return whole
 
 
 def _misses(wanted, places):
