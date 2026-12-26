@@ -16,9 +16,20 @@ with Image.open("drawing.wmf") as image:
 ```
 
 Compressed files, `.wmz` and `.emz`, open in the same way. So do clipboard files,
-`.clp`, and metafiles that still have their clipboard or OLE header.
+`.clp`, metafiles that still have their clipboard or OLE header, and the pictures of
+Windows Help, `.shg` and `.mrb`, that are metafiles.
 Any of these may also be packed with gzip or with the `COMPRESS.EXE` of MS-DOS and
 Windows 3, as the `.wm_` files of setup disks are.
+
+A document may hold many metafiles. `metafiles` finds them in documents of Office, old
+and new, in RTF, OpenDocument, Windows Write and Help files, in mails, and in whatever
+these have inside:
+
+```python
+for number, metafile in enumerate(pillow_wmf.metafiles("report.doc")):
+    print(metafile.place, len(metafile.data))
+    metafile.open().save(f"picture{number}.png")
+```
 
 The pages of a print spool file, `.spl`, are the frames of its image, as in a
 TIFF: `image.seek(1)` goes to the second. They are drawn with the TrueType and

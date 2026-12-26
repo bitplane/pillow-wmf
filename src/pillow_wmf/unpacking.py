@@ -2,11 +2,11 @@
 
 import os
 
-from . import compress_exe, compressed
+from . import compress_exe, compressed, document_pictures
 from .binary import Limits, check_size
 
 PREFIX = 16  # The bytes that tell a packed file.
-PACKERS = compressed, compress_exe
+PACKERS = compressed, compress_exe, document_pictures
 
 
 class Unpacked:
