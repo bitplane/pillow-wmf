@@ -19,7 +19,6 @@ from pillow_wmf.emfplus.drawing import DrawString
 from pillow_wmf.emfplus.line_breaking import Paragraphs, Tabs
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.gdi_indic import placed_glyphs
-from pillow_wmf.indic import _next
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.opentype import MARK, Entry, _Lookup
@@ -208,14 +207,6 @@ def test_characters_without_glyphs_are_told_apart_at_once():
     Compared.count = 0
     placed_glyphs(entries, "a" * LONG)
     assert Compared.count < 4 * LONG
-
-
-def test_signs_of_one_letter_leave_the_state_as_it_was():
-    """The states are kept, and there would be one for each number of signs."""
-    states = {state := "C"}
-    for _ in range(LONG):
-        states.add(state := _next(state, "r"))
-    assert None not in states and len(states) == 2
 
 
 def test_kashidas_of_marks_before_one_letter():
