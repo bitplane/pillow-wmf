@@ -244,11 +244,20 @@ def test_scripts_of_syriac_and_nko():
     assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")
 
 
+def test_what_a_design_adds_is_rounded_by_itself():
+    """A distance of -100 of 1000 and a change of -120, in whole pixels: -1 and -1 at 12, not -3."""
+    entries = [Entry(glyph, glyph, frozenset(), 1, (glyph,)) for glyph in range(2)]
+    for size, moved in ((12, -2), (35, -7), (38, -9)):
+        run = _Run(entries, [50, 50], (size, size), 1000)
+        run.adjust(0, ((0, None, 0), (0, None, 0), (-100, None, -120)))
+        assert run.settled()[0] == [50 + moved, 50]
+
+
 def test_upright_glyphs_move_as_they_stand():
     """A value's placements move an upright glyph down the column and across it, its advances change nothing."""
     entries = [Entry(glyph, glyph, frozenset(), 1, (glyph,)) for glyph in range(2)]
     run = _UprightRun(entries, [8, 8], (8, 8), 1000)
-    run.adjust(1, ((250, None), (-80, None), (500, None)))
+    run.adjust(1, ((250, None, 0), (-80, None, 0), (500, None, 0)))
     assert run.settled() == ([8, 8], [(0, 0), (1, 2)])
 
 
@@ -261,7 +270,7 @@ def test_cursive_joins_and_marks_with_widths(backward, wide, advances):
     has none unless the engine keeps it."""
     entries = [Entry(at, at, frozenset(), 3 if at == 1 else 1, (at,)) for at in range(3)]
     run = _Run(entries, [8, 3, 8], (8, 8), 1000, backward=backward, wide_marks=wide)
-    point = lambda x: ((x, None), (0, None))  # noqa: E731
+    point = lambda x: ((x, None, 0), (0, None, 0))  # noqa: E731
     run.join(0, 2, point(750), point(125), 2)
     assert list(run.settled()[0]) == advances
 
@@ -270,7 +279,7 @@ def test_upright_marks_and_cursive_joins():
     """A mark lies from its base's origin; a join moves the later glyph down and gives the earlier one a width."""
     entries = [Entry(0, 0, frozenset(), 1, (0,)), Entry(1, 1, frozenset(), 3, (1,)), Entry(2, 2, frozenset(), 1, (2,))]
     run = _UprightRun(entries, [8, 0, 8], (8, 8), 1000, backward=False)
-    point = lambda x, y: ((x, None), (y, None))  # noqa: E731
+    point = lambda x, y: ((x, None, 0), (y, None, 0))  # noqa: E731
     run.attach(1, 0, point(500, 250), point(-125, 750))
     run.join(0, 2, point(700, -125), point(200, 875), 2)
     assert run.settled() == ([8, 0, 8], [(0, 0), (-4, 5), (8, 0)])
@@ -281,7 +290,7 @@ def test_upright_joins_under_the_right_to_left_flag_and_from_right_to_left():
     """Under the flag the earlier glyph levels with the later one, taking those joined to it along. From right to left
     the later glyph takes the width, and a mark's place is its base's, a pen further along, by their anchors."""
     entries = [Entry(at, at, frozenset(), 1, (at,)) for at in range(3)]
-    point = lambda x, y: ((x, None), (y, None))  # noqa: E731
+    point = lambda x, y: ((x, None, 0), (y, None, 0))  # noqa: E731
     run = _UprightRun(entries, [8, 8, 8], (8, 8), 1000, backward=False)
     run.join(0, 1, point(650, 200), point(250, 820), 0)
     run.join(1, 2, point(650, 200), point(250, 820), 1)

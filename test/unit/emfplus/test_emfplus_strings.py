@@ -1039,8 +1039,8 @@ def test_decoration_from_right_to_left(hebrew):
     # The line under vav begins at 110 - 42.99.
     assert shown(**LEFTWARD) == [(68, 106)]
     image = drawn(hebrew, f"A{ALEF} ", (10, 10, 100, 60), 50.0, style=FontStyle.UNDERLINE, family=HEBREW, **LEFTWARD)
-    # A has a line of its own, and begins a unit too early as all text within other text does.
-    assert spans(image.crop((0, 56, 128, 60))) == [(49, 79), (80, 110)]
+    # A has a line of its own, right beside that of alef.
+    assert spans(image.crop((0, 56, 128, 60))) == [(49, 110)]
 
 
 def test_hebrew_hides_what_is_missing():

@@ -425,16 +425,25 @@ def test_a_static_font_comes_before_a_style_of_the_same_name(build):
 
 @pytest.mark.parametrize("name", ["styles.ttf", "styles.otf"])
 def test_positions_are_those_of_the_style(name):
-    """The kerning of the two letters grows from 100 at 400 to 300 at 900."""
+    """The kerning of the two letters grows from 100 at 400 to 300 at 900, by a change that is kept apart."""
 
     def kerning(face):
         with face.tables() as font:
-            return re.findall(r"-\d+", str(Positions(font, ("arab",)).lookups))
+            return re.findall(r"\((-\d+), None, (-?\d+)\)", str(Positions(font, ("arab",)).lookups))
 
     faces = FontFace.from_path(FONTS / name).listed()
     assert {face.weight: kerning(face.face) for face in faces} == {
-        weight: [str(min(-100, -100 - (weight - 400) * 2 // 5))] for weight in {face.weight for face in faces}
+        weight: [("-100", str(min(0, (400 - weight) * 2 // 5)))] for weight in {face.weight for face in faces}
     }
+
+
+def test_a_cell_becomes_an_em_by_that_of_the_style():
+    """The bold cell is 1030 high, not 1000. Its average width is still that of the regular design."""
+    for name in ("styles.ttf", "styles.otf"):
+        faces = {face.weight: face.face for face in FontFace.from_path(FONTS / name).listed()}
+        assert [round(float(faces[weight].em_height(103)), 2) for weight in (400, 700)] == [103, 100]
+        assert faces[700].em_height(-103) == 103
+        assert faces[400].average_width == faces[700].average_width
 
 
 def test_features_that_depend_on_the_design_are_those_of_the_style(build):

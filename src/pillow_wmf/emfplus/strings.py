@@ -59,6 +59,8 @@ class _Part:
     begin: int  # As a distance in the order of the text.
     origin: int
     backward: bool
+    # How far the characters are from their room, which lines along them fill.
+    aside: int = 0
 
     def place(self, position: int) -> int:
         """Where something with a distance is across."""
@@ -222,8 +224,9 @@ class _Block(ShapedLines):
             length = line.positions[min(stop, line.end) - line.start] - begin
             around = parts[-1]
             # What is inside begins at the last unit of its room, and not beside it.
-            origin = around.place(begin) + (1 - length if around.backward else length - 1)
-            parts.append(_Part(begin, origin, not around.backward))
+            unit = 1 if around.backward else -1
+            origin = around.place(begin) + (-length if around.backward else length) + unit
+            parts.append(_Part(begin, origin, not around.backward, around.aside + unit))
         return parts[-1]
 
     @staticmethod
@@ -250,8 +253,8 @@ class _Block(ShapedLines):
         length = min(last, placed.line.length) - first
         if length <= 0:
             return []
-        begin, length = part.place(first) + moved, length + short
-        return [(font, begin - moved - length if part.backward else begin, y, length - moved)]
+        begin, length = part.place(first) - part.aside, length + short
+        return [(font, begin - length if part.backward else begin + moved, y, length - moved)]
 
     def _ruled_line(self, drawn: list, styles: int) -> Iterator[Drawn]:
         """The glyphs and lines of a line. Each run has its own strikeout, in its face.

@@ -97,7 +97,7 @@ class Positions(OpenTypeLayout):
         )
 
     def _value(self, record):
-        """A value record's placement right and up and its advance, each with its device table."""
+        """A value record's placement right and up and its advance, as ``_corrected`` gives them."""
         if record is None:
             return None
         return tuple(
@@ -112,17 +112,20 @@ class Positions(OpenTypeLayout):
     def _point(self, anchor):
         if anchor is None:
             return None
-        return (
+        values = (
             self._corrected(anchor.XCoordinate, getattr(anchor, "XDeviceTable", None)),
             self._corrected(anchor.YCoordinate, getattr(anchor, "YDeviceTable", None)),
         )
+        # Windows takes what the design adds here for pixels, whatever the size, and puts marks far from their letters.
+        return tuple((units + varied, device, 0) for units, device, varied in values)
 
     def _corrected(self, value, table):
-        """A value at the design of the face, with its device table."""
+        """A value, its device table, and what the design of the face adds to it: pixels are rounded for each."""
+        varied = 0
         if table is not None and table.DeltaFormat == VARIATION_INDEX and self._deltas is not None:
             with suppress(IndexError):  # For a place that the font does not have.
-                value += rounded(self._deltas[table.StartSize << 16 | table.EndSize])
-        return value, _device(table)
+                varied = rounded(self._deltas[table.StartSize << 16 | table.EndSize])
+        return value, _device(table), varied
 
     def _pairs(self, table):
         covered = table.Coverage.glyphs
@@ -315,10 +318,15 @@ class _Run(list):
         self.owners = {member: index for index, entry in enumerate(entries) for member in entry.members}
 
     def _pixels(self, value, axis):
-        units, device = value
-        size, em = self.size[axis], self.units_per_em
+        units, device, varied = value
+        size = self.size[axis]
+        pixels = self._scaled(units, size) + _correction(device, size)
+        return pixels + self._scaled(varied, size) if varied else pixels
+
+    def _scaled(self, units, size):
+        em = self.units_per_em
         product = units * size + (em // 2 if units >= 0 else 1 - em // 2)
-        return (product // em if product >= 0 else -(-product // em)) + _correction(device, size)
+        return product // em if product >= 0 else -(-product // em)
 
     def _anchor(self, anchor):
         return tuple(self._pixels(value, axis) for axis, value in enumerate(anchor))

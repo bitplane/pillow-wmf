@@ -2393,6 +2393,41 @@ def named_styles(sheet):
         sheet.string(text, rect, 19.0, style=style, family=family, **TIGHT)
 
 
+def styled_pairs(sheet):
+    """Lines under pairs that a style brings nearer to each other."""
+    semibold, x, y, row = f"{DRAWN} SemiBold", 1, 1, 0
+    for family, em in (
+        *((family, 35) for family in (DRAWN, CURVED)),
+        (DRAWN, 38),
+        (semibold, 31),
+        *((family, 12) for family in (DRAWN, CURVED)),
+        *((semibold, em) for em in (14, 15, 19)),
+    ):
+        wide = round(1.3 * em) + 4
+        if x + wide > 128:
+            x, y, row = 1, y + row, 0
+        style = UNDERLINE | BOLD * (family != semibold)
+        sheet.hint(1)
+        sheet.string("\u0627\u062f", (x, y, 90, 90), float(em), style=style, family=family, **TIGHT)
+        x, row = x + wide, max(row, round(1.3 * em) + 2)
+
+
+def lines_both_ways(sheet):
+    """Lines along text within text of the other direction, in lines of either direction."""
+    sheet.hint(1)
+    for row, text in enumerate(("\u05d0\u05d1", "A\u05d0", "\u05d0A", "\u05d01", "A\u05d01\u05d1A")):
+        for column, flags in enumerate((0, Flag.DIRECTION_RIGHT_TO_LEFT)):
+            sheet.string(
+                text,
+                (1 + 63 * column, 1 + 25 * row, 61, 24),
+                19.0 + row,
+                style=UNDERLINE | STRIKEOUT * (row % 2),
+                family=BIDI,
+                flags=flags | Flag.NO_CLIP,
+                **TIGHT,
+            )
+
+
 def bent_axes(sheet):
     """Styles of fonts whose weight and width axes ``avar`` bends: not smoothed, in gray and in colour."""
     drawn, curved = (font.family for font in DRAWN_BENT.values())
@@ -2968,6 +3003,8 @@ SHEETS = {
     "scripts-without-layout": scripts_without_layout,
     "gaps": gaps,
     "named-styles": named_styles,
+    "styled-pairs": styled_pairs,
+    "lines-both-ways": lines_both_ways,
     "bent-axes": bent_axes,
     "static-weights": static_weights,
     "slanted-ink": slanted_ink,
