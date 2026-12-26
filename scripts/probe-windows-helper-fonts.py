@@ -84,6 +84,17 @@ class Asking:
         """The bytes of the metafile that a text makes."""
         return fallback.recorded(self.api, self.dc, fields, "text", text, None, bytes)
 
+    def check(self, name, vertical):
+        """Fail unless Windows has a font, and doesn't take another for it."""
+        fields = {"face": name, "charset": 128 if vertical else 0}
+        font, previous = fallback.select_font(self.api, self.dc, fields)
+        selected = ctypes.create_unicode_buffer(64)
+        self.api.GetTextFaceW(self.dc, 64, selected)
+        self.api.SelectObject(self.dc, previous)
+        self.api.DeleteObject(font)
+        if selected.value != name:
+            raise ValueError(f"Windows took {selected.value!r} for {name!r}")
+
     def steps(self, family, vertical, turn, text):
         angle, height = helper_font_cases.TURNS[turn], helper_font_cases.height(family)
         fields = {"face": "@" * vertical + family, "charset": 128 if vertical else 0, "quality": 3}
@@ -162,6 +173,8 @@ def main():
             paths[-1].write_bytes(content)
         with private_fonts(paths):
             asking = Asking(gdi, dc)
+            for family, vertical in dict.fromkeys(case[:2] for case in helper_font_cases.cases()):
+                asking.check("@" * vertical + family, vertical)
             answered = [[*case, asking.steps(*case)] for case in helper_font_cases.cases()]
             print(f"{len(answered)} texts, {time.monotonic() - started:.0f} s", flush=True)
             for kind, (family, height) in KINDS.items():

@@ -14,6 +14,8 @@ NAME = "Pillow WMF Helped"
 SOME = "12,()-e\u0301\u2013\u2192\u03b1\u0416\u05d0\u0628\u0e01\u0915\u3042\u4e00\uac00"
 BITMAPS = *controls.BITMAPS, *controls.VECTORS
 OUTLINES = f"{NAME} Bare", f"{NAME} Some"
+# The same, for the code page of Japanese, so that Windows has faces for vertical text of them.
+UPRIGHT = f"{NAME} Tall Bare", f"{NAME} Tall Some"
 TURNS = {"level": 0, "font 30": 300, "font 90": 900}
 TEXTS = (
     "A\u03b1B",
@@ -155,7 +157,50 @@ def mixed(count):
     return ["".join(chance.choice(PARTS) for _ in range(chance.randint(2, 6))) for _ in range(count)]
 
 
-TEXTS = *TEXTS, ALL, ALL[::-1], *mixed(400)
+# As people write them, with spaces that have no width, joiners and signs.
+SENTENCES = (
+    "สวัสดี​ครับ",
+    "ราคา 100 บาท",
+    "អក្សរ​ខ្មែរ",
+    "អក្សរ ខ្មែរ។",
+    "می‌خواهم",
+    "مرحبا، 12 كتاب.",
+    "שלום, עולם!",
+    "מחיר: ₪ 50",
+    "שָׁלוֹם",
+    "नमस्ते दुनिया।",
+    "क्‍ष क्‌ष",
+    "বাংলা ভাষা",
+    "தமிழ் 3 மொழி",
+    "မြန်မာ စာ။",
+    "བོད་ཡིག།",
+    "ລາວ ພາສາ",
+    "සිංහල භාෂාව",
+    "한국어 문장, 3개.",
+    "日本語の文章、テスト。",
+    "中文 文字，12 个。",
+    "Привет, мир! № 5",
+    "Γειά σου κόσμε;",
+    "ქართული ენა",
+    "Հայերեն լեզու",
+    "አማርኛ ፊደል።",
+    "ᠠᠢ ᠨᠠ",
+    "naïve café — “AB”…",
+    "€ 5, £ 3, ₹ 100",
+    "x² ≤ 4 ≠ ∞",
+    "½ × ¾ = 37.5 %",
+    "A → B, ← A",
+    "• A • B",
+    "☑ A ☐ B",
+    "👨‍👩‍👧 A",
+    "❤️ A 👍🏽",
+    "🇬🇧 B",
+    "1️⃣ A",
+    "α₁ + β² = γ",
+    "Łódź řeč",
+    "Tiếng Việt ₫ 5",
+)
+TEXTS = *TEXTS, ALL, ALL[::-1], *SENTENCES, *mixed(400)
 SIZES = {"outline": -40, "strikes": 14, "strokes": -40}
 
 
@@ -163,9 +208,14 @@ def fonts():
     """The family and bytes of each font."""
     letters = {name: GLYPHS[name] for name in (".notdef", "space", "A", "B")}
     some = {f"uni{ord(one):04X}": (ord(one), *GLYPHS["A"][1:]) for one in SOME}
-    outlines = zip(OUTLINES, (letters, letters | some), strict=True)
+    outlines = [*zip(OUTLINES, (letters, letters | some), strict=True)]
+    upright = zip(UPRIGHT, (letters, letters | some), strict=True)
     others = controls.fonts()
-    return {name: font_bytes(name, glyphs, "") for name, glyphs in outlines} | {name: others[name] for name in BITMAPS}
+    return (
+        {name: font_bytes(name, glyphs, "") for name, glyphs in outlines}
+        | {name: font_bytes(name, glyphs, "", pages=0b101 | 1 << 17) for name, glyphs in upright}
+        | {name: others[name] for name in BITMAPS}
+    )
 
 
 def height(family):
@@ -176,8 +226,10 @@ def cases():
     """Each font, whether it is asked for with an @ for vertical text, the turn and the text."""
     return [
         (family, vertical, turn, text)
-        for family in (*OUTLINES, *BITMAPS)
-        for vertical in ((False, True) if family in OUTLINES else (False,))
+        for family, vertical in (
+            *((family, False) for family in (*OUTLINES, *BITMAPS)),
+            *((family, vertical) for family in UPRIGHT for vertical in (False, True)),
+        )
         for turn in TURNS
         for text in TEXTS
     ]
