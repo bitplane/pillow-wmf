@@ -68,18 +68,19 @@ class ContainedMetafile:
     """A metafile in a document. ``data`` is its bytes as in a file of its own.
 
     ``place`` tells where it was: the names of the files, storages and streams
-    around it, with slashes between them, or nothing if there are none.
+    around it, with slashes between them, or nothing if there are none. ``pict``
+    is the size that the document gives a WMF which has none itself.
     """
 
     place: str
     data: bytes
-    _pict: MetafilePict | None = None
+    pict: MetafilePict | None = None
 
     def open(self) -> "WmfImageFile":
         """It as an image, of the size that the document gives if the metafile itself has none."""
         from PIL import Image
 
-        return Image.open(BytesIO(_with_pict(self.data, self._pict)), formats=("WMF", "EMF"))
+        return Image.open(BytesIO(_with_pict(self.data, self.pict)), formats=("WMF", "EMF"))
 
 
 def metafiles(
