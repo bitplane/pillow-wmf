@@ -576,8 +576,7 @@ class TextRuns(TextRealization):
     def _covers_ink(self, run, letters):
         """Whether the cell of a run without explicit advances widens over protruding ink, as upright.
 
-        It does for characters that the ANSI code page holds or the language
-        pack draws, and in vertical faces of PostScript outlines.
+        It does for a text of one item, and in vertical faces of PostScript outlines.
         """
         characters, face = run.characters, run.face
         return characters is not None and (

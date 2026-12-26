@@ -247,7 +247,7 @@ BOLD = (
 )
 # The place in its own cell, font, whether that is the vertical face, height, angle and text of what begins before its
 # cell. A text of one kind has paper there, others not: a sign before a letter is of another kind, a space after it not.
-# The last are cut to a box that begins inside the em, or lie off the axes.
+# The last are in simulated bold and off the axes, then cut to a box that begins inside the em.
 PIECES = (
     (4, 2, OVER, False, 20, 0, IDEOGRAPH),
     (4, 2, OVER, False, 14, 0, IDEOGRAPH * 2),
@@ -261,9 +261,9 @@ PIECES = (
     (3, 18, OVER, False, 14, 300, COMMA + IDEOGRAPH),
     (8, 2, OUTLINES, True, 100, 0, COMMA),
     (8, -22, INSIDE, True, 100, 0, COMMA),
-    (20, -28, INSIDE, True, 40, 3300, LETTER),
-    (-1, -104, INSIDE, True, 100, 3300, LETTER),
-    (-4, -20, INSIDE, True, 40, 100, LETTER),
+    (-18, 16, VERTICAL, True, 60, 300, IDEOGRAPH, 700),
+    (-48, 0, VERTICAL, True, 60, 300, IDEOGRAPH, 700),
+    (12, -28, VERTICAL, True, 60, 3300, IDEOGRAPH, 700),
     (-30, -80, INSIDE, True, 100, 100, LETTER),
 )
 
@@ -299,8 +299,13 @@ def _bold():
 def _pieces():
     return _clipped(
         (
-            (x, y, _font(1, family, -em, escapement=turn, orientation=turn, vertical=vertical), text)
-            for x, y, family, vertical, em, turn, text in PIECES
+            (
+                x,
+                y,
+                _font(1, family, -em, escapement=turn, orientation=turn, vertical=vertical, weight=(*weight, 400)[0]),
+                text,
+            )
+            for x, y, family, vertical, em, turn, text, *weight in PIECES
         ),
         32,
     )

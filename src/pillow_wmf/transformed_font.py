@@ -810,6 +810,8 @@ class TransformedFont(OutlineFont):
         pixel = 16 if bold and self.widened and units else 0
         if not a and not matrix[3]:
             # A quarter turn keeps whole pixels.
+            if self.widened and self._sideways(index):
+                width = float(width * self._room())
             whole = self._advance_pixels(index, matrix) if self.postscript else int(width / 16 + 0.5)
             width = 16 * whole + pixel
             return width, tuple(width if value > 0 else -width if value else 0 for value in (a, c))
