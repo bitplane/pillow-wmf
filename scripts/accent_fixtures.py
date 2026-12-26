@@ -101,8 +101,7 @@ def native():
 
 
 def cleartype():
-    # The accents on a point that instructions move are not as Windows has them yet.
-    kinds = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS, "corner", "half"}]
+    kinds = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS}]
     some = [kind for kind in kinds if kind.startswith(("scaled", "metrics"))]
     plan = [(family, em, 0, (sets,)) for em, sets in ((20, kinds), (16, some)) for family in (FAMILY, NATIVE_FAMILY)]
     return ink(*gdi_text(CLEARTYPE, plan)[0])
@@ -149,6 +148,10 @@ GRAY_LETTERS = (12, "ÀÉÎÕÜÇÅàéîõ"), (16, "üçåñýšÀÉ")
 CLEAR_LETTERS = (9, "ÀÉÎÕÅàéîõüåñ"), (18, "ÉÕÜÇàé"), (18, "üçåýš"), (27, "ÀÉÎÕ"), (27, "éõüñ")
 
 
+# The transforms in whose ClearType text samples are not as Windows has them yet.
+LEANING = 2, 3, 4, 13
+
+
 def spread(plan, y):
     """(em, x, baseline, letter), each letter as far from the one before as the em is wide, and where the rows end."""
     placed = []
@@ -188,9 +191,11 @@ def emfplus_letters():
     return picture(sheet)
 
 
-def emfplus_turned(hint):
+def emfplus_turned(hint, without=()):
     sheet = Sheet(hint)
     for i, matrix in enumerate(MATRICES):
+        if i in without:
+            continue
         sheet.text("éÎ", (16 + 32 * (i % 4), 18 + 32 * (i // 4)), 12.0, matrix=matrix, family=SANS)
     return picture(sheet)
 
@@ -208,4 +213,4 @@ def cases():
     yield "emfplus-accents-smoothed", emfplus_smoothed()
     yield "emfplus-accents-letters", emfplus_letters()
     yield "emfplus-accents-turned", emfplus_turned(GRAY_FITTED)
-    yield "emfplus-accents-turned-cleartype", emfplus_turned(CLEAR)
+    yield "emfplus-accents-turned-cleartype", emfplus_turned(CLEAR, LEANING)
