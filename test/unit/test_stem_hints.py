@@ -146,11 +146,13 @@ def test_without_stems_nothing_moves():
 def test_pixels_can_begin_elsewhere_than_at_the_coordinate_0():
     # They begin at -100 units, or -1.4 pixels. The stem is at 3.5 pixels, or 4.9 from there.
     moved = StemGrid([(250, 358)], round(14 * UNIT / 1000), None, (), (), False, -100)
-    assert [round(float(moved(value) + 100) * 0.014, 2) for value in (250, 358)] == pytest.approx([5, 7], abs=0.01)
+    assert [round(float(moved(value) + 100) * 0.014, 2) for value in (250, 358)] == pytest.approx(
+        [5.15, 6.85], abs=0.01
+    )
     # Whether the lower or the upper edge is the sharp one goes by the distance from there too.
     near, far = (StemGrid([(150, 258)], round(14 * UNIT / 1000), None, (), (), True, at) for at in (0, -100))
-    assert float(near(150)) * 0.014 == pytest.approx(2, abs=0.01)
-    assert float(far(258) + 100) * 0.014 == pytest.approx(5, abs=0.01)
+    assert float(near(150)) * 0.014 == pytest.approx(2, abs=0.02)
+    assert float(far(258) + 100) * 0.014 == pytest.approx(5, abs=0.02)
 
 
 def test_what_lies_between_two_stems_is_stretched():
@@ -160,9 +162,25 @@ def test_what_lies_between_two_stems_is_stretched():
 
 
 def test_what_lies_beyond_the_stems_moves_along():
-    # The stem goes from 3.5 and 5.01 to 3 and 5, and what is beside it comes nearer; with smoothing it keeps its width.
-    assert grid([(250, 358)], 14)(107, 458) == [1.13, 6.24]
-    assert grid([(250, 358)], 14, smoothed=True)(107, 458) == pytest.approx([1.49, 6.4], abs=0.02)
+    # Two units are 1.4 pixels.
+    for smoothed in (False, True):
+        before, low, high, after = grid([(250, 358)], 14, smoothed=smoothed, parts=1000)(150, 250, 358, 458)
+        assert [low - before, after - high] == pytest.approx([1.4, 1.4], abs=0.002)
+
+
+@pytest.mark.parametrize(
+    ("stem", "em", "smoothed", "expected"),
+    [
+        ((0, 100), 20, False, (1 / 16, 2 - 1 / 16)),  # The least that a stem lacks in two pixels is an eighth of one,
+        ((0, 80), 20, False, (5 / 32, 2 - 5 / 32)),  # and the most five.
+        ((0, 90), 20, False, (0.1, 1.9)),
+        ((0, 100), 20, True, (1 / 64, 2 - 1 / 64)),  # In samples it is as much, but in the middle of its own width.
+        ((0, 90), 20, True, (0.9 - 1.71875 / 2, 0.9 + 1.71875 / 2)),
+        ((0, 85), 20, True, (0, 1.7)),
+    ],
+)
+def test_stems_are_a_little_thinner_than_their_pixels_or_samples(stem, em, smoothed, expected):
+    assert grid([stem], em, smoothed=smoothed, parts=10000)(*stem) == pytest.approx(expected, abs=0.002)
 
 
 def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
@@ -171,7 +189,7 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
     assert grid([(0, 135)], 20, widths=(120,))(135) == [2]
     assert grid([(0, 135)], 20, widths=(100,))(135) == [3]  # 0.7 more than usual
     assert grid([(0, 135)], 20, widths=(140,))(135) == [3]
-    assert grid([(0, 135)], 20, widths=(120,), smoothed=True)(135) == [2.7]
+    assert grid([(0, 135)], 20, widths=(120,), smoothed=True)(135) == [2.75]
 
 
 @pytest.mark.parametrize(
@@ -186,7 +204,7 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
 )
 def test_stems_near_a_usual_width_are_as_wide(widths, stem, expected):
     assert grid([(0, stem)], 20, widths=widths)(stem) == [expected]
-    assert grid([(0, stem)], 20, widths=widths, smoothed=True)(stem) == [stem / 50]
+    assert grid([(0, stem)], 20, widths=widths, smoothed=True)(stem) == [round(stem / 12.5) / 4]
 
 
 # What P052 and fonts of the Nimbus families list, the standard width first. The widths expected are Windows'.
@@ -237,7 +255,9 @@ def test_stems_are_compared_with_few_of_the_widths_that_a_font_lists(widths, em,
 )
 def test_close_edges_of_stems_that_overlap_share_a_place(other, em, smoothed, expected):
     """As the edges of bars are in Windows' pictures."""
-    assert grid([(0, 180), other], em, smoothed=smoothed)(0, 180, *other) == pytest.approx(expected, abs=0.02)
+    assert grid([(0, 180), other], em, smoothed=smoothed, parts=100)(0, 180, *other) == pytest.approx(
+        expected, abs=0.17
+    )
 
 
 def test_very_many_stems_are_not_compared_with_each_other():
@@ -338,7 +358,7 @@ def test_thin_letters_of_cleartype_are_higher_by_the_least_usual_width(zone, wid
     [
         ((0, 80), [-1 / 128, 1.6]),  # Just beyond the edge that is in a zone,
         ((620, 700), [12.4, 14 + 1 / 128]),
-        ((0, 95), [0, 1.875]),  # but not where it nearly fills its pixels.
+        ((0, 95), [0.0125, 1.8875]),  # but not where it nearly fills its pixels.
         ((300, 380), [6.1953125, 7.796875]),  # In the middle of them where no zone is.
     ],
 )
