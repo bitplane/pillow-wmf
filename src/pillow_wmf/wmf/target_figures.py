@@ -26,6 +26,7 @@ from ..numeric import float32
 from ..raster import RasterContext
 from ..raster_paint import RasterPainter
 from ..raster_state import PEN_CALLS, RecordedPath
+from ..widener import edge_distance
 from . import fixed, variable
 from .bindings import RECORDS
 from .conversion_clip import RaggedClip
@@ -33,7 +34,7 @@ from .conversion_dashes import dashes
 from .conversion_objects import NULL_PEN
 from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
 from .conversion_units import FARTHEST
-from .conversion_winding import layers, paints_again, paints_over
+from .conversion_winding import crowded, layers, paints_again, paints_over
 from .target_objects import DRAWING_RECORDS, NO_PEN, Objects
 
 FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
@@ -45,6 +46,13 @@ DASHES = 24  # Their patterns repeat after this many pixels, or a part of it.
 BOXES = "rectangle", "round_rect", "ellipse"
 LINES = fixed.LineTo, fixed.Arc, variable.Polyline  # The records that draw, but don't fill.
 EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
+
+
+def _extent(figure):
+    """From where to where the line of a figure runs, across and down, in 28.4."""
+    points = figure.box.corners and figure.box.corners[::2]  # The others can be a sixteenth off.
+    points = points or [point for command in figure.path.commands for point in command]
+    return [(min(axis), max(axis)) for axis in zip(*points, strict=True)]
 
 
 class _Sheet(NamedTuple):
@@ -61,7 +69,7 @@ class Figures(Objects):
     """Writes lines, figures and paths, and the outlines of pens that a WMF doesn't have."""
 
     def invoke(self, call):
-        self._outlined = self._flat = self._pictured = False
+        self._outlined = self._flat = self._merged = self._pictured = False
         self._drawing = call.name
         before = None if self.as_windows else self._state.snapshot()
         start = len(self.records)
@@ -224,7 +232,7 @@ class Figures(Objects):
         brush = self._state.pen.brush
         moved = brush and self._moved(brush, opaque=False)
         self._show(self._pen, moved or self._pen_brush(self._pen))
-        if self._flat:
+        if self._flat or self._merged:  # The WMF has a pen for other lines.
             self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
         with self.own_objects():
             self._polygons(figures, mode=WINDING)
@@ -355,8 +363,22 @@ class Figures(Objects):
 
     def _apply_poly_polyline(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
-            for points in call.kwargs["polylines"]:
-                self._polyline(self._places(points, polyline=True))
+            self._polylines([self._places(points, polyline=True) for points in call.kwargs["polylines"]])
+
+    def _polylines(self, lines):
+        """The lines of one call, of which GDI paints all that a wide pen covers once."""
+        if self._painted_again(lines):
+            self._outlined = self._merged = True
+            return
+        for line in lines:
+            self._polyline(line)
+
+    def _painted_again(self, lines):
+        """Whether it shows that a WMF needs more than one record for lines, which then lie on each other."""
+        if self.as_windows or paints_again(self._state.rop2) or self._painter().realized_pen.cosmetic:
+            return False
+        reach = [self.places.widest(self._state.pen.width) * unit // 2 + 1 for unit in self.units.per_pixel]
+        return max(map(len, lines), default=0) > MANY or crowded([line for line in lines if len(line) > 1], reach)
 
     def _apply_polygon(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
@@ -448,8 +470,7 @@ class Figures(Objects):
         if self._state.recording_path:
             super()._stroke_paths(paths, miter=miter, extend=extend)
             return
-        for path in paths:
-            self._polyline(self.places.figure(path))
+        self._polylines([self.places.figure(path) for path in paths])
 
     def _apply_set_pixel(self, call, prepared, result):
         a = call.kwargs
@@ -468,20 +489,22 @@ class Figures(Objects):
     def _thin_box(self, name, a):
         """The box of a figure whose edges are not simply the nearest pixels, or None.
 
-        They are rounded up with a pen of one pixel around a rectangle and without a pen. A pen that stays inside
-        the box draws the pixels whose middle its line reaches.
+        They are rounded up with a pen of one pixel around a rectangle and without a pen. A wide pen draws the pixels
+        whose middle its line reaches.
         """
         pen = self._painter().realized_pen
-        inside = self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic
+        wide = self._state.pen.style != PS_NULL and not pen.cosmetic
         thin = pen.cosmetic and (name == "rectangle" or self._state.pen.style == PS_NULL)
-        figure = BoxFigures(self._state).figure(name, a, pen) if (thin or inside) and not self.as_windows else None
+        figure = BoxFigures(self._state).figure(name, a, pen) if (thin or wide) and not self.as_windows else None
         if figure is None:
             return None
         edges = figure.box.pixels
-        if inside:
-            if figure.covered or not figure.box.corners:
+        if wide:
+            if figure.covered:
                 return None
-            box = self._box_inside(figure.box.corners[::2], pen, a)
+            box = self._box_of_line(name, pen, a)
+            if box is None:
+                return None
         elif self.units.fineness == 1:
             box = self.units.box(*edges)
         else:
@@ -493,25 +516,38 @@ class Figures(Objects):
             box = [self.units.near(edge, place) for edge, place in zip(edges, meant, strict=True)]
         return dict(zip(("left", "top", "right", "bottom"), box, strict=True))
 
-    def _box_inside(self, corners, pen, a):
-        """The edges with which a pen that stays inside of a box draws the same pixels from a WMF.
+    def _box_of_line(self, name, pen, a):
+        """The edges with which a wide pen draws the same pixels around a box from a WMF.
 
-        GDI rounds the edges to pixels and moves the corners of the pen's line in by half of the width. Which pixels it
-        reaches then is up to the width that the pen has in the WMF.
+        GDI rounds the edges to pixels there, and moves the line in by half of its width if the pen stays inside of the
+        box. Which pixels it reaches then is up to the width that the pen has in the WMF.
         """
+        shape = name if name in ("rectangle", "round_rect") else "ellipse"
         fineness, width = self.units.fineness, self.places.pen_width(self._state.pen.width)
         page = self.units.page or Mapping(
             mode=MM_ANISOTROPIC, window_extent=(fineness, fineness), viewport_extent=(1, 1)
         )
-        written = replace(self._state, mapping=page, pen=replace(self._state.pen, width=width)).realize_pen()
-        any_box = page.shape_box(0, 0, *page.window_extent)
-        whole, inset = (page.shape_corners(any_box, inside_frame=each) for each in (0, width))
+        written = replace(self._state, mapping=page, pen=replace(self._state.pen, width=width, geometric=False))
+        written_pen = written.realize_pen()
+        size = 2 * self.places.widest(self._state.pen.width) + 100
+        ends = [round_half_away(size * unit) for unit in self.units.per_pixel]
+        sample = {"left": 0, "top": 0, "right": ends[0], "bottom": ends[1]}
+        if shape == "round_rect":
+            sample |= {"ellipse_width": ends[0] // 4, "ellipse_height": ends[1] // 4}
+        figures = BoxFigures(self._state).figure(shape, a, pen), BoxFigures(written).figure(shape, sample, written_pen)
+        if None in figures:
+            return None
+        line, lies = map(_extent, figures)
         meant = [sorted(axis) for axis in zip(*self._corners(a), strict=True)]
         box = []
-        for axis, (low, high) in enumerate(map(sorted, zip(*corners, strict=True))):
-            reach, goes = (max(vertex[axis] for vertex in each.vertices) for each in (pen, written))
-            near, far = (abs(inset[corner][axis] - whole[corner][axis]) for corner in (0, 2))
-            box.append((-(reach - low >> 4) + (goes - near >> 4), -(-(high + reach) >> 4) + (far - goes >> 4)))
+        for axis, ((low, high), (near, far)) in enumerate(zip(line, lies, strict=True)):
+            reach, goes = (edge_distance(max(vertex[axis] for vertex in each.vertices)) for each in (pen, written_pen))
+            far = 16 * size - far
+            if shape == "ellipse" or written_pen.cosmetic:  # Of an ellipse, only four points are at the edges.
+                half = 7 if written_pen.cosmetic else 8  # Hairlines go to the lower of two pixels.
+                box.append((low - near + half >> 4, high + far + half >> 4))
+            else:
+                box.append((-(reach - low >> 4) + (goes - near >> 4), -(-(high + reach) >> 4) + (far - goes >> 4)))
         if fineness > 1:
             box = [list(map(self.units.near, *each)) for each in zip(box, meant, strict=True)]
         (left, right), (top, bottom) = box
@@ -601,7 +637,10 @@ class Figures(Objects):
 
     def _arc_from_position(self, path, a, *, swept=False):
         """A line to an arc and the arc, which a WMF has no single record for."""
-        box = {} if self.mapping.rotated else self.places.figure_box(a)
+        # An arc alone is moved inside of its box by some pens, and has another end where it meets the line.
+        pen, single = self._state.pen, not (self.as_windows or self._painter().realized_pen.cosmetic)
+        single = single and (swept and pen.style == PS_INSIDEFRAME or not paints_again(self._state.rop2))
+        box = {} if self.mapping.rotated or single else self.places.figure_box(a)
         radials = {}
         if box and swept and not self.as_windows:  # Those of the angles can be far from whole logical points.
             ends = [self.places.whole(end) for end in (path.commands[0][0], path.commands[-1][-1])]

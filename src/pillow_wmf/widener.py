@@ -49,7 +49,8 @@ PIECE_POINTS = 4096
 Figure = tuple[Point, tuple, bool]
 
 
-def _round8_draw(value: int) -> int:
+def edge_distance(value: int) -> int:
+    """How far the edge of a line lies from it, for a point of the pen that is as far out: a multiple of half a pixel."""
     return (value - (value < 0) + 4) & ~7
 
 
@@ -123,7 +124,7 @@ class _Widener:
         if line._draw is None:
             self._find(line)
             x, y = self._raw(line.vertex, line.negative)
-            line._draw = (_round8_draw(x), _round8_draw(y))
+            line._draw = (edge_distance(x), edge_distance(y))
         return line._draw
 
     def perp(self, line: _Line) -> Point:

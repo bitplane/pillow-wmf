@@ -13,9 +13,11 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from PIL import ImageChops, ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, play, wmf
-from pillow_wmf.constants import TA_RTLREADING
+from pillow_wmf.constants import TA_RTLREADING, TRANSPARENT
 from pillow_wmf.emf import Metafile, Recorder, fixed, from_wmf
 from pillow_wmf.emf import conversion as emf_conversion
+from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.objects import UnicodeText
 from pillow_wmf.wmf import conversion as wmf_conversion
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
@@ -379,3 +381,75 @@ def test_a_font_with_device_metrics_keeps_its_size(height):
     (window,) = (record for record in records if isinstance(record, wmf_fixed.SetWindowExt))
     (font,) = (record.font for record in records if type(record).__name__ == "CreateFontIndirect")
     assert abs(font.height * 400 / window.x - height * 1.03) < 0.1
+
+
+@pytest.mark.parametrize("quality", (0, 3))
+@pytest.mark.parametrize("height", (0, -12, -13, -16, -20, -31))
+@pytest.mark.parametrize(
+    "device",
+    (ReferenceDevice(), ReferenceDevice((1920, 1200), (677, 423)), ReferenceDevice((1000, 1000), (300, 300))),
+    ids=("default", "nearly-square", "square"),
+)
+def test_the_instructions_of_a_font_see_the_same_em(device, height, quality):
+    """The pixels of a device may not be quite square, and a font whose em isn't either is hinted in another way."""
+    fonts = FontCollection([FontFace.bundled_sans()])
+    dc = Recorder(fonts=fonts, device=device)
+    dc.select_object(dc.create_font(Font(height=height, quality=quality, face_name=b"Liberation Sans")))
+    dc.text_out(10, 10, b"Height 12")
+    metafile = dc.metafile(frame=dc.frame((0, 0, 200, 150)))
+    converted = wmf.from_emf(metafile, embed=False, fonts=fonts)
+    assert drawn(metafile, fonts).tobytes() == drawn(converted, fonts).tobytes()
+
+
+@pytest.mark.parametrize("name", ("records", "double-bytes", "small-glyphs", "justification"))
+def test_texts_of_bytes_and_of_glyph_numbers_have_a_font_too(name):
+    metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/emf-text-{name}-unit.emf").read_bytes())
+    converted = wmf.from_emf(metafile, embed=False, fonts=FontCollection([FontFace.bundled_sans()]))
+    assert any(type(record) is wmf_variable.ExtTextOut for record in converted.records)
+
+
+@pytest.mark.parametrize("text", (UnicodeText("A日"), "A日".encode("cp932")), ids=("unicode", "bytes"))
+def test_a_font_has_no_width_that_would_stretch_letters_of_another(text):
+    """The width is that of the font named, and the one that has the letters may have other proportions."""
+    dc = Recorder(fonts=FontCollection([FontFace.bundled_sans()]))
+    dc.select_object(dc.create_font(Font(height=-13, face_name=b"Liberation Sans", charset=128)))
+    for each in (text, b"Alone"):
+        count = len(each.text) if isinstance(each, UnicodeText) else len(each)
+        dc.ext_text_out(10, 10, each, advances=(13,) * count)
+    fonts = dc.fonts
+    converted = wmf.from_emf(dc.metafile(frame=dc.frame((0, 0, 200, 150))), embed=False, fonts=fonts)
+    shown, widths = None, []
+    for record in converted.records:
+        if type(record) is wmf_variable.CreateFontIndirect:
+            shown = record.font.width
+        elif type(record) is wmf_variable.ExtTextOut:
+            widths.append(shown)
+    assert widths[0] == 0 < widths[1]
+
+
+@pytest.mark.parametrize("advances", ((), (13,) * 5), ids=("natural", "spaced"))
+@pytest.mark.parametrize(
+    ("string", "alignment", "written"),
+    (
+        ("af\u200b i", TA_RTLREADING, b"af i"),
+        ("\u200baf", TA_RTLREADING, b"af"),
+        ("a\u200f\u200bf", 0, b"af"),
+        ("af\u200f\u200b", TA_RTLREADING, b"af"),
+        ("א\u200bש", 0, "אש".encode("cp1255")),
+    ),
+    ids=ascii,
+)
+def test_marks_that_never_show_make_no_outlines(string, alignment, written, advances):
+    if string[0] == "\u200b" and advances:
+        written = b" af"  # A blank keeps its gap.
+    fonts = FontCollection([FontFace.from_path(ROOT / "test/fonts/any-marks.ttf")])
+    dc = Recorder(fonts=fonts)
+    dc.select_object(dc.create_font(Font(height=-20, quality=3, face_name=b"Pillow WMF Any Marks")))
+    dc.set_text_alignment(alignment)
+    dc.set_background_mode(TRANSPARENT)
+    dc.ext_text_out(50, 20, UnicodeText(string), advances=advances[: len(string)])
+    metafile = dc.metafile(frame=dc.frame((0, 0, 200, 150)))
+    converted = wmf.from_emf(metafile, embed=False, fonts=fonts)
+    assert drawn(metafile, fonts).tobytes() == drawn(converted, fonts).tobytes()
+    assert [text for _, text in texts(converted)] == [written]
+    assert not shapes(converted)

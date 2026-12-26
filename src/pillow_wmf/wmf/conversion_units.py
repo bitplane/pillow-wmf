@@ -11,10 +11,12 @@ from ..constants import (
 from ..gdi import UnsupportedOperation
 from ..geometry import DevicePath
 from ..mapping import Mapping, round_half_away
+from ..mapping import fixed as sixteenths
 from ..numeric import float32
 from ..world import multiply
 from . import fixed
 
+HAIRLINE = 24  # Sixteenths of a pixel from which on GDI draws lines wider than one.
 LARGEST_CLIP = -30000, -30000, 30000, 30000  # What a change of the clip starts from where there is none.
 FARTHEST = (
     1 << 26
@@ -35,6 +37,8 @@ class Units:
         self.fineness = fineness  # How many units a pixel has where the page doesn't say it.
         self.screen = device  # Where the drawing takes place.
         self.ahead = None  # How many units a pixel of that is for points and boxes.
+        # How many pixels of the EMF's device one of this device is, across and upright.
+        self.shown = tuple(1 / scale for scale in device_scales(*self.source_device, device))
         if MM_TEXT < mode < MM_ISOTROPIC:
             window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
             self.page = Mapping(mode=mode, window_extent=window, viewport_extent=viewport, device=device)
@@ -264,7 +268,14 @@ class Places:
         )
 
     def pen_width(self, width):
-        return round_half_away(abs(width) * self.scales()[0])
+        """The width of a pen in units, where they are fine enough the one that GDI rounds to the same sixteenth."""
+        scales = [abs(width) * scale for scale in self.scales()]
+        if self.units.fineness < 16:
+            return round_half_away(scales[0])
+        across, down = (sixteenths(wide / unit) for wide, unit in zip(scales, self.units.per_pixel, strict=True))
+        if down < HAIRLINE <= across and across + down < 2 * HAIRLINE:
+            across = HAIRLINE - 1  # The pens of a WMF are round, and it is nearer to a line of one pixel than of two.
+        return round_half_away(Fraction(across, 16) * self.units.per_pixel[0])
 
     def widest(self, width):
         """How many pixels wide a pen is at most."""

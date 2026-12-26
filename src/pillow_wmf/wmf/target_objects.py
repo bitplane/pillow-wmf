@@ -370,16 +370,16 @@ class Objects(RasterContext):
             self._first[result] = record
         self._made(result, prepared, record)
 
-    def fitting_font(self):
+    def fitting_font(self, borrows):
         """The font that has the size and the turn of the selected one under the transform of the moment.
 
-        The second result is that of ``font_form``, and the third tells what this font lacks.
+        ``borrows`` and the second result are those of ``font_form``, and the third tells what this font lacks.
         """
         font = self._fonts.get(self._font) or stock_font(self._stock.get(self._font), self.units)
         own = self._font not in self._stock and self._font is not None
         simple = sized(font, self.places, as_windows=self.as_windows) if own else font
         lost = []
-        form, along = font_form(font, simple, self._text_preparation(), self.places, lost.append)
+        form, along = font_form(font, simple, self._text_preparation(), self.places, lost.append, borrows)
         return form, along, lost
 
     def show_font(self, form):

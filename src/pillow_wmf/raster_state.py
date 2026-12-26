@@ -607,15 +607,16 @@ class DrawingState:
         elif logical is not None:
             self.move_to(*logical)
 
-    def use_transform(self, name: str) -> None:
+    def use_transform(self, name: str, *, as_recorded: bool = True) -> None:
         """Bring the current position up to date with a changed transform, as the calls that use it do first.
 
         ArcTo finds the start of its line before that, but for a new pen or
         on a GM_COMPATIBLE recording DC, where shapes map their boxes both
         ways first. On a page whose extents can be set, those use the change
-        up and leave the position where it was.
+        up and leave the position where it was. A recording that isn't to
+        look ``as_recorded`` does what any other DC does.
         """
-        shape = self.recording and self.mapping.graphics_mode == GM_COMPATIBLE and name in BOX_SHAPES
+        shape = as_recorded and self.recording and self.mapping.graphics_mode == GM_COMPATIBLE and name in BOX_SHAPES
         pen = name in PEN_CALLS and self._pen_used is not self.drawn_pen
         if pen:
             self.drawn_pen = self._pen_used

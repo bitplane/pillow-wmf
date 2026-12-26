@@ -2,6 +2,7 @@
 
 import heapq
 from dataclasses import replace
+from fractions import Fraction
 from math import atan2, cos, degrees, hypot, isfinite, radians, sin
 
 from ..constants import (
@@ -22,13 +23,14 @@ from ..constants import (
     STOCK_BRUSH_COLORS,
     WHITE_PEN,
 )
-from ..font_scaler import whole_em
+from ..font_scaler import fix, whole_em
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
 from . import fixed, variable
 from .conversion_reach import low_word
 from .objects import Font
 
+CLOSE = Fraction(1, 100)  # How much of its width a letter may be off, to be hinted as in the EMF.
 FINE = 100  # From this height of a font on, a unit is less than a hundredth of it.
 SLANTED = "No font of a WMF is mirrored or slanted by a transform"
 STOCK_PEN_COLORS = {WHITE_PEN: 0xFFFFFF, BLACK_PEN: 0, NULL_PEN: 0xFFFFFF}
@@ -128,11 +130,12 @@ def sized(font, places, *, as_windows):
     return replace(font, height=height, width=width)
 
 
-def font_form(font, simple, preparation, places, lose):
+def font_form(font, simple, preparation, places, lose, borrows):
     """The font of a WMF that draws as one of the EMF does under the transform of the moment.
 
     ``simple`` is the font in the size that it has without a turn. The second result is what a logical unit along the
-    line of the text is in pixels, or None for text as it is upright.
+    line of the text is in pixels, or None for text as it is upright. ``borrows`` tells of a face whether the text has
+    letters that it lacks.
     """
     mapping, per_pixel = places.mapping, places.units.per_pixel
     try:
@@ -185,16 +188,47 @@ def font_form(font, simple, preparation, places, lose):
         high = size / cell
     average = face.average_width / face.units_per_em
     width = simple.width
-    if not width and average > 0 and abs(wide - exact) > 0.02 * exact:
-        wanted = wide * average
-        nearest = max(1, round_half_away(wanted))
-        if abs(nearest - wanted) < abs(high * average - wanted) - 0.05:
-            width = nearest
+    if not width and average > 0:
+        width = _width_for(
+            face,
+            wide / per_pixel[0],
+            exact / per_pixel[1],
+            high / per_pixel[1],
+            places.units,
+            plain=bool(angle or font.escapement) or borrows(face),
+        )
     elif width and average > 0:
         width = max(1, round_half_away(wide * average))
     turn = angle if angle or font.escapement else 0
     form = _turned(replace(simple, height=height, width=width), turn, places.units)
     return form, None if not angle and upright else along
+
+
+def _width_for(face, wide, exact, high, units, *, plain):
+    """The width of a font whose em is ``wide`` by ``exact`` pixels, or 0 if it has the font's proportions.
+
+    In the WMF it is ``high`` pixels high.
+
+    A font with instructions has other shapes once its em isn't square to the driver's 16.16, however little it lacks.
+    Whether it is depends on the size of the picture, which is taken to be its own here. If it isn't, the width is the
+    nearest with which it isn't in the WMF either, unless the units are so coarse that the letters are nearer without a
+    width. A ``plain`` text needs none of it: one that is turned, or that has letters of another font, which the width
+    would stretch.
+    """
+
+    def square(across, down):
+        sizes = zip((across, down), units.shown, strict=True)
+        across, down = (fix(Fraction(size) * scale / face.units_per_em) for size, scale in sizes)
+        return across == down
+
+    if abs(wide - exact) <= 0.02 * exact and (plain or square(wide, exact)):
+        return 0
+    average = Fraction(face.average_width, face.units_per_em) * units.per_pixel[0]
+    wanted = wide * average
+    nearest = max(1, round_half_away(wanted))
+    near = max(abs(high * average - wanted), wanted * CLOSE if face.hinted else 0)
+    widths = sorted(range(max(1, nearest - 2), nearest + 3), key=lambda width: abs(width - wanted))
+    return next((each for each in widths if abs(each - wanted) < near and not square(each / average, high)), 0)
 
 
 def _em_of(face, request, height):

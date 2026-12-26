@@ -873,9 +873,8 @@ class RasterPainter:
             if self.strokes((path,), miter=miter)
         )
         if not self.realized_pen.cosmetic:
-            # Geometric pens have no style gaps; their footprint is painted once.
-            for path, _ in drawn:
-                self.pen_spans(self._stroke_spans((path,), miter=miter))
+            # Geometric pens have no style gaps; the footprint of all the figures is painted once.
+            self.pen_spans(self._stroke_spans(tuple(path for path, _ in drawn), miter=miter))
             return
         if not self.state.pen.styled:
             self._plain_pixels(chain.from_iterable(starmap(self._cosmetic_pixels, drawn)))
