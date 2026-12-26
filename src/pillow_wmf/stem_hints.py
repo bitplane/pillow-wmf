@@ -8,7 +8,7 @@ its book on Type 1 fonts.
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, pairwise
 from math import ceil, floor, inf
 from typing import NamedTuple
 
@@ -48,6 +48,8 @@ LATER, SHOWN = Fraction(1, 800), Fraction(3, 8)
 # A stem is thinner than its whole pixels, or samples, by this part of one at least and at most, so that its curves don't
 # reach the next.
 SPARE, MOST_SPARE = Fraction(1, 8), Fraction(5, 16)
+# The same for level stems of EMF+ text that isn't gray, and how far their edge in a zone is from the edge of the pixel.
+LEVEL_SPARE, MOST_LEVEL_SPARE, OUTER_SPARE = Fraction(1, 16), Fraction(3, 8), Fraction(1, 64)
 
 
 class Stems(NamedTuple):
@@ -74,6 +76,7 @@ class Zones:
     family_bottoms: tuple = ()
     family_tops: tuple = ()
     emf_plus: bool = False
+    centred: bool = True
 
     @classmethod
     def read(cls, private) -> "Zones":
@@ -207,6 +210,7 @@ class StemGrid:
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
             self._space(sorted(group))
+        self._separate()
         self._overlaps = [
             (stem, other)
             for stem, other in combinations(self._stems if len(self._stems) <= MOST_STEMS else (), 2)
@@ -251,10 +255,17 @@ class StemGrid:
             return low, high, middle - half + min(beyond, 0), middle + half + max(beyond, 0)
         whole = max(1, _nearest(width * self._parts))
         drawn = min(max(width, (whole - MOST_SPARE) / self._parts), (whole - SPARE) / self._parts)
+        emf_plus = zones is not None and zones.emf_plus
         if not self._smoothed:
             middle = Fraction(start + end) / 2
+            if emf_plus and not zones.centred:
+                drawn = min(max(width, pixels - MOST_LEVEL_SPARE), pixels - LEVEL_SPARE)
+                if bottom is not None:
+                    middle = start + OUTER_SPARE + drawn / 2
+                elif top is not None:
+                    middle = end - OUTER_SPARE - drawn / 2
             return low, high, middle - drawn / 2, middle + drawn / 2
-        if zones is not None and zones.emf_plus:
+        if emf_plus:
             # GDI+ keeps the edge sharp that moves less.
             far = abs(high * scale - end) < abs(low * scale - start)
         # The edge that is kept sharp is that of the stem at its own width, in whose middle it lies.
@@ -295,6 +306,12 @@ class StemGrid:
         for number, i in enumerate(places):
             begin = start + number * step
             self._stems[i] = (*self._stems[i][:2], begin, begin + across)
+
+    def _separate(self):
+        """A stem begins no lower than where the one before it ends, if that is so in the font."""
+        for i, (before, stem) in enumerate(pairwise(self._stems), 1):
+            if before[1] <= stem[0] and stem[2] < before[3] < stem[3]:
+                self._stems[i] = (*stem[:2], before[3], stem[3])
 
     def __call__(self, value):
         """Where a coordinate goes, in font units still."""
@@ -479,20 +496,22 @@ class StemHints:
             private = draw(names[index], pen)
             return pen.points, Zones.read(private)
 
-    def fitted(self, index, outline, across, down, *, smoothed, corner=None, emf_plus=False, touched=False):
+    def fitted(
+        self, index, outline, across, down, *, smoothed, corner=None, emf_plus=False, touched=False, centred=True
+    ):
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
         pixels a unit. One without hints, or with ones that cannot be read, is as it was. ``corner`` is the point of a
-        glyph on its side that lies where the glyph starts. ``emf_plus`` is for its level text, and ``touched`` as in
-        ``StemGrid``."""
+        glyph on its side that lies where the glyph starts. ``emf_plus`` is for its level text, whose units are samples
+        ``across``, and ``touched`` as in ``StemGrid``. Unless ``centred``, its stems lie against an edge in a zone."""
         try:
             with reading_font():
                 drawn, zones = self._drawn(index)
         except FormatError:
             return outline
-        across, down = fix(across), fix(down)
+        across, down = (scale * 0x10000 if emf_plus else fix(scale) for scale in (across, down))
         if not across or not down:
             return outline
-        zones = replace(zones, emf_plus=emf_plus)
+        zones = replace(zones, emf_plus=emf_plus, centred=centred)
         grids, held, grid, at, points = {}, None, None, 0, []
         for x, y in outline.points:
             # FreeType leaves out the points of lines without a length, and parts of units.
@@ -516,7 +535,8 @@ class StemHints:
         """Where points go across and up while these stems hold."""
         right, up = corner or (0, 0)
         heights = None if corner else zones  # Glyphs on their side are not aligned with each other.
+        softened = smoothed and not zones.emf_plus
         return (
-            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, smoothed, right, touched),
+            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, softened, right, touched),
             StemGrid(stems.level, down, heights, zones.level_widths, stems.level_groups, smoothed, up, touched),
         )
