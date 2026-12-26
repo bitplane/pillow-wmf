@@ -16,6 +16,7 @@ from pillow_wmf import FontCollection, FontFace, RasterContext, play, wmf
 from pillow_wmf.constants import TA_RTLREADING, TRANSPARENT
 from pillow_wmf.emf import Metafile, Recorder, fixed, from_wmf
 from pillow_wmf.emf import conversion as emf_conversion
+from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.objects import UnicodeText
 from pillow_wmf.wmf import conversion as wmf_conversion
 from pillow_wmf.wmf import fixed as wmf_fixed
@@ -383,11 +384,16 @@ def test_a_font_with_device_metrics_keeps_its_size(height):
 
 
 @pytest.mark.parametrize("quality", (0, 3))
-@pytest.mark.parametrize("height", (0, -13, -16, -20, -31))
-def test_the_instructions_of_a_font_see_the_same_em(height, quality):
-    """The pixels of a device aren't quite square, and a font whose em isn't either is hinted in another way."""
+@pytest.mark.parametrize("height", (0, -12, -13, -16, -20, -31))
+@pytest.mark.parametrize(
+    "device",
+    (ReferenceDevice(), ReferenceDevice((1920, 1200), (677, 423)), ReferenceDevice((1000, 1000), (300, 300))),
+    ids=("default", "nearly-square", "square"),
+)
+def test_the_instructions_of_a_font_see_the_same_em(device, height, quality):
+    """The pixels of a device may not be quite square, and a font whose em isn't either is hinted in another way."""
     fonts = FontCollection([FontFace.bundled_sans()])
-    dc = Recorder(fonts=fonts)
+    dc = Recorder(fonts=fonts, device=device)
     dc.select_object(dc.create_font(Font(height=height, quality=quality, face_name=b"Liberation Sans")))
     dc.text_out(10, 10, b"Height 12")
     metafile = dc.metafile(frame=dc.frame((0, 0, 200, 150)))

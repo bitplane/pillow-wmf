@@ -37,6 +37,8 @@ class Units:
         self.fineness = fineness  # How many units a pixel has where the page doesn't say it.
         self.screen = device  # Where the drawing takes place.
         self.ahead = None  # How many units a pixel of that is for points and boxes.
+        # How many pixels of the EMF's device one of this device is, across and upright.
+        self.shown = tuple(1 / scale for scale in device_scales(*self.source_device, device))
         if MM_TEXT < mode < MM_ISOTROPIC:
             window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
             self.page = Mapping(mode=mode, window_extent=window, viewport_extent=viewport, device=device)

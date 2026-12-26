@@ -193,7 +193,7 @@ def font_form(font, simple, preparation, places, lose):
             wide / per_pixel[0],
             exact / per_pixel[1],
             high / per_pixel[1],
-            per_pixel[0],
+            places.units,
             turned=bool(angle or font.escapement),
         )
     elif width and average > 0:
@@ -203,22 +203,25 @@ def font_form(font, simple, preparation, places, lose):
     return form, None if not angle and upright else along
 
 
-def _width_for(face, wide, exact, high, per_pixel, *, turned):
+def _width_for(face, wide, exact, high, units, *, turned):
     """The width of a font whose em is ``wide`` by ``exact`` pixels, or 0 if it has the font's proportions.
 
-    Its height is ``high`` in the units of the WMF, of which there are ``per_pixel`` in one.
+    In the WMF it is ``high`` pixels high.
 
     A font with instructions has other shapes once its em isn't square to the driver's 16.16, however little it lacks.
-    So its width is the nearest that isn't square either, unless the units are so coarse that the letters are nearer
-    without a width.
+    Whether it is depends on the size of the picture, which is taken to be its own here. If it isn't, the width is the
+    nearest with which it isn't in the WMF either, unless the units are so coarse that the letters are nearer without a
+    width.
     """
 
     def square(across, down):
-        return fix(Fraction(across) / face.units_per_em) == fix(Fraction(down) / face.units_per_em)
+        sizes = zip((across, down), units.shown, strict=True)
+        across, down = (fix(Fraction(size) * scale / face.units_per_em) for size, scale in sizes)
+        return across == down
 
     if abs(wide - exact) <= 0.02 * exact and (turned or square(wide, exact)):
         return 0
-    average = Fraction(face.average_width, face.units_per_em) * per_pixel
+    average = Fraction(face.average_width, face.units_per_em) * units.per_pixel[0]
     wanted = wide * average
     nearest = max(1, round_half_away(wanted))
     near = max(abs(high * average - wanted), wanted * CLOSE if face.hinted else 0)
