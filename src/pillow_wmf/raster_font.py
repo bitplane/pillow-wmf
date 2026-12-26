@@ -613,14 +613,19 @@ class RasterFont(RealizedFont):
             advance = self._scaled_advance(index)
         start, end = (Fraction(self.advance_scale) * value for value in source.ink_spans.get(index, (0, 0)))
         ink_span = rounded(start), rounded(end)
+        if source.turned is None and (self.escapement or self.synthetic_bold or self.synthetic_italic):
+            # Through a plain scale, the column where the driver's black box starts.
+            first_column = floor(start + Fraction(1, 2))
+        elif source.turned is not None and self.postscript:
+            # The bitmap is cut to the font's box as it lies.
+            first_column = glyph.bearing[0]
+        else:
+            first_column = source.black_box_left(index)
         return glyph.changed(
             advance=advance + bool(self.widened and advance),
             ink_span=ink_span,
             background_ink_span=ink_span,
-            # Through a plain scale, the column where the driver's black box starts.
-            first_column=floor(start + Fraction(1, 2))
-            if source.turned is None and (self.escapement or self.synthetic_bold or self.synthetic_italic)
-            else source.black_box_left(index),
+            first_column=first_column,
             source=source,
         )
 

@@ -246,7 +246,7 @@ class TextRuns(TextRealization):
             whole_advances=face.whole_advances,
             ansi_run=characters is None or set(characters) <= single_byte_characters(ansi_page),
             mixed_run=characters is not None and mixes_pages(characters, ansi_page),
-            covers_ink=face.turned is not None,
+            covers_ink=face.turned is not None or not mixes_pages(characters or "", ansi_page),
             coded=run.coded,
         )
         if run.turns == 0:
