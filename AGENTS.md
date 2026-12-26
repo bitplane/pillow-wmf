@@ -28,6 +28,21 @@
   forks may pay for the same workflows. Do not use repeated broad CI runs as a
   substitute for local investigation.
 
+# Bugs in Windows
+
+- Do not reproduce a bug in Windows unless real-world pictures are likely to rely
+  on it. Do the sensible thing, and leave a short comment in the code that says
+  what Windows does and that we differ on purpose.
+- This is for bugs, such as text that becomes unreadable or a good picture that is
+  not drawn. Ordinary rules of layout, rounding and rasterization stay exact.
+  Recording with `as_windows=True` asks for what Windows writes, bugs included.
+- A mismatch is not a bug in Windows because it is hard to match. Show what Windows
+  does and whether real files depend on it, and open an issue for the maintainer
+  to decide.
+- Remove tests and reference cases that assert such a bug. Take the case out of its
+  sheet and have Windows draw the sheet again, rather than relax the comparison or
+  edit the picture. Add a test of what we do instead only where it earns its place.
+
 # Font work
 
 - Keep non-font compatibility comparisons exact while developing text support.
