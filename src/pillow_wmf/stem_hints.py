@@ -8,7 +8,7 @@ its book on Type 1 fonts.
 
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from itertools import combinations
+from itertools import combinations, pairwise
 from math import ceil, floor, inf
 from typing import NamedTuple
 
@@ -209,6 +209,7 @@ class StemGrid:
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
             self._space(sorted(group))
+        self._separate()
         self._overlaps = [
             (stem, other)
             for stem, other in combinations(self._stems if len(self._stems) <= MOST_STEMS else (), 2)
@@ -304,6 +305,12 @@ class StemGrid:
         for number, i in enumerate(places):
             begin = start + number * step
             self._stems[i] = (*self._stems[i][:2], begin, begin + across)
+
+    def _separate(self):
+        """A stem begins no lower than where the one before it ends, if that is so in the font."""
+        for i, (before, stem) in enumerate(pairwise(self._stems), 1):
+            if before[1] <= stem[0] and stem[2] < before[3] < stem[3]:
+                self._stems[i] = (*stem[:2], before[3], stem[3])
 
     def __call__(self, value):
         """Where a coordinate goes, in font units still."""

@@ -97,7 +97,10 @@ def reaches_a_row(heights, scale) -> bool:
 
 def bent_lines(contour, size):
     """A contour of (point, on-curve) pairs in 64ths of a sample, y down, whose cubic arcs GDI+ draws as lines, in
-    letters ``size`` samples high. It does so as GDI does, but rounds the middles down, y up, and takes no longer lines in the largest."""
+    letters ``size`` samples high.
+
+    It does so as GDI does, but rounds the middles down, y up, and takes no longer lines in the largest letters.
+    """
     stray = 64 * _strayed(min(size, LARGE - 1))
     return cubic_lines(
         [(point, 1 if on else 2) for point, on in contour], lambda *arc: _halved(arc, stray, _lower_middle)

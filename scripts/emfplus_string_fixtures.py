@@ -1931,7 +1931,7 @@ def postscript_hints(sheet):
         (BARS, "H6", SMOOTH, (12, 17, 21, 25), 0),
         (BARS, "H6", CLEAR, (13, 18, 22, 24), 0),
         (BARS, "D4", SMOOTH, (15, 20), FontStyle.BOLD),
-        (CFF, "C", SMOOTH, (9, 12, 13, 22, 32), 0),
+        (CFF, "C", SMOOTH, (9, 12, 14, 22, 32), 0),
         (CFF, "C", CLEAR, (11, 16, 23, 30), 0),
     )
     y = 1
