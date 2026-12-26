@@ -122,6 +122,7 @@ text-lone-alignment
 text-turned-cell-heights
 text-turned-cell-alignment
 text-slanted-cell-sizes
+text-postscript-curves
 text-postscript-outlines
 text-postscript-sizes
 text-postscript-stems

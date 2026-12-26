@@ -60,6 +60,13 @@ SIZES = (
     *((em, 700, GRAY) for low in (26, 63, 100, 137, 211, 285) for em in (low, low + 1)),
 )
 
+# The upper left of a round letter, around the sizes from which its curves are cut otherwise.
+ROUND = 32
+CURVES = (
+    *((em, GRAY) for em in (8, 12, 13, 28, 60, 99, 100, 110, 120, 200)),
+    *((em, MONO) for em in (12, 28, 49, 50, 120, 420)),
+)
+
 
 def _sheet():
     recorder = Recorder()
@@ -113,7 +120,22 @@ def _sizes():
     return recorder
 
 
+def _curves():
+    recorder = _sheet()
+    for number, (em, quality) in enumerate(CURVES):
+        row, column = divmod(number, SIDE // ROUND)
+        x, y = column * ROUND, row * ROUND
+        recorder.set_background_color(PAPER[(row + column) % 2])
+        recorder.save_dc()
+        recorder.intersect_clip_rect(x, y, x + ROUND, y + ROUND)
+        _, handle = _text(recorder, x + 2, y + 2 + em * 3 // 4, em, 0, 0, {}, quality, b"C")
+        recorder.restore_dc(-1)
+        recorder.delete_object(handle)
+    return recorder
+
+
 def cases():
+    yield "text-postscript-curves", _curves()
     yield "text-postscript-outlines", _outlines()
     yield "text-postscript-sizes", _sizes()
     yield "text-postscript-stems", _stems()
