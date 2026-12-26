@@ -482,14 +482,14 @@ class StemHints:
     def fitted(self, index, outline, across, down, *, smoothed, corner=None, emf_plus=False, touched=False):
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
         pixels a unit. One without hints, or with ones that cannot be read, is as it was. ``corner`` is the point of a
-        glyph on its side that lies where the glyph starts. ``emf_plus`` is for its level text, and ``touched`` as in
-        ``StemGrid``."""
+        glyph on its side that lies where the glyph starts. ``emf_plus`` is for its level text, whose units are samples
+        ``across``, and ``touched`` as in ``StemGrid``."""
         try:
             with reading_font():
                 drawn, zones = self._drawn(index)
         except FormatError:
             return outline
-        across, down = fix(across), fix(down)
+        across, down = (scale * 0x10000 if emf_plus else fix(scale) for scale in (across, down))
         if not across or not down:
             return outline
         zones = replace(zones, emf_plus=emf_plus)
@@ -516,7 +516,8 @@ class StemHints:
         """Where points go across and up while these stems hold."""
         right, up = corner or (0, 0)
         heights = None if corner else zones  # Glyphs on their side are not aligned with each other.
+        softened = smoothed and not zones.emf_plus
         return (
-            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, smoothed, right, touched),
+            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, softened, right, touched),
             StemGrid(stems.level, down, heights, zones.level_widths, stems.level_groups, smoothed, up, touched),
         )

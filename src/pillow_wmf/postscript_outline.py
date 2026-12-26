@@ -22,7 +22,6 @@ MOST_HALVINGS = 8
 SMALL = 50
 # From this many samples an em, outlines paint every sample that they touch, and their curves have fewer lines.
 LARGE = 400
-BENT = Fraction(99, 4)  # 64ths of a sample; see ``_bent``.
 # Thousandths of a pixel that a stem is wide, and the part of a pixel that DirectWrite's gray text adds. Found by
 # measuring too.
 DARKENING = (0, Fraction(1, 2)), (500, Fraction(1, 2)), (1000, Fraction(5, 16)), (1750, Fraction(5, 16)), (2250, 0)
@@ -46,7 +45,7 @@ def _strayed(size) -> float:
     return min(0.22 + 0.00875 * float(size), 4.5) if size >= LARGE else 0.59
 
 
-def _halved(arc, stray, depth=0):
+def _halved(arc, stray, middle_of=_middle, depth=0):
     """The ends of the lines that a cubic arc is drawn with.
 
     It is halved until both control points of each part are close to the thirds of its line, taken along the axes: at
@@ -58,7 +57,7 @@ def _halved(arc, stray, depth=0):
         for a, b, c, d in zip(p0, p1, p2, p3, strict=True)
     ):
         return [p3]
-    return [end for part in _halves(*arc, _middle) for end in _halved(part, stray, depth + 1)]
+    return [end for part in _halves(*arc, middle_of) for end in _halved(part, stray, middle_of, depth + 1)]
 
 
 def _halves(p0, p1, p2, p3, middle_of):
@@ -96,21 +95,13 @@ def reaches_a_row(heights, scale) -> bool:
     return ceil(min(heights) * scale - 0.5) < ceil(max(heights) * scale - 0.5)
 
 
-def _bent(*arc, depth=0):
-    """The ends of the lines that GDI+ draws a cubic arc with, in 64ths of a sample, y down.
-
-    It is halved until each part bends by little, however long it is. Middles are rounded down, y up. The amounts are
-    those with the fewest wrong pixels in Windows' pictures of round strokes, 60 to 592 samples an em; a few remain.
-    """
-    bend = max(abs(start - a - b + end) for start, a, b, end in zip(*arc, strict=True))
-    if depth == MOST_HALVINGS or bend <= BENT:
-        return [arc[3]]
-    return [end for part in _halves(*arc, _lower_middle) for end in _bent(*part, depth=depth + 1)]
-
-
-def bent_lines(contour):
-    """A contour of (point, on-curve) pairs in 64ths of a sample, y down, whose cubic arcs GDI+ draws as lines."""
-    return cubic_lines([(point, 1 if on else 2) for point, on in contour], _bent)
+def bent_lines(contour, size):
+    """A contour of (point, on-curve) pairs in 64ths of a sample, y down, whose cubic arcs GDI+ draws as lines, in
+    letters ``size`` samples high. It does so as GDI does, but rounds the middles down, y up."""
+    stray = 64 * _strayed(size)
+    return cubic_lines(
+        [(point, 1 if on else 2) for point, on in contour], lambda *arc: _halved(arc, stray, _lower_middle)
+    )
 
 
 def postscript_contours(outline, matrix, ppem, samples=1, *, shift=(0, 0)):
