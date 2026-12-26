@@ -48,7 +48,6 @@ on:
           - missing-kana
           - missing-controls
           - missing-hangul
-          - helper-fonts
           - letter-sizes
           - letter-pages
           - vector-fonts
@@ -165,8 +164,6 @@ on:
           - emf-system
           - opengl
           - face-metrics
-          - wmf-conversion
-          - wmf-conversion-limits
           - wmf-to-emf
           - wmf-to-emf-edges
   push:

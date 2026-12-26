@@ -6,7 +6,7 @@ from struct import unpack
 
 from ..budget import charge_canvas
 from .areas import Box
-from .clipping import Combined, Figures, Shape, Tree, mapped_rectangle, moved_rectangle
+from .clipping import Figures, Shape, Tree, mapped_rectangle, moved_rectangle
 from .constants import InterpolationMode, PathPointFlag, RegionNodeType, WrapMode
 from .coordinates import SHIFTED, Coordinates
 from .dual_bitmaps import Rows, mapped, opaque, straight
@@ -175,18 +175,6 @@ def parallelogram(destination: RectF | tuple[PointF, PointF, PointF], matrix: Ma
 
 def _path(points: Iterable[PointF], types: Iterable[int], winding: bool = False) -> Path:
     return Path(Points.floats(points), PathTypes.plain(types), winding=winding)
-
-
-def shape_region(shape: Shape, back: Matrix) -> Region:
-    """A clip as a region object, whose coordinates ``back`` takes from pixels."""
-    later = []
-    while isinstance(shape, Combined):
-        later.append((shape.mode, shape.last))
-        shape = shape.before
-    region = _part(shape, back)
-    for mode, last in reversed(later):
-        region = Region.combined(mode, region, _part(last, back))
-    return region
 
 
 def _part(shape: Shape, back: Matrix) -> Region:

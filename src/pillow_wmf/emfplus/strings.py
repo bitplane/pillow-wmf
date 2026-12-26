@@ -734,12 +734,8 @@ def placed_string(
     stage: aliased.Stage,
     mode: TextMode,
     page: float,
-    simple: bool = True,
 ) -> tuple[PlacedText | None, Sequence[Drawn], RectF | None]:
-    """The font of a string, its glyphs and lines in their places, and the rectangle that clips them if any does.
-
-    GDI+ lays a ``simple`` line out without kerning, but not while it records.
-    """
+    """The font of a string, its glyphs and lines in their places, and the rectangle that clips them if any does."""
     nothing = None, (), None
     left, top, right, bottom = stage.clip
     if left >= right or top >= bottom or not record.text:
@@ -757,7 +753,7 @@ def placed_string(
         return nothing
     parts = _parts(engine, record, format, font, text, mode)
     layout = string_layout.Line(*parts)
-    result = layout.draw() if simple else None
+    result = layout.draw()
     if result is not None:
         drawn, clip = result
     else:

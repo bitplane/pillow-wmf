@@ -3,33 +3,10 @@
 from collections import OrderedDict
 from dataclasses import fields, replace
 
-from ..emf.file import Metafile
-from ..gdi import UnsupportedOperation
-from .constants import DashCap, LineCap, LineJoin, LineStyle, MetafileType, PenAlignment
-from .encodings import PathTypes, Points
-from .fixed import GetDC
-from .images import Bitmap, MetafileImage
-from .objects import Font, GraphicsObject
-from .paths import Path
-from .pens import Pen
+from .encodings import Points
+from .objects import GraphicsObject
 from .regions import RegionNode
-from .stream import payloads
-from .system import Header
 from .validation import OBJECT_SLOTS
-
-EMF_PLUS = MetafileType.EMF_PLUS_ONLY, MetafileType.EMF_PLUS_DUAL
-
-# What GDI+ leaves out of a pen: the state in which it creates one. It always writes the dash offset.
-USUAL_PEN = {
-    "transform": (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
-    "start_cap": LineCap.FLAT,
-    "end_cap": LineCap.FLAT,
-    "join": LineJoin.MITER,
-    "miter_limit": 10.0,
-    "line_style": LineStyle.SOLID,
-    "dash_cap": DashCap.FLAT,
-    "alignment": PenAlignment.CENTER,
-}
 
 
 class ObjectTable:
@@ -40,14 +17,13 @@ class ObjectTable:
     takes one that equals another for the same.
     """
 
-    def __init__(self, *, by_value: bool):
-        self._by_value = by_value
+    def __init__(self):
         self._slots: OrderedDict[int, GraphicsObject | None] = OrderedDict.fromkeys(range(OBJECT_SLOTS))
         self._found: dict[object, int] = {}
         self._outdated: set[int] = set()
 
     def _keys(self, value: GraphicsObject) -> tuple:
-        return (id(value), (type(value), value)) if self._by_value else (id(value),)
+        return (id(value), (type(value), value))
 
     def _find(self, value: GraphicsObject) -> int | None:
         return next((self._found[key] for key in self._keys(value) if key in self._found), None)
@@ -86,14 +62,14 @@ class ObjectTable:
         self._outdated.add(slot)
 
 
-def written(value: GraphicsObject, version: int, *, as_windows: bool) -> GraphicsObject:
+def written(value: GraphicsObject, version: int) -> GraphicsObject:
     """An object in the form for a file of this version, with all that it contains."""
-    return _Form(version, as_windows).of(value)
+    return _Form(version).of(value)
 
 
 class _Form:
-    def __init__(self, version: int, as_windows: bool):
-        self.version, self.as_windows = version, as_windows
+    def __init__(self, version: int):
+        self.version = version
 
     def of(self, value):
         if isinstance(value, tuple) and value and isinstance(value[0], RegionNode):
@@ -103,7 +79,7 @@ class _Form:
         value = self._changed(value)
         if value.version != self.version:
             value = replace(value, version=self.version)
-        return self._of_windows(value) if self.as_windows else value
+        return value
 
     @staticmethod
     def _same(before: tuple, after: tuple) -> tuple:
@@ -115,42 +91,6 @@ class _Form:
         after = {name: self.of(item) for name, item in before.items()}
         changed = {name: item for name, item in after.items() if item is not before[name]}
         return replace(value, **changed) if changed else value
-
-    @staticmethod
-    def _of_windows(value: GraphicsObject) -> GraphicsObject:
-        if isinstance(value, Bitmap) and not value.compressed:
-            raise UnsupportedOperation(
-                "Windows writes the pixels of a bitmap as a PNG file of its own encoder; "
-                "give the file with Bitmap.from_file"
-            )
-        if isinstance(value, MetafileImage) and value.metafile_type in EMF_PLUS:
-            return _of_emf_plus_only(value)
-        if isinstance(value, Pen):
-            usual = {name: None for name, state in USUAL_PEN.items() if getattr(value, name) == state}
-            return replace(value, **usual, dash_offset=value.dash_offset or 0.0)
-        if isinstance(value, Font):
-            return replace(value, family=value.family.upper())
-        if isinstance(value, Path):
-            points = short_or_float(value.points.coordinates)
-            return replace(value, points=points, types=PathTypes.plain(value.types.values))
-        return value
-
-
-def _of_emf_plus_only(image: MetafileImage) -> MetafileImage:
-    """A dual file in an image loses the records of GDI."""
-    file = Metafile.from_bytes(image.data)
-    comments = dict(payloads(file))
-    records = [record for payload in comments.values() for record in payload.records]
-    if not any(isinstance(record, Header) and record.dual for record in records):
-        return image
-    if any(isinstance(record, GetDC) for record in records):
-        raise UnsupportedOperation(
-            "It is not known what Windows keeps of a dual metafile as an image if a program drew with GDI in it"
-        )
-    kept = (*(file.records[index] for index in comments), file.records[-1])
-    size = len(file.header.to_bytes()) + sum(len(record.to_bytes()) for record in kept)
-    header = replace(file.header, size=size, record_count=1 + len(kept))
-    return replace(image, metafile_type=MetafileType.EMF_PLUS_ONLY, data=Metafile(header, kept).to_bytes())
 
 
 def short_or_float(points) -> Points:

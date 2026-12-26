@@ -191,11 +191,6 @@ def test_the_turned_ground_of_a_text_has_its_colour_with_any_operation(make, fon
     assert drawn(result, fonts) == drawn(metafile, fonts)
 
 
-def test_windows_way_keeps_the_question_marks(make, fonts):
-    result = wmf.from_emf(make("aΔb"), fonts=fonts, embed=False, as_windows=True)
-    assert [text for _, text in texts(result)] == [b"a?b"]
-
-
 @pytest.mark.parametrize("mode", [2, 3, 4, 5, 6])
 def test_turned_and_raised_text_goes_up_on_a_page_that_counts_upwards(make, fonts, mode):
     """The angles of a font run the way the page does, but a rise is up on any."""

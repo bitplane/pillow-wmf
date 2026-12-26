@@ -151,7 +151,6 @@ def test_emoji_come_from_the_font_for_them(text, widths):
     glyphs = {".notdef": (None, 1000, (0, 0, 900, 900))}
     glyphs |= {f"u{ord(one):X}": (ord(one), 1373, (0, 0, 1300, 1000)) for one in (FACE, THUMB)}
     emoji = FontFace(font_bytes("Segoe UI Emoji", glyphs, "", unicode=1, pages=1, windows=(1300, 400)))
-    assert recorded([face, emoji], text, as_windows=True) == ([0, 0, -1, -1], widths)
     # Windows leaves the bounds out, without which a recording can open as an empty picture.
     (left, top, right, bottom), ours = recorded([face, emoji], text)
     assert ours == widths and (left, right) == (60, 59 + sum(widths)) and top < 70 < bottom
@@ -175,7 +174,7 @@ def test_what_a_font_needs_for_a_script_is_what_windows_asks_for(name):
 def test_thai_and_myanmar_have_their_widths_in_a_font_without_layout(name):
     face = made(*OF_SCRIPTS[name])
     native = NATIVE["widths"][name]
-    assert {text: recorded([face], text, -1000, as_windows=True)[1] for text in native} == native
+    assert {text: recorded([face], text, -1000)[1] for text in native} == native
 
 
 @pytest.mark.parametrize("name", NATIVE["syllables"])
@@ -189,7 +188,7 @@ def test_explicit_advances_go_where_windows_adds_them_in_a_font_without_rules(na
 def test_thai_lao_and_hangul_lie_where_windows_has_them(name):
     face, native, ours = made(*WHOLE[name]), NATIVE["laid out"][name], {}
     for text in native:
-        _, widths = recorded([face], text, -1000, as_windows=True)
+        _, widths = recorded([face], text, -1000)
         ours[text] = [widths, drawn(face, text), drawn(face, text, advances=tuple(range(30, 30 + len(text))))]
     assert ours == native
 
@@ -257,7 +256,7 @@ def test_ordinary_digits_come_from_another_font_where_one_with_rules_for_latin_l
     face, other = made(*OF_SCRIPTS[name]), FontFace(font_bytes("Microsoft Sans Serif", glyphs, "", unicode=1, pages=1))
     own, taken = face.advances(), {}
     for text in NATIVE["ordinary"][name]:
-        _, widths = recorded([face, other], text, -1000, as_windows=True)
+        _, widths = recorded([face, other], text, -1000)
         places = [at for at, one in enumerate(text) if one in "0123456789" and widths[at] != own[face.cmap[ord(one)]]]
         taken[text] = " ".join(map(str, places))
     assert taken == NATIVE["ordinary"][name]
@@ -321,7 +320,7 @@ def test_joiners_have_the_place_and_the_width_that_windows_gives_them(name):
     """After digits or a space, at either end of the text and beside signs of Thai and Lao, without and with advances."""
     face, native, ours = made(*WHOLE[name]), NATIVE["joiners"][name], {}
     for text in native:
-        _, widths = recorded([face], text, -1000, as_windows=True)
+        _, widths = recorded([face], text, -1000)
         ours[text] = [widths, drawn(face, text), drawn(face, text, advances=tuple(range(30, 30 + len(text))))]
     assert ours == native
 
@@ -331,7 +330,7 @@ def test_characters_or_glyphs_of_one_cluster_share_its_width_as_windows_has_them
     """The widths of a record, and the ink without widths and with two sets of them."""
     face, native, ours = made(*CLUSTERS[name]), NATIVE["clusters"][name], {}
     for text in native:
-        _, widths = recorded([face], text, -1000, as_windows=True)
+        _, widths = recorded([face], text, -1000)
         sets = (), range(30, 30 + len(text)), range(60, 60 + 3 * len(text), 3)
         ours[text] = [widths, *(drawn(face, text, advances=tuple(advances)) for advances in sets)]
     assert ours == native
@@ -342,7 +341,7 @@ def test_windows_takes_hebrew_and_thai_from_another_font_without_the_first_lette
     """The widths of a record for each text of letters that the font has, or None for text of another font."""
     face, native, ours = made(*FIRST[name]), NATIVE["first letters"][name], {}
     for text in native:
-        ours[text] = None if lacking(text, face) else recorded([face], text, -1000, as_windows=True)[1]
+        ours[text] = None if lacking(text, face) else recorded([face], text, -1000)[1]
     assert ours == native
 
 

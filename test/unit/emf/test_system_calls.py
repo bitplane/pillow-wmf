@@ -1,6 +1,9 @@
 """What is recorded of the calls that only an EMF holds: colour management, OpenGL, comments, escapes and PolyTextOut.
 
 ``system_calls.json.gz`` holds the files that Windows made of the calls, one each, by ``probe-windows-emf-system.py``.
+Those of which ours differ on purpose are not in it: Windows records texts that it doesn't draw, and glyphs and Hebrew
+that its playback draws in another way, leaves a copy of the picture as a WMF out, and counts the box of a picture in a
+comment only by its corners.
 """
 
 import gzip
@@ -306,8 +309,8 @@ CALLS = {
 }
 
 
-def recorded(call, **options):
-    recorder = Recorder(fonts=FONTS, **options)
+def recorded(call):
+    recorder = Recorder(fonts=FONTS)
     recorder.rectangle(5, 5, 20, 20)
     call(recorder)
     recorder.rectangle(100, 100, 120, 120)
@@ -315,7 +318,7 @@ def recorded(call, **options):
 
 
 def test_every_native_recording_has_a_case():
-    assert set(CALLS) == set(NATIVE)
+    assert set(CALLS) >= set(NATIVE)
 
 
 # PolyTextOut counts the ink that reaches out of the first character, and turned text a pixel closer.
@@ -336,9 +339,9 @@ def comparable(name, data):
     return data.hex()
 
 
-@pytest.mark.parametrize("name", CALLS)
+@pytest.mark.parametrize("name", NATIVE)
 def test_calls_are_recorded_as_by_windows(name):
-    data = recorded(CALLS[name], as_windows=True).to_bytes()
+    data = recorded(CALLS[name]).to_bytes()
     assert comparable(name, data) == comparable(name, bytes.fromhex(NATIVE[name]))
 
 
@@ -412,23 +415,6 @@ def test_what_a_recording_lacks_is_reported_and_never_refused(what):
     assert [omission.reason for omission in play(metafile, both, strict=True)] == [omissions[0][1]]
 
 
-@pytest.mark.parametrize("what", ["a record of the unknown type 200", "EMF+ records"])
-def test_windows_copies_what_no_call_makes_wherever_the_picture_is_placed(what):
-    metafile = Metafile.build([fixed.Rectangle(1, 1, 9, 9), *LOST[what]], frame=(0, 0, 3388, 3383))
-    alone, beside = Recorder(as_windows=True), Recorder(as_windows=True)
-    for target, recorder in (alone, alone), (RecordingContext(RasterContext(16, 16), beside), beside):
-        assert play(metafile, target, strict=True, rect=(20, 20, 40, 60)) == ()
-        assert [record for record in recorder.metafile().records if record in LOST[what]] == LOST[what]
-
-
-def test_windows_copies_the_records_of_a_picture_of_emf_plus_alone():
-    header = PLUS[:6] + struct.pack("<H", 0) + PLUS[8:]
-    comments = [variable.Comment(header), variable.Comment(PLUS_ENDS)]
-    metafile = Metafile.build(comments, frame=(0, 0, 3388, 3383))
-    assert play(metafile, recorder := Recorder(as_windows=True), strict=True) == ()
-    assert [record for record in recorder.metafile().records if record in comments] == comments
-
-
 @pytest.mark.parametrize("what", LOST)
 @pytest.mark.parametrize("target", [lambda: RasterContext(16, 16), TraceContext])
 def test_a_target_that_only_draws_lacks_nothing(what, target):
@@ -444,7 +430,7 @@ def test_what_an_embedded_picture_loses_is_reported_too():
     assert omissions == [(0, "Embedded metafile: Not kept in the recording: GLSRECORD record")]
 
 
-# Without ``as_windows``
+# What is drawn
 
 
 def test_the_texts_of_a_call_are_recorded_to_draw_the_same():
@@ -458,6 +444,16 @@ def test_the_texts_of_a_call_are_recorded_to_draw_the_same():
     play(metafile, drawn, rect=(0, 0, 128, 128))
     assert drawn.image.tobytes() == image.image.tobytes()
     assert image.image.getcolors() != RasterContext(128, 128).image.getcolors()
+
+
+@pytest.mark.parametrize("name", [name for name in CALLS if name.startswith("poly-text") and name not in NATIVE])
+def test_texts_that_windows_records_otherwise_are_drawn_the_same(name):
+    image, played = RasterContext(128, 128, fonts=FONTS), RasterContext(128, 128, fonts=FONTS)
+    image.rectangle(5, 5, 20, 20)
+    CALLS[name](image)
+    image.rectangle(100, 100, 120, 120)
+    play(recorded(CALLS[name]).metafile(frame=(0, 0, 3388, 3383)), played, rect=(0, 0, 128, 128))
+    assert played.image.tobytes() == image.image.tobytes()
 
 
 @pytest.mark.parametrize("name", [name for name in CALLS if not name.startswith(("poly-text", "comment"))])

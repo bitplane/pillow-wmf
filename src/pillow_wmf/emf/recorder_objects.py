@@ -30,7 +30,6 @@ from ..constants import (
 from ..dib_header import dib_header
 from ..execution import STOCK_OBJECT_KINDS
 from ..font_requests import STOCK_FONTS
-from ..gdi import Handle, PaletteUpdate
 from ..numeric import int32
 from ..objects import RegionGeometry
 from ..palette import PC_EXPLICIT, LogicalPalette
@@ -45,7 +44,7 @@ from ..raster_state import (
 from ..transfer import monochrome_pattern
 from . import bitmaps, fixed, system, variable
 from .bitmaps import offset_record
-from .dib import BRUSH_MARKER, DIB_PAL_INDICES, device_pattern, info_depth, packed_bitmap, pattern_marker
+from .dib import BRUSH_MARKER, DIB_PAL_INDICES, device_pattern, packed_bitmap, pattern_marker
 from .objects import FONT_EXTENSION, log_font
 from .recorder_regions import Regions
 from .recorder_state import RecordedObject
@@ -62,14 +61,6 @@ def _dib_brush(
 
 class Objects(Regions):
     """Records objects when they are first selected, and what changes them."""
-
-    def set_entries_of(self, handle: Handle, update: PaletteUpdate) -> None:
-        """What GDI writes for SetPaletteEntries with an object of the file that isn't a palette. The call fails."""
-        slot = self._object(self._state, handle).slot
-        if self._as_windows and slot is not None:
-            self.copy_record(variable.SetPaletteEntries(slot, update.start, self._entries(update)))
-            self._state = self._state.snapshot()
-            self._collect(self._state, update.entries)
 
     def _record_get_stock_object(self, a, state, records):
         index = a["index"]
@@ -115,8 +106,6 @@ class Objects(Regions):
                 return
             color = DIB_PAL_INDICES  # The bits as they are.
             info, bits = device_pattern(monochrome_layout(pattern))
-            if self.marks_pens:
-                info = BRUSH_MARKER + info[4:]
         elif a["bitmap"] is not None:
             if brush_style == BS_DIBPATTERN:
                 brush_style = BS_DIBPATTERNPT
@@ -222,15 +211,11 @@ class Objects(Regions):
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
-        if self._as_windows and usage == DIB_PAL_INDICES and info_depth(block[0]) in (16, 32):
-            self._created(state, RecordedObject("brush"))  # Windows keeps no such brush.
-            return
         self._created(state, _dib_brush(usage, block, pattern_marker(a["bitmap"], usage)))
 
     def _entries(self, palette) -> tuple:
         """The entries as GDI writes them, without flags; but an explicit one, which draws black, has to stay one."""
-        kept = 0 if self._as_windows else PC_EXPLICIT
-        return tuple((r, g, b, flags & kept) for r, g, b, flags in palette.entries)
+        return tuple((r, g, b, flags & PC_EXPLICIT) for r, g, b, flags in palette.entries)
 
     def _record_create_palette(self, a, state, records):
         palette = a["palette"]

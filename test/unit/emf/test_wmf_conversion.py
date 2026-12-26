@@ -1,11 +1,8 @@
 """``emf.from_wmf`` against SetWinMetaFileBits.
 
 ``wmf_conversions.json.gz`` holds what Windows made of the cases in ``scripts/wmf_to_emf_cases.py``: the EMF, the
-start of its SHA-256 for most, or nothing if it refused. The cases that still differ are not there: mostly texts that
-Windows measures with fonts of its own, and bounds or advances of some scaled, turned, spaced or slanted text.
-
-Windows leaves whatever its memory held in the padding after a text of odd length. For 63 cases the hash is that of the
-EMF with zeros there, and the checksum that goes with them.
+start of its SHA-256 for most, or nothing if it refused. Only those are there of which ours is the same. The others keep
+in the picture what Windows loses, or a finer page.
 """
 
 import gzip
@@ -63,7 +60,7 @@ def converted(source: bytes, pict, device: str) -> bytes | None:
     try:
         metafile = WindowsMetafile.from_bytes(source, stop_at_invalid_size=True)
         device = PRINTER if device == "printer" else RECORDING_DEVICE
-        return from_wmf(metafile, device=device, fonts=FONTS, as_windows=True, **options).to_bytes()
+        return from_wmf(metafile, device=device, fonts=FONTS, **options).to_bytes()
     except (FormatError, ValueError):
         return None
 
@@ -102,10 +99,6 @@ def test_a_placeable_box_is_the_picture():
     result = from_wmf(source)
     assert result.header.frame == (0, 0, 10160, 5080)
     assert_same_box(result, source, (384, 192))
-    # Windows is only given the size.
-    native = from_wmf(source, as_windows=True)
-    assert native.header.frame == (0, 0, 10160, 5080)
-    assert native.header.bounds == (-50, 20, 149, 119)
     assert from_wmf(source, extents=(2540, 1270)).header.frame == (0, 0, 2540, 1270)
 
 
@@ -118,7 +111,6 @@ def test_the_page_that_the_records_set_keeps_its_margins():
     source = drawing(draw)
     result = from_wmf(source)
     assert_same_box(result, source, (1024, 512))
-    assert from_wmf(source, as_windows=True).header.frame != result.header.frame
 
 
 def leftward(r):
@@ -256,10 +248,9 @@ def test_the_window_of_the_wmf_is_there_before_its_fonts(known):
         return extents, kinds.index("SetWindowExtEx") < kinds.index("ExtCreateFontIndirectW")
 
     source = drawing(draw)
-    result, native = from_wmf(source), from_wmf(source, as_windows=True)
+    result = from_wmf(source)
     extents, early = windows(result)
     assert early and (extents[0] == (4000, 2000)) == known
-    assert windows(native)[0][0] != (4000, 2000)
     assert_same_box(result, source, (400, 200))
 
 
@@ -452,12 +443,6 @@ def test_hinted_letters_are_those_of_the_wmf():
     assert ImageChops.difference(*pictures).getbbox() is None
 
 
-def test_a_bitmap_keeps_its_pixels_as_windows_has_it():
-    source = drawing(in_strips, (0, 0, 1000, 1000), 720)
-    names = [type(record).__name__ for record in from_wmf(source, as_windows=True).records]
-    assert names.count("SetDIBitsToDevice") == 4 and "StretchDIBits" not in names
-
-
 def test_a_frame_that_playback_takes_as_whole_pixels_is_written_so():
     result = from_wmf(drawing(lambda r: r.pat_blt(0, 0, 1000, 700, 0x42)), extents=(26458, 18535))  # 999.7 x 701.2
     extents = [(record.cx, record.cy) for record in result.records if type(record).__name__ == "SetViewportExtEx"]
@@ -466,7 +451,6 @@ def test_a_frame_that_playback_takes_as_whole_pixels_is_written_so():
 
 def test_without_a_size_the_frame_is_around_the_drawing():
     source = drawing(lambda r: r.rectangle(10, 10, 60, 40))
-    assert from_wmf(source).header.frame == from_wmf(source, as_windows=True).header.frame
     result = from_wmf(source, extents=(-300, -200))  # Only a shape.
     left, top, right, bottom = result.header.frame
     assert (left, top) == (0, 0)
@@ -476,8 +460,6 @@ def test_without_a_size_the_frame_is_around_the_drawing():
 def test_a_picture_under_a_pixel_has_one():
     source = drawing(lambda r: r.rectangle(0, 0, 1, 1))
     assert from_wmf(source, extents=(3, 3)).header.frame == (0, 0, 3, 3)
-    with pytest.raises(ValueError, match="less than a pixel"):
-        from_wmf(source, extents=(3, 3), as_windows=True)
 
 
 def test_windows_leaves_out_a_polypolygon_of_a_bare_zero_count_only():
@@ -485,7 +467,7 @@ def test_windows_leaves_out_a_polypolygon_of_a_bare_zero_count_only():
         record = PolyPolygon((), trailing=trailing)
         metafile = drawing(lambda r: r.rectangle(0, 0, 9, 9))
         metafile = replace(metafile, records=(record, *metafile.records))
-        return [type(record).__name__ for record in from_wmf(metafile, as_windows=True).records].count("PolyPolygon16")
+        return [type(record).__name__ for record in from_wmf(metafile).records].count("PolyPolygon16")
 
     assert (polygons(b""), polygons(bytes(4))) == (0, 1)
 
@@ -495,24 +477,13 @@ def font_records(source, **options):
     return [records.count(name) for name in ("ExtCreateFontIndirectW", "SelectObject", "DeleteObject")]
 
 
-def test_the_fonts_of_missing_characters_are_kept_only_as_windows_does():
+def test_the_fonts_of_missing_characters_are_not_kept():
     def draw(recorder, text=b"A\tB"):
         recorder.select_object(recorder.create_font(Font(face_name=b"Pillow WMF Encoding", height=-16)))
         recorder.text_out(5, 5, text)
 
     plain, lacking = drawing(lambda r: draw(r, b"AB")), drawing(draw)
     assert font_records(lacking) == font_records(plain)
-    before, after = (font_records(source, as_windows=True) for source in (plain, lacking))
-    # One of the size asked for, which is deleted, and one scaled to the text's own. Then its own again.
-    assert [more - less for less, more in zip(before, after, strict=True)] == [2, 3, 2]
-
-
-def test_windows_leaves_out_glyphs_that_a_string_of_bytes_names():
-    source = drawing(lambda r: r.ext_text_out(5, 5, b"\x24\x00\x25\x00", 0x10))
-    ours, native = from_wmf(source, fonts=FONTS), from_wmf(source, fonts=FONTS, as_windows=True)
-    texts = [[type(one).__name__ for one in result.records].count("ExtTextOutW") for result in (ours, native)]
-    assert texts == [1, 0]
-    assert native.header.bounds[2] > 5
 
 
 def share_that_differs(source: WindowsMetafile, **options) -> float:
@@ -563,7 +534,24 @@ def test_what_windows_loses_is_in_the_picture(sheet, limit):
     sized = any(isinstance(record, SetWindowExt) for record in source.records)
     options = {} if sized else {"extents": (3387, 3387)}  # 128 pixels
     assert share_that_differs(source, **options) <= limit
-    assert share_that_differs(source, **options, as_windows=True) > limit
+
+
+SHEETS = sorted((ROOT / "test/compatibility/wmf").rglob("*.wmf"))
+APART = (
+    "emfplus-wmf-fixed-modes",  # Millimetres of a WMF without a size have no pixels to compare.
+    "state-review-lines-after-text",  # https://github.com/bitplane/pillow-wmf/issues/870
+)
+
+
+@pytest.mark.parametrize("part", range(8))
+def test_a_sheet_looks_the_same_as_an_emf(part):
+    apart = {}
+    for path in SHEETS[part::8]:
+        source = WindowsMetafile.from_bytes(path.read_bytes(), stop_at_invalid_size=True)
+        sized = any(isinstance(record, SetWindowExt) for record in source.records)
+        if not path.stem.startswith(APART):
+            apart[path.stem] = share_that_differs(source, **{} if sized else {"extents": (3387, 3387)})
+    assert {name: share for name, share in apart.items() if share > 0.016} == {}
 
 
 def test_text_after_turned_text_goes_on_where_the_wmf_has_it():
@@ -622,8 +610,6 @@ def test_a_copy_of_the_picture_itself_is_in_the_picture(page, rop, copy):
 
     source = drawing(draw)
     assert share_that_differs(source, extents=(1323, 1323)) == 0
-    # Windows' own recording has only what the brush would draw there.
-    assert from_wmf(source, as_windows=True)
     plain = drawing(lambda r: draw(r, copies=False))
     assert render(source.to_bytes(), (50, 50)).tobytes() != render(plain.to_bytes(), (50, 50)).tobytes()
 
@@ -733,7 +719,7 @@ def test_an_embedded_emf_is_the_picture_with_or_without_a_placeable_header():
     _, embedded = loader.picture(data)
     metafile = WindowsMetafile.from_bytes(data)
     assert metafile.placeable is not None
-    assert from_wmf(metafile).to_bytes() == from_wmf(metafile, as_windows=True).to_bytes() == embedded.to_bytes()
+    assert from_wmf(metafile).to_bytes() == embedded.to_bytes()
 
 
 def test_the_wmf_stays_in_the_emf():

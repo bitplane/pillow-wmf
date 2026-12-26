@@ -1,7 +1,6 @@
 """The texts of an EMF in a WMF made of it."""
 
-import struct
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
 from functools import partial
@@ -15,21 +14,17 @@ from ..clip import PolygonRegion
 from ..constants import (
     ETO_CLIPPED,
     ETO_IGNORELANGUAGE,
-    ETO_NO_RECT,
     ETO_OPAQUE,
     ETO_PDY,
     ETO_RTLREADING,
     GM_COMPATIBLE,
     OPAQUE,
     RGN_AND,
-    TA_CENTER,
-    TA_RIGHT,
     TA_RTLREADING,
     TA_UPDATECP,
     TRANSPARENT,
     WINDING,
 )
-from ..emf.text import ExtTextOutRecord
 from ..emf.text_fitting import distances, fitted_advances
 from ..gdi import Call, UnsupportedOperation
 from ..mapping import Mapping, round_half_away
@@ -41,7 +36,6 @@ from . import fixed, variable
 from .conversion_letters import DRIFT, Letters, Run, bare, clip_to, codepage, pen, whole_point
 from .conversion_reach import COARSE, LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
-from .similar_characters import similar_characters
 
 
 def _steps(advances, options):
@@ -57,57 +51,6 @@ class Texts:
     def __init__(self, dc):
         self.dc = dc
         self.letters = Letters(dc)
-
-    def write_as_windows(self, a):
-        text, options, given = a["text"], a["options"], a["advances"]
-        record = self.dc.record
-        if isinstance(record, ExtTextOutRecord):
-            options |= record.options & ETO_NO_RECT
-            if not given and self.dc.nested:
-                with suppress(UnsupportedOperation):
-                    given = self.dc.measure_text(a, as_windows=True)[1]
-                if not any(given):
-                    return
-            elif not given:  # Windows takes the start of the record for them, where the offset of none leads to.
-                count = record.chars * (2 if options & ETO_PDY else 1)
-                given = struct.unpack(f"<{count}i", record.to_bytes()[: 4 * count].ljust(4 * count, b"\0"))
-        else:
-            options &= ~ETO_IGNORELANGUAGE  # It is only for what draws a PolyTextOut.
-        steps = _steps(given, options)
-        data, steps = self._encoded(text, steps, self._page())
-        x, y = a["x"], a["y"]
-        moved = self.dc.state.text_state.alignment & TA_UPDATECP
-        if not reached(self.dc.places.at(sum(across for across, _ in steps), 0)):
-            return
-        if moved:
-            layout, _ = self.dc.prepare_text(a | {"advances": given})
-            start = self.dc.started()
-            x, y = self.dc.mapping.text_end(self.dc._start_point())
-        rectangle = None
-        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
-            rectangle = self._box(a["rectangle"])
-        if options & ETO_PDY:  # Windows takes the numbers one by one from the pairs.
-            steps = [(value, 0) for step in steps for value in step][: len(steps)]
-        by_letter = self.dc.mapping.rotated and steps
-        alignment, length = self.dc.state.text_state.alignment, sum(across for across, _ in steps)
-        from_right = by_letter and alignment & TA_RIGHT
-        if from_right:  # It puts each letter where it would be from the left.
-            x -= length // 2 if alignment & TA_CENTER == TA_CENTER else length
-            self.dc.write(fixed.SetTextAlign(alignment & ~TA_CENTER))
-        places = [self.dc.places.at(x + across, y) for across in accumulate((across for across, _ in steps), initial=0)]
-        if moved and not from_right:
-            places[0] = start
-        if by_letter:
-            for index, (left, top) in enumerate(places[:-1]):
-                self.dc.write(variable.ExtTextOut(left, top, data[index : index + 1], options, rectangle))
-        else:
-            advances = tuple(after - before for (before, _), (after, _) in pairwise(places))
-            self.dc.write(variable.ExtTextOut(*places[0], data, options, rectangle, advances))
-        if from_right:
-            self.dc.write(fixed.SetTextAlign(alignment))
-        if moved:
-            self.dc.position = None  # Windows writes the next one also where it is that from before the text.
-            self.dc.state.text_ended(layout.position, layout.fixed_position)
 
     def write(self, a):
         """Write a text whose letters are where the EMF has them, on a line that turns as its does."""
@@ -553,15 +496,13 @@ class Texts:
 
     def _encoded(self, text, steps, page, apart=()):
         """The bytes of the text in a code page, and an advance for each. Blanks stand for letters drawn ``apart``."""
-        if isinstance(text, GlyphIndices) and self.dc.as_windows:  # Windows takes them for characters.
-            text = UnicodeText("".join(map(chr, text.indices)))
-        elif isinstance(text, GlyphIndices):
+        if isinstance(text, GlyphIndices):
             return b"".join(index.to_bytes(2, "little") for index in text.indices), steps + [(0, 0)] * len(steps)
         if not isinstance(text, UnicodeText):
             return text.data, steps
         data, spread, lost = bytearray(), [], []
         for index, character in enumerate(text.text):
-            code = b" " if index in apart else _character(character, page, as_windows=self.dc.as_windows)
+            code = b" " if index in apart else _character(character, page)
             if code is None:
                 lost.append(character)
                 code = b"??" if ord(character) > 0xFFFF else b"?"
@@ -569,9 +510,9 @@ class Texts:
             if index < len(steps):
                 # A character of two bytes has all of its advance on the first.
                 spread += [steps[index], *[(0, 0)] * (len(code) - 1)]
-        if lost and not self.dc.as_windows and self._laid_out:
+        if lost and self._laid_out:
             self.dc.picture()  # With the box that the font has for them.
-        elif lost and not self.dc.as_windows:
+        elif lost:
             self.dc.lose(f"The code page of the font has no {ascii(''.join(lost))}")
         return bytes(data), spread
 
@@ -609,13 +550,10 @@ def _exact(character, page):
         return None
 
 
-def _character(character, page, *, as_windows=False):
+def _character(character, page):
     """A character in a code page, or one that stands for the same, or None."""
     code = ord(character)
     if page is None:
-        return bytes((code & 0xFF if code >> 8 == 0xF0 or not (code >> 8 or as_windows) else 0,))
+        return bytes((code & 0xFF if code >> 8 == 0xF0 or not code >> 8 else 0,))
     data = _exact(character, page)
-    if data is None and as_windows:
-        similar = similar_characters(page)
-        return bytes((similar[character],)) if character in similar else None
     return _exact(normalize("NFKD", character)[:1], page) if data is None else data

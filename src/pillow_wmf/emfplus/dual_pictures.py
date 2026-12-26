@@ -22,11 +22,9 @@ from .dual_images import (
     image_cells,
     parallelogram,
     same_size,
-    shape_region,
     turned_rows,
 )
 from .dual_metafiles import DrawnBitmap, mirrored_pixels
-from .dual_refusals import NoRecords
 from .effects import Effect
 from .image_effects import apply as apply_effect
 from .image_files import load_image
@@ -77,9 +75,8 @@ class Pictures(Canvas):
         recorder: Recorder,
         surface: Box,
         load: Callable[[Bitmap], PixelSource | None] = load_image,
-        as_windows: bool = False,
     ):
-        super().__init__(recorder, surface, load, as_windows)
+        super().__init__(recorder, surface, load)
         self._recorded = load
         self.red_eyes = Memory()
 
@@ -102,34 +99,22 @@ class Pictures(Canvas):
         if (pixels := self._load(image)) is None:
             return None
         shifted = state.coordinates.pixel_offset in SHIFTED
-        if self.as_windows and self.within and shifted:
-            # Those of a program are recorded with a source that GDI+ has moved. It moves those of a metafile, too.
-            x, y, *size = record.source
-            moves = (0 if side < 0 else 0.5 for side in size)
-            record = replace(record, source=(sub(x, next(moves)), sub(y, next(moves)), *size))
         area, matrix = source_to_world(record.source, destination(record), record.unit, pixels.dpi)
         box = pixels_around(bounding_box(matrix @ state.coordinates.matrix, area))
         if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area, self.red_eyes)) is None:
             return None
-        if self.red_eyes.guessed and self.as_windows:
-            raise NoRecords("red eyes corrected by what is in memory")
         part, left, top = changed
         rows = [part.straight_row(y) for y in range(part.height)]
         made = Bitmap.from_file(write_png(part.width, rows, alpha=not part.without_alpha))
-        x, y, *size = record.source
         # GDI+ has moved the first source by half a pixel already, and moves that again.
-        across = down = 0.5 if shifted else 0
-        mirrored = self.as_windows and self.within and min(size) < 0
-        if mirrored:
-            across, down = (0 if side < 0 else offset for side, offset in zip(size, (across, down), strict=True))
-        if not self.as_windows or mirrored:
-            # In a mirrored part, or in units other than pixels, Windows' own records do not show what EMF+ records do.
-            # In a metafile they do, and a mirrored part is beside its points.
-            x, y, *size = area
-            top_left, top_right, _, bottom_left = matrix.transform(area.corners)
-            points = short_or_float((top_left, top_right, bottom_left))
-            record = replace(record, unit=UnitType.PIXEL, points=points)
-        return replace(record, effect=False, source=(_within(x, left, across), _within(y, top, down), *size)), made
+        moved = 0.5 if shifted else 0
+        # In a mirrored part, or in units other than pixels, Windows' own records do not show what EMF+ records do.
+        # In a metafile they do, and a mirrored part is beside its points.
+        x, y, *size = area
+        top_left, top_right, _, bottom_left = matrix.transform(area.corners)
+        points = short_or_float((top_left, top_right, bottom_left))
+        record = replace(record, unit=UnitType.PIXEL, points=points)
+        return replace(record, effect=False, source=(_within(x, left, moved), _within(y, top, moved), *size)), made
 
     def draw_bitmap(self, record: drawing.DrawImagePoints, image: Bitmap, state: State, objects: ObjectTable) -> tuple:
         """The GDI records of a bitmap that GDI+ made, in the place of the one that a record names."""
@@ -158,14 +143,14 @@ class Pictures(Canvas):
         attributes: ImageAttributes | None,
     ) -> None:
         wrapped = attributes is not None and (attributes.wrap_mode != WrapMode.CLAMP or attributes.clamp_color >> 24)
-        if not self.as_windows and (enlarged_visibly(matrix) or wrapped and _reaches_beyond(source, area)):
+        if enlarged_visibly(matrix) or wrapped and _reaches_beyond(source, area):
             # GDI+ blends large pixels with those beside them, up to half a pixel from the edges.
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
         (x, y), _, (right, bottom), _ = (
             (pixel_edge(across), pixel_edge(down)) for across, down in matrix.transform(area.corners)
         )
-        if not self.as_windows and max(source.width, source.height) > 0x7FFF:  # Whose pixels GDI+ doesn't all reach.
+        if max(source.width, source.height) > 0x7FFF:  # Whose pixels GDI+ doesn't all reach.
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
         left, top = rounded(area.x), rounded(area.y)
@@ -180,7 +165,7 @@ class Pictures(Canvas):
             across, width = cut_axis(right - x, *axes[turned])
             down, height = cut_axis(bottom - y, *axes[not turned])
         if not width or not height:
-            if not self.as_windows and self._image_pixels(source, record, matrix, area, state, attributes):
+            if self._image_pixels(source, record, matrix, area, state, attributes):
                 return
             if (
                 columns[0] < columns[1]
@@ -271,12 +256,12 @@ class Pictures(Canvas):
         box = left, top, right, bottom = _edges(matrix.transform(area.corners))
         if not matrix.determinant:
             return
-        limits, shape = state.clip.area, state.clip.shape
+        limits = state.clip.area
         place = destination(record)
         mirrored = len(place) == 3 and min(record.source[2:]) < 0
         beside = mirrored and _edges(coordinates.matrix.transform(_corners(*place))) != box
         exact = beside or enlarged_visibly(matrix) or _reaches_beyond(source, area) or not limits.meets(box)
-        if not self.as_windows and exact:
+        if exact:
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
         if not limits.overlaps(pixels_around(bounds(matrix.transform(area.corners), IDENTITY))):
@@ -293,4 +278,3 @@ class Pictures(Canvas):
         if any(pixel >> 26 for row in rows for pixel in row):
             with self._clip(replace(state, clip=clip), box, always=True):
                 self._stretch_pixels(rows, (left, top, right - left, bottom - top), image=True)
-        self.clipped = path, shape_region(shape, coordinates.matrix.inverse() or IDENTITY)

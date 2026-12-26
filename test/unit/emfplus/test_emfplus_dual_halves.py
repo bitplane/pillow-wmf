@@ -260,16 +260,6 @@ def test_a_clip_that_fails_after_a_meta_region_does_so_in_both_halves(damaged):
     assert far_apart(*shown) < 0.2
 
 
-def test_a_file_as_windows_writes_it_keeps_its_meta_regions():
-    recorder = Recorder(**WHOLE)
-    confined(recorder, CONFINED["twice"])
-    kept = [
-        sum(isinstance(record, SetMetaRgn) for record in dual(recorder.metafile(), as_windows=way).records)
-        for way in (False, True)
-    ]
-    assert kept == [0, 2]
-
-
 def test_a_program_may_delete_what_another_has_selected():
     kept = []
 
@@ -294,9 +284,8 @@ def test_a_metafile_ends_at_its_rectangle(place):
     assert apart(showing(image, place)) < 0.5
 
 
-@pytest.mark.parametrize("as_windows", (False, True))
 @pytest.mark.parametrize("at", (0, 40, 112))
-def test_a_damaged_metafile_is_an_omission(at, as_windows):
+def test_a_damaged_metafile_is_an_omission(at):
     image = metafile(drawings)
     recorder = Recorder(**WHOLE)
     recorder.draw_image(image, UPRIGHT)
@@ -305,7 +294,7 @@ def test_a_damaged_metafile_is_an_omission(at, as_windows):
     start = data.find(image.data) + at
     data[start : start + 8] = b"\xff" * 8
     omissions = []
-    made = dual(emf.Metafile.from_bytes(bytes(data)), omissions=omissions, as_windows=as_windows)
+    made = dual(emf.Metafile.from_bytes(bytes(data)), omissions=omissions)
     assert len(omissions) == 1
     assert any(comment_data(record) is None for record in made.records[1:-1])
 

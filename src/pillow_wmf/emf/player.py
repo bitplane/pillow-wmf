@@ -408,9 +408,9 @@ class Playback(Player):
         if isinstance(record, UnknownRecord):
             # Native playback ignores types it does not know, and fails valid
             # records whose contents it cannot use.
-            given, record = record, interpret_record(kind, record.data)
+            record = interpret_record(kind, record.data)
             if record is None:
-                if kind not in RecordType and not self.backend.copy_record(given):
+                if kind not in RecordType:
                     self.lose(index, kind, f"a record of the unknown type {kind}")
                 return True
         if self.cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, self.cull):
@@ -622,8 +622,6 @@ class Playback(Player):
                 self.set_transform(index, kind)
 
     def comment(self, index, kind, record):
-        if record.emf_plus and self.backend.copy_record(record):
-            return
         if index == 0 and self.plus_only:
             self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
         embedded = embedded_metafile(record)

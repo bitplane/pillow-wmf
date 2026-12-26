@@ -35,7 +35,6 @@
   what Windows does and that we differ on purpose.
 - This is for bugs, such as text that becomes unreadable or a good picture that is
   not drawn. Ordinary rules of layout, rounding and rasterization stay exact.
-  Recording with `as_windows=True` asks for what Windows writes, bugs included.
 - A mismatch is not a bug in Windows because it is hard to match. Show what Windows
   does and whether real files depend on it, and open an issue for the maintainer
   to decide.

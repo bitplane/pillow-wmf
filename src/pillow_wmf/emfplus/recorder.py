@@ -17,14 +17,10 @@ from operator import attrgetter
 
 from ..arguments import Check, group, instance, integer, located, number, octets, optional, several
 from ..binary import FormatError
-from ..constants import GM_ADVANCED, MM_TEXT
-from ..emf import bitmaps as gdi_bitmaps
-from ..emf import fixed as gdi_fixed
 from ..emf.file import Metafile
 from ..emf.recorder import EMPTY_BOX, RECORDING_DEVICE
 from ..emf.recorder import Recorder as GdiRecorder
 from ..emf.recorder_bounds import united
-from ..emf.records import record_type as emf_record_type
 from ..gdi import InvalidOperation, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS, Limits
 from ..mapping import ReferenceDevice
@@ -55,8 +51,6 @@ from .constants import (
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
 from .dual import frame_pixels, with_origins
-from .dual_canvas import follow
-from .dual_leftovers import KEEP_DESTINATION, Leftovers
 from .effects import Effect
 from .encodings import Points
 from .image_files import image_size
@@ -298,15 +292,14 @@ class Recorder:
     ``version`` is the one of GDI+ in the file, ``VERSION_1`` or ``VERSION_1_1``.
     ``dpi`` and ``display`` say of the device what ``Writer`` says of them.
     ``frame`` is the picture frame in 0.01 mm, and is found from the bounds if
-    there is none, for ``as_windows`` from those of the GDI records too. It is
-    given first since a region without an end stops there.
+    there is none. It is given first since a region without an end stops there.
     ``fonts`` lay out texts, for their bounds and the GDI records of a ``dual``
     file, which has those of the system by default. ``limits`` are for the
     metafiles that it has to read, and for making those GDI records.
 
-    With ``as_windows`` the file is what Windows writes. Without it, equal
-    objects share a slot, points and bitmaps keep the form they are given in,
-    and what only makes GDI find the bounds is left out.
+    Equal objects share a slot, and points and bitmaps keep the form they are
+    given in. GDI+ writes more: it knows objects only by where they are, and adds
+    records from which GDI finds the bounds.
 
     A ``dual`` file also has GDI records of the drawing, for programs that don't
     know EMF+. ``metafile`` makes them, and refuses a drawing for which it can't,
@@ -326,29 +319,24 @@ class Recorder:
         device: ReferenceDevice = RECORDING_DEVICE,
         frame: Box | None = None,
         dual: bool = False,
-        as_windows: bool = False,
         fonts: FontCollection | None = None,
         limits: Limits | None = None,
     ) -> None:
         check_options(device=device, fonts=fonts, limits=limits)
         if version not in (VERSION_1, VERSION_1_1):
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
-        if as_windows and version != VERSION_1_1:
-            raise UnsupportedOperation("Windows writes version 1.1 alone, also for a program that asks for 1.0")
         self._frame = _option("frame", _frame, frame)
         if self._frame is not None:
             left, top, right, bottom = self._frame
             if right < left or bottom < top:
                 raise InvalidOperation("frame must not be reversed")
-            if as_windows and (right == left or bottom == top):
-                raise InvalidOperation("frame must have a width and a height, or Windows writes no file")
         across, down = _option("dpi", _dpi, dpi)
         if not (across and down):
             raise InvalidOperation("dpi must be above zero")
-        self.version, self.device, self._as_windows = version, device, as_windows
+        self.version, self.device = version, device
         self._dual = dual
         self._writer = Writer(dual=False, dpi=(across, down), display=display, version=version)
-        self._table = ObjectTable(by_value=not as_windows)
+        self._table = ObjectTable()
         self._state = State(Coordinates(Device(across, down, bool(display))))
         self._saved: list[_Saved] = []
         self._token = 0  # The last one given
@@ -359,7 +347,6 @@ class Recorder:
         self.fonts = fonts
         self.text = TextEngine(fonts if fonts is not None else FontCollection())
         self._gdi: GdiRecorder | None = None
-        self._left = Leftovers()
         self._lent = False
         self._no_clip = Region.empty()
 
@@ -384,71 +371,20 @@ class Recorder:
         gdi = self._gdi if self._gdi is not None else GdiRecorder(device=self.device)
         # What the GDI recorder adds to its own records at the end closes this file too.
         ending = gdi.metafile().records[len(gdi.records) :]
-        reaching, bounds = self._reaching()
+        bounds = self.bounds
         frame = self._frame if self._frame is not None else gdi.frame(bounds)
-        records = (*self._writer.records(reaching), *ending)
-        if self._as_windows:
-            description = None  # GDI+ takes one and forgets it.
+        records = (*self._writer.records(), *ending)
         result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
         if not self._dual:
             return result
-        made = with_origins(
-            result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows, strict=omissions is None
-        )
+        made = with_origins(result, fonts=self.fonts, limits=self.limits, strict=omissions is None)
         result = made.metafile
         if omissions is not None:
             omissions.extend(made.omissions_within())
-        if self._frame is None and self._as_windows:  # GDI's records can reach further, without anything to see there.
-            result = replace(result, header=replace(result.header, frame=gdi.frame(result.header.bounds)))
         return result
 
     def to_bytes(self, *, description: str | None = None, omissions: list[Omission] | None = None) -> bytes:
         return self.metafile(description=description, omissions=omissions).to_bytes()
-
-    def _reaching(self) -> tuple[tuple, Box]:
-        """A transfer that changes nothing, by which GDI+ makes GDI find the bounds, and what they are with it."""
-        bounds = self.bounds
-        if not self._as_windows or self._drawn is None:
-            return (), bounds
-        left, top, right, bottom = self._drawn
-        values = dict.fromkeys(gdi_bitmaps.BitBlt.fields, 0) | {
-            "bounds_left": left,
-            "bounds_top": top,
-            "bounds_right": right - 1,
-            "bounds_bottom": bottom - 1,
-            "x": left,
-            "y": top,
-            "width": right - left,
-            "height": bottom - top,
-            "rop": KEEP_DESTINATION,
-            "src_m11": 1.0,
-            "src_m22": 1.0,
-        }
-        transfer = gdi_bitmaps.BitBlt(**values, data=b"")
-        undone = self._left.undone(as_windows=True)
-        if self._gdi is not None:
-            transfer, bounds = self._placed(transfer, undone)
-        return (gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)), bounds
-
-    def _placed(self, transfer: gdi_bitmaps.BitBlt, undone: tuple) -> tuple[gdi_bitmaps.BitBlt, Box]:
-        """The transfer with its bounds under the clip, the layout and the world transform that the program left.
-
-        They come from its records, as a replayed file is drawn with a state of its own. The other
-        bounds are those of the header, which count it. They are not kept for a later file.
-        """
-        gdi = self._gdi
-        with gdi.trial():
-            for record in undone:
-                follow(gdi, record)
-            gdi.set_layout(self._left.layout)
-            gdi.set_graphics_mode(GM_ADVANCED)
-            gdi.set_world_transform(*self._left.world)
-            gdi.set_map_mode(MM_TEXT)
-            gdi.set_viewport_origin(0, 0)
-            gdi.set_window_origin(0, 0)
-            gdi.pat_blt(transfer.x, transfer.y, transfer.width, transfer.height, transfer.rop)
-            bounds = {name: value for name, value in vars(gdi.records[-1]).items() if name.startswith("bounds_")}
-            return replace(transfer, **bounds), self.bounds
 
     def _ready(self, call: str = "play") -> None:
         if self._lent:
@@ -460,14 +396,14 @@ class Recorder:
         """Where an object is in the table, for the record that uses it next."""
         slot, new = self._table.use(value)
         if new:
-            self._writer.define(slot, written(value, self.version, as_windows=self._as_windows))
+            self._writer.define(slot, written(value, self.version))
         return slot
 
     def _check(self, objects: dict[str, object]) -> None:
         """Refuse what cannot be written before anything is."""
         for value in objects.values():
             if isinstance(value, GraphicsObject) and value not in self._table:
-                written(value, self.version, as_windows=self._as_windows)
+                written(value, self.version)
 
     def _add(self, record: Record, objects: dict[str, object]) -> Record:
         """Store the objects that a record names, and the record after them. They are in the order of GDI+."""
@@ -662,8 +598,6 @@ class Recorder:
             box = region_bounds(region, self._state.coordinates, self._area)
         except UnknownNode:
             box = None  # GDI+ fills nothing.
-        if self._as_windows and box is not None and not (box[0] < box[2] and box[1] < box[3]):
-            return
         self._draw(record, box, brush=brush, region=region)
 
     @property
@@ -704,11 +638,6 @@ class Recorder:
         """
         if effect is not None and self.version == VERSION_1:
             raise UnsupportedOperation("draw_image: version 1.0 has no effects")
-        if recolor is not None and self._as_windows:
-            raise UnsupportedOperation(
-                "draw_image: recolor: Windows writes a bitmap with new colours as a PNG file of its own encoder, "
-                "and records a metafile again; give an image that has them, or record without as_windows"
-            )
         matrix = None
         if source is None or len(place) == 2:
             extent, dpi = self._extent_of(image)
@@ -807,7 +736,6 @@ class Recorder:
             if (positions := advanced_positions(self.text, record, font, self._state)) is None:
                 raise InvalidOperation("draw_driver_string: the font has no size here, so no advances")
             # Windows writes these positions as if they had been given.
-            options ^= DriverStringOption.REALIZED_ADVANCE if self._as_windows else 0
             record = replace(record, options=options, positions=Points.floats(positions))
         box = text_bounds(self.text, record, font, None, self._state)
         self._draw(record, box, font=font, brush=brush)
@@ -875,8 +803,6 @@ class Recorder:
         if rect[2] and rect[3]:
             self._change(self._state, fixed.SetClipRect(rect, combine=combine))
             return
-        if self._as_windows:
-            self._table.replace(self._no_clip, self._no_clip)  # Windows makes another region each time.
         self._change(self._state, fixed.SetClipRegion(region=0, combine=combine), region=self._no_clip)
 
     @_call(path=_object(Path, empty=True), combine=_combine)
@@ -1023,12 +949,10 @@ class Recorder:
     @_call()
     def _begin_gdi(self) -> None:
         if self._gdi is None:
-            self._gdi = GdiRecorder(device=self.device, as_windows=self._as_windows)
+            self._gdi = GdiRecorder(device=self.device)
         self._gdi.fonts = self.fonts
         self._lent = True
 
     def _end_gdi(self, records: list) -> None:
         self._lent = False
-        for record in records:
-            self._left = self._left.after(emf_record_type(record), record)
         self._writer.get_dc(*records)

@@ -25,7 +25,7 @@ from ..constants import (
 from ..gdi import Call
 from ..mapping import Mapping
 from ..numeric import float32
-from ..objects import EncodedText, GlyphIndices, UnicodeText
+from ..objects import EncodedText, UnicodeText
 from ..raster import RasterContext
 from ..world import multiply
 from . import fixed, text, variable
@@ -324,38 +324,26 @@ class Texts(RecorderBase):
         """Windows writes a text record for each, and gives the last the bounds of all.
 
         It writes the texts from a rejected one on too, which a replay draws, and
-        has the language pack draw them. They are kept as they were drawn, unless
-        it is ``as_windows``.
+        has the language pack draw them. Here they are kept as they were drawn.
         """
         from ..text_preparation import accepted_texts
 
-        accepted, bounds, written = list(accepted_texts(a["texts"])), None, []
-        for index, given in enumerate(a["texts"] if self._as_windows else accepted):
-            drawn = index < len(accepted)
-            # One that is rejected has the measures of a plain text.
-            plain = ETO_GLYPH_INDEX | (ETO_PDY if given.advances else 0)
-            measured = vars(accepted[index] if drawn else replace(given, options=given.options & plain))
-            options = a["texts"][index].options
+        bounds, written = None, []
+        for given, asked in zip(accepted_texts(a["texts"]), a["texts"], strict=False):
+            measured, options = vars(given), asked.options
             state.use_transform("ext_text_out")
             state.realize_font()
             context = self._text_context(state)
-            if state.recording_path and drawn:
+            if state.recording_path:
                 follow_text(Call("ext_text_out", tuple(measured.items())), state, self._text_context)
-            if not self._as_windows and context.language_pack_draws(measured | {"options": options}):
+            if context.language_pack_draws(measured | {"options": options}):
                 options |= ETO_IGNORELANGUAGE
-            units, advances, box, position, fixed_position, _ = context.measure_text(
-                measured, as_windows=self._as_windows
-            )
-            if self._as_windows and isinstance(given.text, GlyphIndices) and not given.advances:
-                # Windows takes the indices for characters here, and keeps their widths, not those that it draws.
-                characters = measured | {"text": UnicodeText(units), "options": 0}
-                advances = context.measure_text(characters, as_windows=True)[1]
+            units, advances, box, position, fixed_position = context.measure_text(measured)
             if options & ETO_PDY and len(advances) < 2 * len(units):
                 advances += (0,) * len(units)  # Whatever Windows finds there.
             written.append((given.x, given.y, units, options, given.rectangle or EMPTY_BOX, advances))
-            if drawn:
-                bounds = united(bounds, self._text_box(state, measured, box))
-                state.text_ended(position, fixed_position)
+            bounds = united(bounds, self._text_box(state, measured, box))
+            state.text_ended(position, fixed_position)
         if not written:
             return
         bounds = None if state.recording_path else clipped_box(state, bounds)
@@ -372,9 +360,6 @@ class Texts(RecorderBase):
         content, options = a["text"], a.get("options", 0)
         rectangle, advances = a.get("rectangle"), tuple(a.get("advances", ()))
         opaque = self._text_rectangle(state, rectangle) if rectangle is not None and options & ETO_OPAQUE else None
-        # Windows writes no record of glyphs that a string of bytes names, though its header has their bounds.
-        unwritten = self._as_windows and isinstance(content, GlyphIndices) and content.encoded
-        records = [] if unwritten else records
         if not content:
             if opaque is not None:
                 bounds = clipped_box(state, opaque)
@@ -388,8 +373,8 @@ class Texts(RecorderBase):
         if options & ETO_PDY and not advances:
             return  # The call fails.
         own, own_a = self._own_page(state, a)
-        units, advances, box, position, fixed_position, borrowed = self._text_context(own).measure_text(
-            own_a, as_windows=self._as_windows, spaced=self._as_drawn
+        units, advances, box, position, fixed_position = self._text_context(own).measure_text(
+            own_a, spaced=self._as_drawn
         )
         fineness = state.mapping.fineness
         advances, position = tuple(value * fineness for value in advances), refined_point(position, fineness)
@@ -416,11 +401,10 @@ class Texts(RecorderBase):
         # Text in a path paints nothing and records no bounds.
         bounds = None if state.recording_path else clipped_box(state, self._text_box(state, a, box))
         # Only the header has the bounds of a text that the language pack takes another font for.
-        written = None if borrowed else bounds
         if instead is not None:
             records += instead
         else:
-            records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, written))
+            records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
         if self._as_drawn and fixed_position is not None:
             if instead is not None or layout is None or layout.fixed_position != fixed_position:
                 there = self._move_near(state, fixed_position, records)
@@ -428,21 +412,4 @@ class Texts(RecorderBase):
         elif position is not None and (instead is not None or end != position):
             records.append(fixed.MoveToEx(*position))
         self._settle(state, bounds)
-        self._record_borrowed_fonts(state, borrowed, records)
         state.text_ended(position, fixed_position)
-
-    def _record_borrowed_fonts(self, state, steps, records):
-        """Fonts that the language pack makes and deletes itself, in the slots that the file has free."""
-        slots, file = {0: state.font_index}, state.file
-        for step in steps:
-            if step.request is not None:
-                slots[step.number], file = file.slot_taken()
-                records.append(
-                    variable.ExtCreateFontIndirectW(slots[step.number], log_font(step.request), FONT_EXTENSION)
-                )
-            elif step.deleted:
-                records.append(fixed.DeleteObject(slots[step.number]))
-                file = replace(file, free=(*file.free, slots[step.number]))
-            else:
-                records.append(fixed.SelectObject(slots[step.number]))
-        state.file = file

@@ -170,8 +170,6 @@ with open("converted.wmf", "wb") as file:
 The picture stays the same as far as the other format can hold it. What it can't
 is an error, or goes into a list given as `omissions=`. The WMF also keeps the
 EMF in its comments, from where `from_wmf` takes it back, unless `embed=False`.
-With `as_windows=True` the files are those that Windows makes with
-`GetWinMetaFileBits` and `SetWinMetaFileBits`.
 
 `emfplus.Recorder` writes the records of EMF+, with the calls of a `Graphics` of
 GDI+. A brush can be a colour with its alpha:
@@ -194,9 +192,6 @@ that has only EMF+ records:
 ```python
 dual = emfplus.dual(recorder.metafile())
 ```
-
-With `as_windows=True` the GDI records are those of Windows, which leave some of
-the drawing out.
 
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).

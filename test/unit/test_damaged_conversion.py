@@ -83,7 +83,7 @@ def test_a_record_that_is_too_short_leaves_nothing():
 def test_bits_of_an_odd_size_fill_words():
     header = struct.pack("<IiiHHIIiiII", 40, 0, 1, 1, 24, 0, 0, 0, 0, 0, 0)
     record = StretchDIBits(0, 0, 9, 9, 0, 0, 0, 0, 1, 0, 80, 40, 120, 3, 0, 0xCC0020, 9, 9, header + bytes(4))
-    wmf.from_emf(Metafile.build([record], bounds=(0, 0, 9, 9), frame=FRAME), as_windows=True).to_bytes()
+    wmf.from_emf(Metafile.build([record], bounds=(0, 0, 9, 9), frame=FRAME)).to_bytes()
 
 
 def test_bold_letters_can_be_cut():

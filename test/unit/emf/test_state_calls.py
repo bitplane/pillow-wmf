@@ -8,6 +8,7 @@ import gzip
 import json
 import math
 import runpy
+import struct
 from dataclasses import fields, replace
 from pathlib import Path
 
@@ -35,6 +36,7 @@ FONTS = FontCollection(
     ]
 )
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("state_calls.json.gz").read_bytes()))
+WRAPPING = 21474836  # Pixels, beyond which the frame of Windows is another one. Ours stays at the ends of the range.
 
 
 def pairs(values):
@@ -180,8 +182,10 @@ def test_records_are_those_windows_writes():
         if case not in NATIVE:
             continue
         native = defined_bytes(bytes.fromhex(NATIVE[case]["records"]))
-        # By default the frame of a huge picture doesn't wrap.
-        if recorded(case, as_windows=True) != native or without_frame(recorded(case)) != without_frame(native):
+        ours = recorded(case)
+        if max(map(abs, struct.unpack_from("<4i", native, 8))) > WRAPPING:
+            ours, native = without_frame(ours), without_frame(native)
+        if ours != native:
             different.add(number)
     assert not different
 

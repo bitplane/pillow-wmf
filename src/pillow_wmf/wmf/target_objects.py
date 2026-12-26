@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
-from struct import pack
 
 from ..binary import FieldError
 from ..bitmap import RGBBitmap, encode_dib24, read_pattern_dib
@@ -20,11 +19,8 @@ from ..constants import (
     PS_SOLID,
     R2_NOP,
 )
-from ..dib_header import Compression, DIBHeader
 from ..emf.dib import DIB_PAL_COLORS
-from ..objects import BitmapData
 from ..paint import uses_brush
-from ..palette import colorref
 from ..raster import RasterContext
 from ..raster_state import pen_style
 from . import bitmaps, fixed, variable
@@ -40,7 +36,7 @@ from .conversion_objects import (
     stock_font,
     stock_record,
 )
-from .conversion_reach import LEAST, MOST, low_word
+from .conversion_reach import LEAST, MOST
 from .conversion_units import FARTHEST, LARGEST_CLIP, Places
 from .objects import Palette
 from .recorder import _device_pattern
@@ -94,26 +90,22 @@ class Objects(RasterContext):
     def write(self, record):
         """Add a record. Windows leaves out what is too far away for one."""
         try:
-            if isinstance(record, self.unwritten):
-                return False
             nothing = self._state.rop2 == R2_NOP and not self._own_objects  # Which come with an operation of their own.
-            if not self.as_windows and nothing and isinstance(record, ROP2_RECORDS):
+            if nothing and isinstance(record, ROP2_RECORDS):
                 return False
             record.to_bytes()
-            if isinstance(record, PEN_RECORDS) and not self.as_windows:
+            if isinstance(record, PEN_RECORDS):
                 self._fit_pen(self._pen)
-            if self._brush is not None and not self.as_windows:
+            if self._brush is not None:
                 painted = isinstance(record, TRANSFER_RECORDS) and uses_brush(record.rop)
                 if painted or isinstance(record, FILL_RECORDS):
                     self._fit_brush(opaque=painted or isinstance(record, fixed.PaintRegion))
         except FieldError:
             self.too_far = True
-            if not self.as_windows:
-                self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
+            self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
             return False
         self.records.append(record)
-        if not self.as_windows:
-            self._follow_clip(record)
+        self._follow_clip(record)
         return True
 
     def _follow_clip(self, record):
@@ -147,7 +139,7 @@ class Objects(RasterContext):
 
     def _made(self, result, prepared, record):
         self._objects[result] = prepared
-        if prepared is None and not self.as_windows:
+        if prepared is None:
             return
         self.slots.make(result, record)
 
@@ -232,8 +224,7 @@ class Objects(RasterContext):
         def maker():
             width = self.places.pen_width(a["width"])
             if (
-                not self.as_windows
-                and self.places.widest(a["width"]) > 1
+                self.places.widest(a["width"]) > 1
                 and style != PS_NULL
                 and (
                     self.places.distorts(a["width"])
@@ -241,17 +232,16 @@ class Objects(RasterContext):
                     or self.mapping.rotated
                     and self._drawing == "rectangle"
                 )
-            ) or (width > MOST and not self.as_windows and style != PS_NULL):
+            ) or (width > MOST and style != PS_NULL):
                 return NO_PEN
             return fixed.CreatePenIndirect(style, width, 0, a["color"])
 
         self._make(result, prepared, maker, call.kwargs)
 
     def _make(self, result, prepared, maker, arguments):
-        if not self.as_windows:
-            self._makers[result] = maker
-            self._pens[result] = arguments
-            self._first[result] = maker()
+        self._makers[result] = maker
+        self._pens[result] = arguments
+        self._first[result] = maker()
         self._made(result, prepared, maker())
 
     def _pen_brush(self, handle):
@@ -270,13 +260,8 @@ class Objects(RasterContext):
         if a["brush_style"] == BS_NULL:
             style, color = PS_NULL, 0
         elif a["brush_style"] not in (BS_SOLID, BS_HATCHED):
-            color = colorref(self._state.text_color) if self.as_windows else 0
-        own_dashes = (
-            not (geometric or self.as_windows)
-            and style != a["style"] & 0xF
-            and prepared is not None
-            and prepared.pattern
-        )
+            color = 0
+        own_dashes = not geometric and style != a["style"] & 0xF and prepared is not None and prepared.pattern
         solid = a["style"] & 0xF in (PS_SOLID, PS_INSIDEFRAME) and a["brush_style"] == BS_SOLID
         round_ends = not a["style"] & 0xFF00
 
@@ -285,8 +270,7 @@ class Objects(RasterContext):
             if own_dashes and style != PS_NULL:
                 return NO_PEN
             if (
-                not self.as_windows
-                and geometric
+                geometric
                 and style != PS_NULL
                 and not (
                     solid
@@ -299,9 +283,9 @@ class Objects(RasterContext):
                 )
             ):
                 return NO_PEN
-            if width > MOST and not self.as_windows:
+            if width > MOST:
                 return NO_PEN
-            return fixed.CreatePenIndirect(style, low_word(width) if self.as_windows else width, 0, color)
+            return fixed.CreatePenIndirect(style, width, 0, color)
 
         self._make(result, prepared, maker, call.kwargs)
 
@@ -309,7 +293,7 @@ class Objects(RasterContext):
         a = call.kwargs
         style, hatch = a["style"], a["hatch"]
         # Those from 8 on take the colour of the text or of the background when they are used.
-        if style == BS_HATCHED and (hatch in (6, 7) or self.as_windows and hatch > 7):
+        if style == BS_HATCHED and hatch in (6, 7):
             style = BS_SOLID
         self._made(result, prepared, fixed.CreateBrushIndirect(style, a["color"], hatch & 0xFFFF))
 
@@ -318,14 +302,7 @@ class Objects(RasterContext):
         if prepared is None:
             self._objects[result] = None
             return
-        header = DIBHeader.read(self.record.bitmap_info) if self.as_windows else None
-        if self.as_windows and header.size < 40:
-            self._objects[result] = prepared
-            return
-        if self.as_windows and self.record.usage == DIB_PAL_COLORS and header.compression == Compression.BITFIELDS:
-            self._made(result, prepared, None)  # It has a place, but nothing makes it.
-            return
-        if not (prepared.realizable or self.as_windows):
+        if not prepared.realizable:
             self._made(result, prepared, fixed.CreateBrushIndirect(BS_NULL, 0, 0))  # It paints nothing.
             return
         record = self._dib_brush(a["style"], a["bitmap"], a["color_usage"])
@@ -344,30 +321,20 @@ class Objects(RasterContext):
 
     def _indexed(self, pattern):
         """Whether the colours of a pattern are those that the palette has when it is drawn."""
-        return not self.as_windows and getattr(pattern, "color_usage", 0) == DIB_PAL_COLORS and pattern.depth <= 8
+        return getattr(pattern, "color_usage", 0) == DIB_PAL_COLORS and pattern.depth <= 8
 
     def _apply_create_pattern_brush(self, call, prepared, result):
-        if self.as_windows:
-            # It keeps the bits as they are, whatever their depth is, and gives them two colours.
-            info, bits = self.record.bitmap_info, self.record.bits
-            size = DIBHeader.read(info).image_size or len(bits)
-            sizes = pack("<I", 40) + info[4:20] + pack("<I", size) + info[24:40]
-            data = b"".join((sizes, bytes(4), b"\xff\xff\xff\0", bits))
-            self._made(result, prepared, variable.DibCreatePatternBrush(3, 0, BitmapData("dib", data)))
-            return
         layout = read_bitmap16(call.kwargs["bitmap"], native_pattern=True, max_pixels=self.max_bitmap_pixels)
         self._made(result, prepared, _device_pattern(layout.device_bitmap()))
 
     def _apply_create_font(self, call, prepared, result):
         font = font_record(call.kwargs["font"])
-        form = sized(font, self.places, as_windows=self.as_windows)
-        if not self.as_windows:  # A text selects another font if this one doesn't fit it.
-            height, width = (max(LEAST, min(size, MOST)) for size in (form.height, form.width))
-            form = replace(form, height=height, width=width)
+        form = sized(font, self.places)
+        height, width = (max(LEAST, min(size, MOST)) for size in (form.height, form.width))
+        form = replace(form, height=height, width=width)
         record = variable.CreateFontIndirect(form)
-        if not self.as_windows:
-            self._fonts[result] = font
-            self._first[result] = record
+        self._fonts[result] = font
+        self._first[result] = record
         self._made(result, prepared, record)
 
     def fitting_font(self, borrows):
@@ -377,7 +344,7 @@ class Objects(RasterContext):
         """
         font = self._fonts.get(self._font) or stock_font(self._stock.get(self._font), self.units)
         own = self._font not in self._stock and self._font is not None
-        simple = sized(font, self.places, as_windows=self.as_windows) if own else font
+        simple = sized(font, self.places) if own else font
         lost = []
         form, along = font_form(font, simple, self._text_preparation(), self.places, lost.append, borrows)
         return form, along, lost
@@ -392,29 +359,23 @@ class Objects(RasterContext):
 
     def _apply_create_palette(self, call, prepared, result):
         palette = call.kwargs["palette"]
-        if self.as_windows:  # It is written when it is selected.
-            self._objects[result] = prepared
-            if prepared is not None:
-                self._unsized.append(prepared)
-            return
         entries = palette.entries if palette is not None else ()
         self._made(result, prepared, variable.CreatePalette(Palette(entries=entries)))
 
     def _apply_get_stock_object(self, call, prepared, result):
         self._objects[result] = prepared
         self._stock[result] = index = call.kwargs["index"]
-        if index in STOCK_FONTS and not self.as_windows:
+        if index in STOCK_FONTS:
             self._first[result] = variable.CreateFontIndirect(stock_font(index, self.units))
 
     def _stock_slot(self, index):
         """The slot of a stock object, which the file has to make as any other."""
         if index in self.slots:
             return self.slots[index]
-        if index == DEFAULT_PALETTE and fixed.SelectPalette not in self.unwritten:
+        if index == DEFAULT_PALETTE:
             record = self._default_palette_record()
         else:
-            stretch = self._outer_stretch if self.unwritten else self.places.stretch if self.as_windows else (1, 1)
-            record = stock_record(index, self.units, stretch, as_windows=self.as_windows)
+            record = stock_record(index, self.units)
         return None if record is None else self.slots.make(index, record)
 
     def _default_palette_record(self):
@@ -426,7 +387,7 @@ class Objects(RasterContext):
     def _apply_select_object(self, call, prepared, result):
         super()._apply_select_object(call, prepared, result)
         handle = call.kwargs["handle"]
-        if not self.as_windows and self.is_null_object(handle):
+        if self.is_null_object(handle):
             return  # What was selected before stays, as GDI couldn't make this one.
         slot = self._slot_of(handle)
         if slot is not None:
@@ -442,48 +403,10 @@ class Objects(RasterContext):
             self._shown = self._shown | {"font": self._first.get(handle)}
 
     def _apply_select_palette(self, call, prepared, result):
-        before, handle = self._state.palette, call.kwargs["handle"]
         super()._apply_select_palette(call, prepared, result)
-        if self.as_windows:
-            if not self._show_palette(handle) and not self.changes_palette:
-                self._state.palette = before  # The last one written isn't selected again, even after a RestoreDC.
-            return
-        slot = self._slot_of(handle)
+        slot = self._slot_of(call.kwargs["handle"])
         if slot is not None:
             self.write(fixed.SelectPalette(slot))
-
-    def _show_palette(self, handle):
-        """Windows makes a palette each time that it takes the place of another, and deletes that one.
-
-        It does nothing for the last one that it wrote.
-        """
-        key = None if self._stock.get(handle) == 15 else handle
-        if self.changes_palette or key == self._palette or self._objects.get(handle) is None:
-            return False
-        before, self._palette = self._palette, key
-        if key is None:
-            slot = self.slots.make(DEFAULT_PALETTE, self._default_palette_record())
-        elif key in self.slots:
-            slot = self.slots[key]
-        else:
-            slot = self.slots.make(
-                key, variable.CreatePalette(Palette(entries=self.written_entries(self._objects[handle])))
-            )
-        self.write(fixed.SelectPalette(slot))
-        old = self.slots.pop(15 if before is None else before, None)
-        if old is not None:
-            self.slots.free(old)
-        return True
-
-    def written_entries(self, palette):
-        entries = tuple(palette.entries)
-        if any(other is palette for other in self._unsized):
-            entries += (255, 255, 255, 0), (0, 0, 0, 0)  # For some reason, but not if its size has changed.
-        return entries
-
-    @property
-    def _palette_shown(self):
-        return not self.as_windows or self._state.palette is self._objects.get(self._palette)
 
     def _apply_realize_palette(self, call, prepared, result):
         self.write(fixed.RealizePalette())
@@ -491,14 +414,11 @@ class Objects(RasterContext):
     def _apply_set_palette_entries(self, call, prepared, result):
         super()._apply_set_palette_entries(call, prepared, result)
         update = call.kwargs["palette"]
-        if self._palette_shown:
-            self.write(variable.SetPalEntries(Palette(update.start, update.entries)))
+        self.write(variable.SetPalEntries(Palette(update.start, update.entries)))
 
     def _apply_resize_palette(self, call, prepared, result):
         super()._apply_resize_palette(call, prepared, result)
-        self._unsized = [palette for palette in self._unsized if palette is not self._state.palette]
-        if self._palette_shown:
-            self.write(fixed.ResizePalette(call.kwargs["count"]))
+        self.write(fixed.ResizePalette(call.kwargs["count"]))
 
     def _forget(self, handle):
         for known in (self._makers, self._first, self._pens, self._fonts):

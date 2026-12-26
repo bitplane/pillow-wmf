@@ -12,7 +12,7 @@ from ..emf.records import UnknownRecord as EmfUnknownRecord
 from ..emf.records import record_type as emf_record_type
 from ..emf.variable import ExtSelectClipRgn
 from ..gdi import Handle
-from .dual_canvas import Canvas, follow
+from .dual_canvas import Canvas
 from .dual_meta_regions import MetaRegions
 from .dual_refusals import NoRecords
 
@@ -40,8 +40,6 @@ class Program:
         if isinstance(record, EmfUnknownRecord):
             return record
         self.fallback.left = self.fallback.left.after(kind, record)
-        if self.fallback.as_windows:
-            follow(self.fallback.gdi, record)
         if kind == EmfRecordType.SAVEDC:
             self.saved.append((self.fallback.pen, self.fallback.brush))
         elif kind == EmfRecordType.RESTOREDC:

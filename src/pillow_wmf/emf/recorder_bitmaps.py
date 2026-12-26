@@ -12,17 +12,14 @@ from ..gdi import UnsupportedOperation
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping, enlarged, rounded
 from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
-from ..palette import rgb
 from ..transfer import device_band, is_monochrome
 from . import bitmaps, fixed
 from .bitmaps import offset_record
 from .dib import (
     DEFAULT_MEMORY_BITMAP,
-    DIB_PAL_INDICES,
     UnsizedLines,
     device_bitmap,
     dib_height,
-    info_depth,
     mask_bitmap,
     recorded_dib,
     source_rectangle,
@@ -82,7 +79,7 @@ def _copies_part(a, info: bytes) -> bool:
     return within and (a["width"], a["height"]) == (across, down) and min(across, down) > 0
 
 
-def _monochrome_blit(a, state, *, as_windows: bool) -> dict:
+def _monochrome_blit(a, state) -> dict:
     """The arguments of a transfer, with the bitmap that playback makes of a DIB with a black and white table.
 
     It takes the colours of the text and the background.
@@ -97,9 +94,6 @@ def _monochrome_blit(a, state, *, as_windows: bool) -> dict:
         return a
     data = a["source"].bitmap.data
     colours = state.text_color, state.background_color
-    if as_windows:  # A recording DC has no bitmap whose colours DIBINDEX could name.
-        given = state.foreground, state.background
-        colours = (colour if ref & 0x01000000 else rgb(ref) for colour, ref in zip(colours, given, strict=True))
     colours = map(state.palette.colorref, colours)
     entry = "3B" if layout.header_size == 12 else "3Bx"
     table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
@@ -200,7 +194,7 @@ class Bitmaps(Regions):
             values |= fields
             if block is None:
                 records = []  # It counts as drawn, but isn't recorded.
-            elif cls is bitmaps.AlphaBlend and extra["blend"] >> 24 == 1 and not self._as_windows:
+            elif cls is bitmaps.AlphaBlend and extra["blend"] >> 24 == 1:
                 block = without_masks(*block)
             blocks = (block, mask)
         elif mask is not None:  # MaskBlt keeps it, and the place of the source that it doesn't read.
@@ -253,14 +247,14 @@ class Bitmaps(Regions):
         self._record_legacy(self._record_dib_stretch_blt, a, state, records)
 
     def _record_dib_bit_blt(self, a, state, records):
-        a = _monochrome_blit(a, state, as_windows=self._as_windows)
+        a = _monochrome_blit(a, state)
         if from_wmf(a):
             self._record_dib_stretch_blt({**a, "src_width": a["width"], "src_height": a["height"]}, state, records)
             return
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_dib_stretch_blt(self, a, state, records):
-        a = _monochrome_blit(a, state, as_windows=self._as_windows)
+        a = _monochrome_blit(a, state)
         if from_wmf(a):
             # Windows plays it with StretchDIBits, which counts the rows from the bottom.
             src_y = abs(dib_height(a["source"].data) or 0) - a["src_y"] - a["src_height"]
@@ -331,7 +325,7 @@ class Bitmaps(Regions):
         lines = min([count, *((end - first) & 0xFFFFFFFF for end in ends)])
         if from_wmf(a):
             count = lines
-        info, bits, faults = recorded_dib(a["source"], usage, lines, compressed=self._as_windows)
+        info, bits, faults = recorded_dib(a["source"], usage, lines)
         if not lines:
             return
         if not isinstance(a["source"], PlayedSource):
@@ -341,7 +335,7 @@ class Bitmaps(Regions):
         x, y = state.mapping.device_point(a["x"], a["y"])  # Its size is in pixels.
         left, top, right, bottom = box_around(map(wrapped_point, ((x, y), (x + a["width"], y + a["height"]))))
         bounds = (left, top, right - 1, bottom - 1)
-        stops = {"size", "planes", "order"} | ({"file"} if not self.device.printer else set())
+        stops = {"size", "planes", "order"}
         self._transfer(
             bitmaps.SetDIBitsToDevice,
             None if faults & stops else bounds,
@@ -425,15 +419,11 @@ class Bitmaps(Regions):
         if uses_source(a["rop"]):
             if a["source"] is None or isinstance(a["source"], UnsizedLines):
                 return  # The call fails.
-            *block, faults = recorded_dib(a["source"], a["color_usage"], compressed=self._as_windows)
+            *block, faults = recorded_dib(a["source"], a["color_usage"])
             if not isinstance(a["source"], PlayedSource):
                 block = with_every_colour(a["source"], a["color_usage"], *block)
-            if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and info_depth(block[0]) in (1, 32):
-                faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
-        stops = {"size", "planes", "masks", "usage", "order", "file"}
+        stops = {"size", "planes", "masks", "usage", "order"}
         copies = _copies(a["rop"])
-        if copies and self.device.printer:
-            stops -= {"file"}
         if copies:  # GDI has SetDIBitsToDevice copy a part of the bitmap at its own size.
             stops -= {"masks"} if _copies_part(a, block[0]) else {"order"}
         mirrored = copies and not state.mapping.rotated

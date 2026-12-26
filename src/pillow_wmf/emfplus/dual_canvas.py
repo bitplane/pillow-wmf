@@ -1,7 +1,7 @@
 """The device context that the GDI records of a dual file draw on, and what all of its drawings use."""
 
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
 from itertools import groupby
@@ -10,13 +10,9 @@ from struct import unpack
 from ..budget import charge_canvas
 from ..constants import ALTERNATE, GM_ADVANCED, R2_COPYPEN, R2_NOP, SRCCOPY, WINDING
 from ..constants import HALFTONE as HALFTONE_MODE
-from ..emf import RecordType as EmfRecordType
-from ..emf.objects import region_rectangles
 from ..emf.recorder import BLACK_PEN, NULL_PEN, Recorder
-from ..emf.records import Record as EmfRecord
-from ..emf.records import record_type as emf_record_type
 from ..gdi import Handle, UnsupportedOperation
-from ..objects import BitmapData, RegionGeometry
+from ..objects import BitmapData
 from ..saving import AC_SRC_OVER_ALPHA
 from ..world import MWT_LEFTMULTIPLY
 from .areas import REACH, Area, Box
@@ -41,14 +37,12 @@ from .dual_compact import blended, half_transparent, pixel_parts
 from .dual_leftovers import KEEP_DESTINATION, WHITE, Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
-from .dual_refusals import NoRecords
 from .gradients import LinearGradient
 from .image_files import load_image
 from .images import Bitmap
 from .inks import NOTHING as NO_PIXELS
 from .inks import PatternInk
 from .outline import BEZIER, KIND, bounds, path_outline
-from .paths import Path
 from .pixels import PixelSource
 from .regions import Region, RegionNode
 from .single import IDENTITY, pixels_around
@@ -58,27 +52,6 @@ WHITE_BRUSH = 0
 UNPAINTED = 0x220326  # DSna, black where a mask is white.
 MASKED_BRUSH = 0xA000C9  # The brush where the picture is set, nothing elsewhere.
 # The methods behind the records of a program that say where what is drawn after them is.
-PLACING = {
-    EmfRecordType.ABORTPATH: "abort_path",
-    EmfRecordType.BEGINPATH: "begin_path",
-    EmfRecordType.ENDPATH: "end_path",
-    EmfRecordType.EXCLUDECLIPRECT: "exclude_clip_rect",
-    EmfRecordType.INTERSECTCLIPRECT: "intersect_clip_rect",
-    EmfRecordType.MODIFYWORLDTRANSFORM: "modify_world_transform",
-    EmfRecordType.OFFSETCLIPRGN: "offset_clip_region",
-    EmfRecordType.RESTOREDC: "restore_dc",
-    EmfRecordType.SAVEDC: "save_dc",
-    EmfRecordType.SCALEVIEWPORTEXTEX: "scale_viewport_extent",
-    EmfRecordType.SCALEWINDOWEXTEX: "scale_window_extent",
-    EmfRecordType.SETLAYOUT: "set_layout",
-    EmfRecordType.SETMAPMODE: "set_map_mode",
-    EmfRecordType.SETMETARGN: "set_meta_region",
-    EmfRecordType.SETVIEWPORTEXTEX: "set_viewport_extent",
-    EmfRecordType.SETVIEWPORTORGEX: "set_viewport_origin",
-    EmfRecordType.SETWINDOWEXTEX: "set_window_extent",
-    EmfRecordType.SETWINDOWORGEX: "set_window_origin",
-    EmfRecordType.SETWORLDTRANSFORM: "set_world_transform",
-}
 OPAQUE = 64
 PAPER = 0xFFFFFFFF
 SRCPAINT, SRCAND, SRCINVERT = 0x00EE0086, 0x008800C6, 0x00660046
@@ -100,30 +73,6 @@ def pattern_level(color: Paint) -> int:
     return (color >> 24) + 2 >> 2
 
 
-def follow(gdi: Recorder, record: EmfRecord) -> None:
-    """Change the state of a recorder as a record does that is not written with one of its methods.
-
-    The bounds of what is drawn after it depend on that where the program's state stays.
-    """
-    kind = emf_record_type(record)
-    if kind not in PLACING and kind != EmfRecordType.EXTSELECTCLIPRGN:
-        return
-    before, mode = len(gdi.records), gdi.mapping.graphics_mode
-    gdi.set_graphics_mode(GM_ADVANCED)
-    with suppress(ValueError):  # Of what GDI refuses, too.
-        if kind in PLACING:
-            arguments = {name: value for name, value in vars(record).items() if name != "trailing"}
-            getattr(gdi, PLACING[kind])(*arguments.values())
-        elif not record.region:
-            gdi.ext_select_clip_region(None, record.mode)
-        else:
-            region = gdi.create_region(RegionGeometry(region_rectangles(record.region)))
-            gdi.ext_select_clip_region(region, record.mode)
-            gdi.delete_object(region)
-    gdi.set_graphics_mode(mode)
-    del gdi.records[before:]
-
-
 class Canvas:
     """A ``Recorder`` with its state, clip and brushes, on which figures and pixels are drawn as GDI+ does."""
 
@@ -132,16 +81,13 @@ class Canvas:
         recorder: Recorder,
         surface: Box,
         load: Callable[[Bitmap], PixelSource | None] = load_image,
-        as_windows: bool = False,
     ):
-        self.gdi, self.as_windows = recorder, as_windows
+        self.gdi = recorder
         self.surface = surface
         self._load = load
         self.started = False
         self.within: Drawings | None = None  # The metafile whose drawings are recorded.
         self.saves = 0  # What restores the device context: more than one, if a metafile saves it again.
-        # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
-        self.clipped: tuple[Path, Region] | None = None
         self._brush: tuple[int, Handle] | None = None
         self._made = False
         self._pattern: tuple[int, Handle] | None = None
@@ -188,7 +134,6 @@ class Canvas:
         self._start()
         with self._clip(state, box):
             self._draw_pixels(rows, *box[:2], image=True)
-        self.clipped = None
         return tuple(self.gdi.records[before:])
 
     # The device context
@@ -197,20 +142,11 @@ class Canvas:
         if not self.started:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            undone = self.left.undone(self.as_windows, within=self.within is not None)
-            if self.as_windows:
-                for record in undone:
-                    follow(self.gdi, record)
-            self.gdi.records += undone
-            if self.within and not self.as_windows:
+            self.gdi.records += self.left.undone(within=self.within is not None)
+            if self.within:
                 self.within.gdi.undo()
             self.saves += 1
             self.started = True
-
-    @property
-    def kept(self) -> Leftovers:
-        """What the program left and `_start` does not undo, which GDI+ puts back whenever it has changed it."""
-        return self.left if self.as_windows else Leftovers()
 
     @contextmanager
     def _clip(self, state: State, box: Box, *, always: bool = False, end: Box | None = None) -> Iterator[None]:
@@ -252,22 +188,20 @@ class Canvas:
         match shape:
             case Tree(Region(nodes=(RegionNode(type=RegionNodeType.PATH, value=path),)), matrix, moves):
                 shape = Figures(path_outline(path), matrix, moves)
-        if area.bands is None and (self.as_windows or area.empty or not isinstance(shape, Figures)):
+        if area.bands is None and (area.empty or not isinstance(shape, Figures)):
             self.gdi.intersect_clip_rect(*area.box)
             return
         points = []
         if isinstance(shape, Figures):
             points = shape.points()
-        far = box is not None and not self.as_windows and any(abs(edge) > REACH for point in points for edge in point)
+        far = box is not None and any(abs(edge) > REACH for point in points for edge in point)
         if not isinstance(shape, Figures) or far:
             figures = area_figures(area & Area(box) if far or box is not None and endless(area) else area)
             with self._clip_path(False):
                 self._polygons(figures)
             return
         outline = replace(shape.outline, points=tuple(points))
-        scale = (
-            1 if self.as_windows else finest_scale(pixels_around(bounds(points, IDENTITY)))
-        )  # Windows writes whole pixels.
+        scale = finest_scale(pixels_around(bounds(points, IDENTITY)))  # Windows writes whole pixels.
         self._clip_lines(Lines.of(outline, IDENTITY, scale), scale)
 
     @contextmanager
@@ -303,7 +237,7 @@ class Canvas:
         try:
             yield
         finally:
-            self.gdi.set_polygon_fill_mode(self.kept.filling)
+            self.gdi.set_polygon_fill_mode(ALTERNATE)
 
     # Brushes
 
@@ -491,15 +425,13 @@ class Canvas:
         The dither of those that are not opaque begins at its column and row ``start``, None if that is unknown.
         """
         size = len(rows[0]), len(rows)
-        if not self.as_windows and place[2:] == size:
+        if place[2:] == size:
             self._draw_pixels(rows, *place[:2], image=image)
             return
-        if not self.as_windows and half_transparent(alpha_image(rows)):
+        if half_transparent(alpha_image(rows)):
             self._blend_pixels(rows, place, image=image)
             return
         self.gdi.set_stretch_mode(HALFTONE_MODE)
-        if self.as_windows:  # GDI+ sets it twice.
-            self.gdi.set_stretch_mode(HALFTONE_MODE)
         alphas = {pixel >> 24 for row in rows for pixel in row} if image else ()
         if alphas and min(alphas) >= 252 or opaque(rows):  # GDI+ takes a little less for all.
             self.gdi.stretch_dib(*place, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows, image=image))
@@ -507,8 +439,6 @@ class Canvas:
         if alphas and max(alphas) - min(alphas) < 4:
             self._stretch_evenly(size, place, pattern_level(max(alphas) << 24), color_bitmap(rows, image=True))
             return
-        if start is None and self.as_windows:
-            raise NoRecords("the dither of a cut image that GDI+ mirrors or turns")
         self._stretch_masked(*masked_bitmaps(rows, image=image, start=start or (0, 0)), place, size)
 
     def _stretch_masked(self, mask: BitmapData, colors: BitmapData, place: Box, size: tuple[int, int]) -> None:
@@ -538,7 +468,7 @@ class Canvas:
         paint the paper again. A window has black there, which would hide the
         page of the many pictures that begin with a transparent ``Clear``.
         """
-        if self.as_windows or not state.blend.copy:
+        if not state.blend.copy:
             return None
         return partial(on_screen, empty=PAPER if self._drawn(box) else 0)
 

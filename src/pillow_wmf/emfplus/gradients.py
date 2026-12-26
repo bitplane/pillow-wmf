@@ -217,15 +217,10 @@ class LinearGradient:
             for y in range(bottom - top)
         ]
 
-    def color(self, x: float, y: float, *, ended: bool = False) -> int:
-        """The colour of a point.
-
-        If ``ended``, it is the last colour and not the first where a repetition starts.
-        """
+    def color(self, x: float, y: float) -> int:
+        """The colour of a point."""
         across, down, offset = self.place
         at = rounded(x * across + y * down + offset)
-        if ended and at % (self.mask + 1 << 7) == 0:
-            at -= 1
         return self.colors[at >> 8 & self.mask]
 
     def strips(self, start: int, end: int, scale: int) -> list[int]:

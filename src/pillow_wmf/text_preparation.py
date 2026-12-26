@@ -7,7 +7,6 @@ from dataclasses import replace
 from itertools import chain
 
 from .bitmap_font import is_control
-from .borrowed_fonts import borrowed_fonts
 from .budget import charge_bitmap_work, hold_memory
 from .complex_text import ComplexRun, Strike, has_complex, lacking, takes_letters, takes_signs
 from .constants import (
@@ -21,7 +20,6 @@ from .constants import (
     ETO_RTLREADING,
     GM_ADVANCED,
     OPAQUE,
-    TA_CENTER,
     TEXT_OPTIONS,
 )
 from .dbcs import DecodedText, collapse_advances
@@ -216,10 +214,6 @@ class TextPreparation(LanguagePackText):
             or takes_letters(characters, request, face, self.fonts)
             or self._takes_default(characters, request, face)
         )
-        if self.borrowing and language_pack:
-            borrowed = borrowed_fonts(self, run, reversed_reading, analysed)
-            layout = replace(self, borrowing=False)._layout(args, alignment)
-            return replace(layout, borrowed=borrowed)
         if shaped:
             return self._complex_text(args, run, reversed_reading)
         if oriented and language_pack and self.measuring:
@@ -385,20 +379,18 @@ class TextPreparation(LanguagePackText):
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
         return replace(self, state=state, plain_face=strike.face)._layout(args, alignment)
 
-    def measure(self, args, *, as_windows=False, spaced=False):
+    def measure(self, args, *, spaced=False):
         """What a recording DC derives from text output.
 
         Returns the UTF-16 text, the logical advance of each character (the
         explicit advances when given, with ETO_PDY each followed by its rise),
         the exclusive device box the run covers, and the logical and 28.4
-        current position it leaves. With ``as_windows`` come the fonts that the
-        language pack makes for what the text's own lacks (``borrowed_fonts``).
-        ``spaced`` adds the character extra to explicit advances, as
+        current position it leaves. ``spaced`` adds the character extra to explicit advances, as
         GM_COMPATIBLE does: a replay doesn't know of it.
         """
         # The covered box is the opaque cell.
         state = replace(self.state, background_mode=OPAQUE)
-        layout, _ = replace(self, measuring=True, cutting=False, borrowing=as_windows, state=state).prepare(args)
+        layout, _ = replace(self, measuring=True, cutting=False, state=state).prepare(args)
         text, advances = args["text"], tuple(args.get("advances", ()))
         if isinstance(text, EncodedText):
             request = self._current_font()
@@ -434,32 +426,4 @@ class TextPreparation(LanguagePackText):
             low, high = ([limit(axis) for axis in (xs, ys)] for limit in (min, max))
             box = (*(math.floor(value) - wider for value in low), *(math.ceil(value) + wider for value in high))
         position, fixed_position = layout.position, layout.fixed_position
-        if as_windows and position is not None and layout.extents and not args.get("advances"):
-            position, fixed_position = self._recorded_end(
-                args, characters, position, fixed_position, layout.extents[-1]
-            )
-        return characters, advances, box, position, fixed_position, layout.borrowed
-
-    def _recorded_end(self, args, characters, end, fixed_end, length):
-        """Where a recording DC leaves the current position.
-
-        Plain outline text along an axis moves it by the whole width that is
-        reported, to a logical point. Other text ends where it does when drawn.
-        """
-        request, text_state = self._current_font(), self.state.text_state
-        face = self._resolve_font(request)
-        if (
-            not face.outline
-            or face.turned is not None
-            or request.escapement % 900
-            or (request.escapement - request.orientation) % 3600
-            or text_state.character_extra
-            or any(text_state.justification)
-            or self.alignment.horizontal == TA_CENTER
-            or has_complex(characters, face, False)
-        ):
-            return end, fixed_end
-        start = list(self._reference_point(args, True)[0])
-        axis = request.escapement // 900 % 2
-        start[axis] += math.copysign(length, end[axis] - start[axis])
-        return tuple(start), None
+        return characters, advances, box, position, fixed_position

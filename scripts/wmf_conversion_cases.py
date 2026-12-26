@@ -1,7 +1,6 @@
 """Compact EMFs for converting to WMF: each shows what becomes of one kind of record.
 
-``cases()`` gives (name, EMF bytes). ``probe-windows-wmf-conversion.py`` has
-GetWinMetaFileBits convert them, and the unit tests hold some of the answers.
+``cases()`` gives (name, EMF bytes).
 """
 
 import struct

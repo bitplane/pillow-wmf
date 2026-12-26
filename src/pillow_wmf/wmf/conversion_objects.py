@@ -9,7 +9,6 @@ from ..constants import (
     BLACK_PEN,
     BS_NULL,
     BS_SOLID,
-    DC_BRUSH,
     DC_PEN,
     DEVICE_DEFAULT_FONT,
     GM_ADVANCED,
@@ -27,7 +26,6 @@ from ..font_scaler import fix, whole_em
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
 from . import fixed, variable
-from .conversion_reach import low_word
 from .objects import Font
 
 CLOSE = Fraction(1, 100)  # How much of its width a letter may be off, to be hinted as in the EMF.
@@ -83,29 +81,24 @@ class Slots(dict):
         for key in [key for key in self if key == handle or isinstance(key, tuple) and key[0] == handle]:
             self.delete(key)
 
-    def forget_stock(self):
-        """Have stock objects made again, and leave those there are."""
-        for index in [key for key in self if isinstance(key, int)]:
-            del self[index]
 
-
-def stock_record(index, units, stretch, *, as_windows):
+def stock_record(index, units):
     """What makes an object that is the same as a stock object, or None if there is no such record."""
     if index in STOCK_PEN_COLORS:
         return fixed.CreatePenIndirect(PS_NULL if index == NULL_PEN else 0, 0, 0, STOCK_PEN_COLORS[index])
     if index == NULL_BRUSH:
         return fixed.CreateBrushIndirect(BS_NULL, 0, 0)
-    if index in STOCK_BRUSH_COLORS and not (index == DC_BRUSH and as_windows):
+    if index in STOCK_BRUSH_COLORS:
         return fixed.CreateBrushIndirect(BS_SOLID, STOCK_BRUSH_COLORS[index], 0)
     if index in STOCK_FONTS:
-        return variable.CreateFontIndirect(stock_font(index, units, stretch))
-    if index == DC_PEN and not as_windows:
+        return variable.CreateFontIndirect(stock_font(index, units))
+    if index == DC_PEN:
         return fixed.CreatePenIndirect(PS_SOLID, 0, 0, 0)
     return None
 
 
-def stock_font(index, units, stretch=(1, 1)):
-    """A stock font in the size that a WMF needs, made longer across and upright by a transform."""
+def stock_font(index, units):
+    """A stock font in the size that a WMF needs."""
     # DEFAULT_GUI_FONT, that of dialogs, isn't in the list.
     if index not in STOCK_FONTS:
         index = DEVICE_DEFAULT_FONT
@@ -116,16 +109,14 @@ def stock_font(index, units, stretch=(1, 1)):
         unit * pixels * their_size / (size * their_pixels or 1)
         for unit, pixels, size, their_pixels, their_size in zip(units.per_pixel, *mine, *theirs, strict=True)
     )
-    width, height = round_half_away(width * across * stretch[0]), round_half_away(height * down * stretch[1])
+    width, height = round_half_away(width * across), round_half_away(height * down)
     return Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
 
 
-def sized(font, places, *, as_windows):
+def sized(font, places):
     across, down = places.scales()
     height, width = round_half_away(font.height * down), round_half_away(font.width * across)
-    if as_windows:
-        height, width = low_word(height), low_word(width)
-    elif font.height and not height:
+    if font.height and not height:
         height = 1 if font.height > 0 else -1  # Zero is the default height.
     return replace(font, height=height, width=width)
 

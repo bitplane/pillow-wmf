@@ -5,7 +5,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import astuple, dataclass, replace
 from functools import partial
 from itertools import chain, pairwise
-from math import atan2, ceil, degrees, floor, hypot, inf
+from math import atan2, ceil, degrees, hypot, inf
 
 from ..constants import ETO_RTLREADING, GM_ADVANCED, SYSTEM_FONT, TA_BASELINE
 from ..emf.recorder import Recorder
@@ -17,7 +17,7 @@ from ..text import FontFace
 from ..world import MWT_LEFTMULTIPLY
 from . import aliased, drawing
 from .areas import Box
-from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
+from .brushes import Brush, HatchBrush, LinearGradientBrush, SolidBrush, TextureBrush
 from .constants import CombineMode, DriverStringOption, FontStyle, TextRenderingHint, UnitType
 from .driver_strings import placed_driver_string
 from .dual_bitmaps import on_paper
@@ -35,7 +35,7 @@ from .outline import Outline, bounds, polyline
 from .penstyle import PenStyle
 from .pixels import PixelSource
 from .scan import polygons
-from .single import IDENTITY, Matrix, PointF, f32, pixels_around, rounded
+from .single import IDENTITY, Matrix, PointF, pixels_around, rounded
 from .state import State
 from .string_layout import Rule
 from .table import ObjectTable
@@ -55,19 +55,6 @@ LARGE = 60  # The em of text whose bold letters are some pixels higher than Clea
 THIN = 1.5  # The pixels of strokes that need the hints of the font to look alike, and from less than one, to show.
 MIRRORED = Matrix(-1.0, 0.0, 0.0, 1.0)
 HALF_BACK = Matrix(1.0, 0.0, 0.0, 1.0, -0.5, -0.5)  # Shapes have the middle of a pixel where letters have its corner.
-
-
-def _text_color(brush: Brush) -> int:
-    """The one colour that text has in GDI."""
-    if isinstance(brush, SolidBrush):
-        return gdi_color(brush.color)
-    if isinstance(brush, HatchBrush):
-        return gdi_color(_mean(brush.foreground, brush.background))
-    if isinstance(brush, LinearGradientBrush):
-        return gdi_color(brush.colors[0])
-    if isinstance(brush, PathGradientBrush):
-        return gdi_color(_mean(brush.center_color, (*brush.surround_colors, 0xFFFFFFFF)[0]))
-    return 0x808080  # Whatever a texture is.
 
 
 def _colours(brush: Brush) -> tuple[int, ...]:
@@ -111,11 +98,6 @@ def _crooked(matrix: Matrix, units: int) -> int:
     wide, high = hypot(matrix.m11, matrix.m12) * units, hypot(matrix.m21, matrix.m22) * units
     lean = (matrix.m11 * matrix.m21 + matrix.m12 * matrix.m22) * units * units / wide
     return ceil(max(wide, high)) if max(abs(wide - high), abs(lean)) >= 0.5 else 0
-
-
-def _mean(one: int, other: int) -> int:
-    pairs = zip(one.to_bytes(4, "little"), other.to_bytes(4, "little"), strict=True)
-    return int.from_bytes(bytes(first + second + 1 >> 1 for first, second in pairs), "little")
 
 
 @dataclass(frozen=True)
@@ -177,36 +159,18 @@ class Texts(Strokes):
         surface: Box,
         engine: TextEngine,
         load: Callable[[Bitmap], PixelSource | None] = load_image,
-        as_windows: bool = False,
     ):
-        super().__init__(recorder, surface, load, as_windows)
+        super().__init__(recorder, surface, load)
         self.engine = engine
         self.shaper = Shaper(engine.fonts)
         self._characters: dict[int, tuple[FontFace, dict[int, str]]] = {}  # Those of glyphs, by the identity of a face.
         self._font: MadeFont | None = None
-        self._fonts: list[MadeFont | None] = []  # Those of the states around, which are saved.
         self.font = self.stock(SYSTEM_FONT)
-
-    def at_depth(self, depth: int) -> tuple:
-        """The records when the file itself saves or restores a state, so that this many are saved."""
-        before = len(self.gdi.records)
-        self._keep_font(depth)
-        return tuple(self.gdi.records[before:])
-
-    def _keep_font(self, depth: int) -> None:
-        """Go to the font of the state at this depth: each saved state has its own, which Windows deletes with it."""
-        while len(self._fonts) < depth:
-            self._fonts.append(self._font)
-            self._font = None
-        while len(self._fonts) > depth:
-            if self._font is not None:
-                self.gdi.delete_object(self._font[1])
-            self._font = self._fonts.pop()
 
     def _text(self, record: drawing.DrawString | drawing.DrawDriverString, state: State, objects: ObjectTable) -> None:
         if (brush := objects.brush(record)) is None or (font := objects.get(record.font, Font)) is None:
             return
-        if not self.as_windows and self._transparent(brush):
+        if self._transparent(brush):
             return
         coordinates, mode, boxed = state.coordinates, state.text, state
         device = coordinates.device
@@ -217,9 +181,7 @@ class Texts(Strokes):
 
             format = objects.get(record.format, StringFormat)
             characters = record.text
-            # Windows records a simple line with kerning, but draws it without.
-            simple = not self.as_windows
-            first, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple)
+            first, items, box = placed_string(self.engine, record, format, font, stage, mode, page)
             if box is not None:
                 clip = state.clip.set_rectangle(box, CombineMode.INTERSECT, coordinates.matrix)
                 boxed = replace(state, clip=clip)
@@ -250,11 +212,6 @@ class Texts(Strokes):
                 continue
             cells = self._cells(item, run.glyphs, points, string)
             family = self._family(item, first)
-            if self.as_windows:
-                if _fits(family, item.vertical):
-                    box, color = self._recorded_box(item, points), _text_color(brush)
-                    self._run(item, realization, run, points, box, string, family, color, mode, boxed)
-                continue
             if state.blend.copy and mode.smoothing is Smoothing.CLEAR_TYPE:
                 continue  # GDI+ draws no such text.
             within = state if boxed.clip.area.encloses(self._ink_box(item, realization)) else boxed
@@ -284,7 +241,7 @@ class Texts(Strokes):
 
     def _family(self, text: Text, first: Text | None) -> str:
         """The family that GDI is asked for: the file's own where that is missing, and GDI has the same one instead."""
-        if not self.as_windows and first is not None and text.face is first.face:
+        if first is not None and text.face is first.face:
             request = FontRequest(face_name=text.font.family.split("\0", 1)[0][:31], charset=1)
             fonts = self.engine.fonts
             if fonts.supplied_face(request) is None and fonts.resolve(request).family == text.face.family:
@@ -298,7 +255,7 @@ class Texts(Strokes):
         character has get ``NO_CHARACTER``.
         """
         fonts, face = self.engine.fonts, text.face
-        if self.as_windows or fonts.symbolic(face):
+        if fonts.symbolic(face):
             return None
         asked = text.font.family.split("\0", 1)[0]
         supplied = fonts.supplied_face(FontRequest(face_name=asked[:31], charset=1))
@@ -379,15 +336,14 @@ class Texts(Strokes):
         return result
 
     @staticmethod
-    def _advance(text: Text, index: int, mode: TextMode, turned: bool) -> int:
+    def _advance(text: Text, index: int, mode: TextMode) -> int:
         """How far a glyph goes in whole pixels, which GDI+ has from GDI's font of whole pixels if it fits text."""
         matrix = text.baseline
         wide = text.drawn_design_advance(index) * hypot(matrix.m11, matrix.m12)
         if not mode.fitted:
             return rounded(wide)
-        height, face = hypot(matrix.m21, matrix.m22) * text.face.units_per_em, text.face
-        em = rounded(height) * (face.units_per_em / (face.ascent + face.descent) if turned else 1)
-        return ceil(wide / height * em - 0.5) + text.bold
+        height = hypot(matrix.m21, matrix.m22) * text.face.units_per_em
+        return ceil(wide / height * rounded(height) - 0.5) + text.bold
 
     @staticmethod
     def _cells(text: Text, glyphs: Sequence[int], points: Sequence[PointF], characters: bool) -> Box:
@@ -422,25 +378,6 @@ class Texts(Strokes):
         return _pixels_of(corners or [(0, 0)])
 
     @staticmethod
-    def _recorded_box(text: Text, points: Sequence[PointF]) -> Box:
-        """The ink of glyphs that stand at some pixels, as Windows takes it to tell whether a clip cuts any off.
-
-        It takes upright glyphs as they are before it turns them.
-        """
-        matrix, face = text.turned, text.face
-        if text.upright:
-            whole = text.stage.matrix.times(text.size / face.units_per_em)
-            matrix = Matrix(whole.m11, whole.m12, whole.m21, whole.m22)
-        corners = [
-            corner
-            for index, point in zip(text.glyphs, points, strict=False)
-            if index in face.ink_spans
-            for corner in _corners(matrix, point, face.ink_spans[index], face.ink_heights[index])
-        ]
-        (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners or points, strict=True))
-        return rounded(left), rounded(top), rounded(right), rounded(bottom)
-
-    @staticmethod
     def _drawn_origins(text: Text, realization: Realization, place: Matrix | None) -> dict[int, PointF]:
         """Where the glyphs begin that GDI+ draws, by their places in the run."""
         points = _origins(text, realization)
@@ -468,42 +405,33 @@ class Texts(Strokes):
         """
         matrix, place, units = _along(text), None, text.face.units_per_em
         area = _area(matrix)
-        # GDI+ writes a font with a positive height for mirrored text, which GDI turns and doesn't mirror.
-        turned, leaning = area < 0 and self.as_windows, False
-        if turned and text.upright:
-            matrix = Matrix(-matrix.m11, -matrix.m12, -matrix.m21, -matrix.m22)
-        elif not self.as_windows:
-            if leaning := text.italic and not text.face.truetype and not text.upright:
-                # GDI makes PostScript letters lean less.
-                lean = OBLIQUE / 0x10000
-                down = matrix.m21 - lean * matrix.m11, matrix.m22 - lean * matrix.m12
-                matrix = Matrix(matrix.m11, matrix.m12, *down)
-            em = _crooked(matrix, units)
-            if not em and not text.upright and (_size(text) < TINY or not self._square()):
-                em = ceil(_size(text))
-            if em:
-                em *= SCALE  # For the places of small letters.
-                place, matrix = matrix.times(units / em), Matrix(em / units, 0.0, 0.0, em / units)
-            elif area < 0:
-                place, matrix = MIRRORED, matrix @ MIRRORED
-            if place is not None:
-                points, area = place.inverse().transform(points), _area(matrix)
+        if leaning := text.italic and not text.face.truetype and not text.upright:
+            # GDI makes PostScript letters lean less.
+            lean = OBLIQUE / 0x10000
+            down = matrix.m21 - lean * matrix.m11, matrix.m22 - lean * matrix.m12
+            matrix = Matrix(matrix.m11, matrix.m12, *down)
+        em = _crooked(matrix, units)
+        if not em and not text.upright and (_size(text) < TINY or not self._square()):
+            em = ceil(_size(text))
+        if em:
+            em *= SCALE  # For the places of small letters.
+            place, matrix = matrix.times(units / em), Matrix(em / units, 0.0, 0.0, em / units)
+        elif area < 0:
+            place, matrix = MIRRORED, matrix @ MIRRORED
+        if place is not None:
+            points, area = place.inverse().transform(points), _area(matrix)
         angle = rounded(-degrees(atan2(matrix.m12, matrix.m11)) * 10) % 3600
         # A style that the fonts can't have is not asked of GDI, which would make it.
         style, member = text.font.style, text.face.member
-        wider = text.wider if self.as_windows else text.bold
-        heavy = style & FontStyle.BOLD and (wider or member is not None and member.weight > MEDIUM)
-        if self.as_windows:
-            sloped = style & FontStyle.ITALIC and not (style & FontStyle.BOLD and text.italic and not text.bold)
-        else:
-            sloped = style & FontStyle.ITALIC and (text.italic and not leaning or text.face.italic)
+        heavy = style & FontStyle.BOLD and (text.bold or member is not None and member.weight > MEDIUM)
+        sloped = style & FontStyle.ITALIC and (text.italic and not leaning or text.face.italic)
         across = (matrix.m21, matrix.m22) if text.upright else (matrix.m11, matrix.m12)
         height = abs(area) / hypot(*across) * units
         quality = TEXT_QUALITY.get(mode.hint, 3)
-        if quality in (0, 5) and text.bold and _size(text) >= LARGE and not self.as_windows:
+        if quality in (0, 5) and text.bold and _size(text) >= LARGE:
             quality = 4  # Large letters that GDI makes bold come out lower with ClearType.
         request = FontRequest(
-            height=floor(f32(height + 0.5)) if turned else -rounded(height),
+            height=-rounded(height),
             escapement=angle,
             orientation=angle,
             weight=700 if heavy else 400,
@@ -513,17 +441,15 @@ class Texts(Strokes):
             quality=quality,
             face_name="@" * text.upright + family,
         )
-        alone = text.vertical or string and (turned or matrix.m11 < 0)
+        alone = text.vertical or string and matrix.m11 < 0
         if place in (None, MIRRORED):
             # Windows keeps a level driver string together, though the font goes on along its own line.
-            alone = alone or not state.coordinates.matrix.simple or bool(angle) and not self.as_windows
-            wide = {index: self._advance(text, index, mode, turned) for index in {*run.glyphs}}
+            alone = alone or not state.coordinates.matrix.simple or bool(angle)
+            wide = {index: self._advance(text, index, mode) for index in {*run.glyphs}}
         else:
             wide = {index: rounded(text.drawn_design_advance(index) * matrix.m11) for index in {*run.glyphs}}
         lines = partial(self._lines, run, points, string, wide, alone=alone, backward=text.backward)
-        if self.as_windows:
-            lines = partial(lines, shared=string and text.upright, leftward=True)
-        if run.characters is not None and not self.as_windows and not text.upright:
+        if run.characters is not None and not text.upright:
             drawn = self._drawn_origins(text, realization, place)
             firsts = {start: first for first, _, start, _ in run.pieces()}
 
@@ -554,13 +480,9 @@ class Texts(Strokes):
         gdi.set_background_mode(1)
         gdi.set_text_color(color)
         gdi.set_text_alignment(TA_BASELINE)
-        if self.as_windows:
-            # Windows makes one again for another size, even if it comes to the same request, but not for another hint.
-            self._select_font(request, (replace(request, quality=0), text.size))
         with self._clip(state, cells), self._placed(place) if place is not None else nullcontext():
-            if not self.as_windows:
-                # LibreOffice scales a font by the transform with which it is made.
-                self._select_font(request, (request, place))
+            # LibreOffice scales a font by the transform with which it is made.
+            self._select_font(request, (request, place))
             for first, last, x, y, steps in lines(shapes):
                 options = ETO_RTLREADING if text.backward else 0
                 gdi.ext_text_out(x, y, run.part(first, last), options, None, steps)
@@ -584,15 +506,13 @@ class Texts(Strokes):
         *,
         alone: bool,
         backward: bool,
-        shared: bool = False,
-        leftward: bool = False,
         words: bool = False,
         cuts: Set[int] = frozenset(),
     ) -> Iterator[tuple[int, int, int, int, tuple[int, ...]]]:
         """What of a run goes into a record: from a character to another, where, and how far each goes.
 
-        Windows writes a step to the left (``leftward``) as one to the right. Or else another record begins there, as
-        one does before the glyphs at the ``cuts``.
+        Another begins where a step goes to the left, which Windows writes as one to the right, and before the glyphs
+        at the ``cuts``.
         """
         pieces = run.pieces()
         places = [points[first] for first, *_ in pieces]
@@ -601,11 +521,9 @@ class Texts(Strokes):
             places = [points[last - 1] for _, last, *_ in pieces]
         whole = [(rounded(x), rounded(y)) for x, y in places]
         steps = [rounded(x1 - x0) for (x0, _), (x1, _) in pairwise(places)]
-        turns = {at for at, step in enumerate(steps, 1) if step < 0} if not (leftward or backward) else ()
+        turns = {at for at, step in enumerate(steps, 1) if step < 0} if not backward else ()
         steps = [0 if at in turns else abs(step) for at, step in enumerate(steps, 1)]
         own = [sum(wide[index] for index in run.glyphs[first:last]) for first, last, *_ in pieces]
-        if shared:  # GDI+ divides what a piece of upright text takes among its glyphs, and then goes that far once.
-            own = [rounded(width / (last - first)) for width, (first, last, *_) in zip(own, pieces, strict=True)]
         level = len({rounded(y) for _, y in points}) == 1
         apart = alone or (string and not level)
         if alone and (string or run.characters is None):

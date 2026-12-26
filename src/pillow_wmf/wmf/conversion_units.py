@@ -13,7 +13,6 @@ from ..geometry import DevicePath
 from ..mapping import Mapping, round_half_away
 from ..mapping import fixed as sixteenths
 from ..numeric import float32
-from ..world import multiply
 from . import fixed
 
 HAIRLINE = 24  # Sixteenths of a pixel from which on GDI draws lines wider than one.
@@ -27,43 +26,26 @@ FINEST = 32  # Units of a pixel. Drawing itself places points to 1/16 of one.
 class Units:
     """The numbers of the WMF, for places in pixels."""
 
-    def __init__(self, mode, device, header, *, as_windows, fineness, origin=(0, 0)):
+    def __init__(self, mode, device, header, *, fineness, origin=(0, 0)):
         self.device = device
         self.origin = origin  # The pixel of the device that the WMF counts from.
-        self.nearest = round_half_away if as_windows else lambda value: floor(value + 0.5)
+        self.nearest = lambda value: floor(value + 0.5)
         self.source_device = header.device, header.millimetres  # The device that the EMF was made for.
         self.mode = mode
         self.page = None
         self.fineness = fineness  # How many units a pixel has where the page doesn't say it.
         self.screen = device  # Where the drawing takes place.
-        self.ahead = None  # How many units a pixel of that is for points and boxes.
         # How many pixels of the EMF's device one of this device is, across and upright.
         self.shown = tuple(1 / scale for scale in device_scales(*self.source_device, device))
         if MM_TEXT < mode < MM_ISOTROPIC:
             window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
             self.page = Mapping(mode=mode, window_extent=window, viewport_extent=viewport, device=device)
-        elif as_windows and self.source_device != (device.pixels, device.millimetres):
-            # Windows draws on the device that the EMF was made for. It only takes points and boxes straight to the
-            # other device.
-            self.screen = replace(device, pixels=header.device, millimetres=header.millimetres, dpi=None)
-            self.ahead = device_scales(*self.source_device, device)
 
     def unit(self, x, y):
         """A pixel of the device in the units of the WMF."""
-        if self.ahead is not None:  # In 28.4 numbers first.
-            return tuple(
-                floor(value * scale * 16 + Fraction(1, 2)) + 8 >> 4
-                for value, scale in zip((x, y), self.ahead, strict=True)
-            )
         if self.page is None:
             return x * self.fineness, y * self.fineness
         return self.page.device_logical_point(x, y)
-
-    def direct(self, x, y):
-        """A pixel that Windows takes straight to the device of the WMF."""
-        if self.ahead is None:
-            return self.unit(x, y)
-        return tuple(floor(value * scale + Fraction(1, 2)) for value, scale in zip((x, y), self.ahead, strict=True))
 
     def fixed(self, point):
         """A 28.4 point in the finer units of a page. They are rounded down, so that they stay on their pixel."""
@@ -92,8 +74,6 @@ class Units:
     @property
     def per_pixel(self):
         """How many units of the WMF a pixel is across and upright."""
-        if self.ahead is not None:
-            return tuple(self.ahead)
         if self.page is None:
             return Fraction(self.fineness), Fraction(self.fineness)
         extents = zip(self.page.window_extent, self.page.viewport_extent, strict=True)
@@ -116,7 +96,7 @@ class Units:
         left, top = (int(edge + Fraction(1, 2)) for edge in (min(left, right), min(top, bottom)))
         return left, top, left + width, top + height
 
-    def frame(self, header, *, as_windows=False):
+    def frame(self, header):
         """The records that all others stand on. Windows writes the size in pixels, whatever the units of the page are."""
         left, top, right, bottom = self.edges(header)
         scale = self.fineness
@@ -129,11 +109,10 @@ class Units:
             x, y = (int(edge * scale + Fraction(1, 2)) for edge in (left, top))
         else:
             x, y = self.page.fixed_logical_point(*(floor(edge * 16) for edge in (left, top)))
-            if not as_windows:
-                width, height = (
-                    round_half_away(Fraction(size * window, viewport))
-                    for size, window, viewport in zip((right - left, bottom - top), *self.page.extents, strict=True)
-                )
+            width, height = (
+                round_half_away(Fraction(size * window, viewport))
+                for size, window, viewport in zip((right - left, bottom - top), *self.page.extents, strict=True)
+            )
         if max(map(abs, (x, y, width, height))) > 0x7FFF:
             raise UnsupportedOperation(f"A WMF has no window as large as the frame of this EMF: {width} x {height}")
         return (
@@ -152,11 +131,7 @@ class Places:
     @property
     def far(self):
         """The transform to the device of the WMF, where that is another one."""
-        if self.units.ahead is None:
-            return self.mapping
-        across, down = map(float32, self.units.ahead)
-        world = multiply(self.mapping.world, (across, 0.0, 0.0, down, 0.0, 0.0), checked=False)
-        return replace(self.mapping, world=world)
+        return self.mapping
 
     def point(self, x, y, mapping=None):
         m11, m12, m21, m22, dx, dy = (mapping or self.mapping).device_world
@@ -176,8 +151,6 @@ class Places:
     def at(self, x, y):
         if self.units.fineness > 1:
             return self.units.fixed(self.mapping.fixed_point(x, y))
-        if self.units.ahead is not None:
-            return self.far_pixel(x, y)
         if self.units.page is None or self.unscaled:
             return self.units.unit(*self.pixel(x, y))
         return self.units.page.fixed_logical_point(*self.mapping.fixed_point(x, y))
@@ -208,7 +181,7 @@ class Places:
         if self.units.fineness > 1:
             return self.units.fixed(point)
         if self.unscaled:
-            return self.units.direct(*(value + 8 >> 4 for value in point))
+            return self.units.unit(*(value + 8 >> 4 for value in point))
         return self.at(*self.mapping.fixed_logical_point(*point))
 
     def end(self, point):
@@ -262,7 +235,7 @@ class Places:
         """How much longer the transform makes something across and something upright."""
         m11, m12, m21, m22 = self.far.device_world[:4]
         scales = hypot(m11, m12), hypot(m21, m22)
-        units = self.units.per_pixel if self.units.ahead is None else (1, 1)
+        units = self.units.per_pixel
         return tuple(
             Fraction(scale if isfinite(scale) else 0) * unit for scale, unit in zip(scales, units, strict=True)
         )
@@ -293,8 +266,6 @@ class Places:
             return {"left": left, "top": top, "right": right, "bottom": bottom}
         corners = self.far_pixel(a["left"], a["top"]), self.far_pixel(a["right"], a["bottom"])
         (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
-        if self.units.ahead is not None:
-            return {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
         left, top = self.units.unit(left, top)
         right, bottom = self.units.unit(right + 1, bottom + 1)
         return {"left": left, "top": top, "right": right, "bottom": bottom}

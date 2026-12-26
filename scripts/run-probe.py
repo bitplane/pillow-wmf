@@ -102,7 +102,6 @@ PROBES = {
             "missing-hangul": ("--hangul",),
         },
     ),
-    **_family("probe-windows-helper-fonts.py", "helper-fonts", {"helper-fonts": ()}),
     **_family("probe-windows-letter-sizes.py", "letter-sizes", {"letter-sizes": (), "letter-pages": ("--pages",)}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),
     **_family(
@@ -246,12 +245,6 @@ PROBES = {
     "emf-system": Probe("probe-windows-emf-system.py", ("--output", "emf-system"), "emf-system"),
     "opengl": Probe("probe-windows-opengl.py", ("--output", "opengl"), "opengl"),
     "face-metrics": Probe("probe-windows-face-metrics.py", output="face-metrics"),
-    **_family("probe-windows-wmf-conversion.py", "wmf-conversion", {"wmf-conversion": ()}),
-    "wmf-conversion-limits": Probe(
-        "probe-windows-wmf-conversion.py",
-        ("--output", "wmf-conversion-limits", "--limits"),
-        "wmf-conversion-limits",
-    ),
     "wmf-to-emf": Probe("probe-windows-wmf-to-emf.py", output="wmf-to-emf"),
     "wmf-to-emf-edges": Probe(
         "probe-windows-wmf-to-emf.py",

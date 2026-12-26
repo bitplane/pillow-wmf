@@ -1,7 +1,8 @@
 """What is recorded of calls with damaged bitmaps, objects that could not be made and coordinates at the ends of their
 range: of ``scripts/damaged_recording_cases.py``.
 
-``damaged_calls.json.gz`` holds the records that Windows made of them, by the kind of the recording and the case.
+``damaged_calls.json.gz`` holds the records that Windows made of them, by the kind of the recording and the case. Those
+of which ours differ on purpose are not in it.
 """
 
 import gzip
@@ -25,7 +26,7 @@ from pillow_wmf.wmf import Recorder as WmfRecorder
 SCRIPT = runpy.run_path(str(Path(__file__).parents[3] / "scripts/damaged_recording_cases.py"))
 PLAYED = dict(SCRIPT["played"]())
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("damaged_calls.json.gz").read_bytes()))
-RECORDERS = {"emf": lambda: Recorder(fonts=FONTS, as_windows=True), "wmf": lambda: WmfRecorder(as_windows=True)}
+RECORDERS = {"emf": lambda: Recorder(fonts=FONTS), "wmf": lambda: WmfRecorder()}
 # Bitmaps that are no valid DIBs, of which some calls are recorded otherwise than by Windows, and on purpose.
 UNSOUND = {
     *("header-0", "header-8", "header-16", "header-41", "header-249", "header-truncated"),
@@ -119,16 +120,7 @@ def test_playing_damaged_records_records_what_windows_records(kind):
     assert not different
 
 
-def test_calls_far_out_are_recorded_as_windows_records_them():
-    different = [
-        name
-        for name, records in NATIVE["far"].items()
-        if defined("emf", perform(RECORDERS["emf"](), name).to_bytes()) != bytes.fromhex(records)
-    ]
-    assert not different
-
-
-def test_by_default_a_recording_far_out_has_a_frame_that_plays():
+def test_a_recording_far_out_is_that_of_windows_with_a_frame_that_plays():
     """Windows' wraps from 21,474,837 pixels on, which can turn it over. Nothing else differs."""
     reversed_on_windows = 0
     for name, records in NATIVE["far"].items():
@@ -192,12 +184,23 @@ def test_sound_bitmaps_are_recorded_as_windows_records_them():
     different = {
         (kind, name) for kind, name in given if name not in NATIVE[kind] and name.rpartition(" ")[2] not in UNSOUND
     }
-    different.remove(("wmf", "wmf pattern_brush valid-8"))  # Of a device's bitmap that no display has.
-    assert {name for _, name in different if "set_dib_to_device" not in name} == {
-        "emf pen usage-2",
-        "emf pen-pt usage-2",
+    calls = {(kind, name.removeprefix("emf ").partition(" ")[0]) for kind, name in different}
+    assert calls == {
+        ("emf", "set_dib_to_device"),
+        ("emf", "set_dib_to_device-band"),
+        ("emf", "pen"),
+        ("emf", "pen-pt"),
+        ("wmf", "bit_blt"),
+        ("wmf", "stretch_blt"),
+        ("wmf", "stretch_dib"),
+        ("wmf", "stretch_dib-patcopy"),
+        ("wmf", "set_dib_to_device"),
+        ("wmf", "set_dib_to_device-band"),
+        ("wmf", "wmf"),  # A pattern of a device's bitmap that no display has.
+        ("called wmf", "stretch_dib"),
+        ("called wmf", "stretch_dib-patcopy"),
+        ("called wmf", "set_dib_to_device-band"),
     }
-    assert {kind for kind, _ in different} == {"emf"}
 
 
 def test_a_played_set_dib_to_device_keeps_its_bitmap():
