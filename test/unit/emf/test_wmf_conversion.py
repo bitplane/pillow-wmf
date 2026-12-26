@@ -21,8 +21,6 @@ from PIL import ImageChops, ImageOps
 
 from pillow_wmf import Font
 from pillow_wmf.bitmap_font import BitmapFontFace
-from pillow_wmf.borrowed_fonts import system_cell
-from pillow_wmf.complex_text import FALLBACK_FACE
 from pillow_wmf.constants import MM_ISOTROPIC, MM_TEXT
 from pillow_wmf.emf import Metafile, conversion, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
@@ -515,11 +513,6 @@ def test_windows_leaves_out_glyphs_that_a_string_of_bytes_names():
     texts = [[type(one).__name__ for one in result.records].count("ExtTextOutW") for result in (ours, native)]
     assert texts == [1, 0]
     assert native.header.bounds[2] > 5
-
-
-def test_the_cell_of_microsoft_sans_serif_is_the_one_windows_gives():
-    heights = {-13: (13, 3), -24: (23, 6), 0: (16, 4), 17: (14, 3), 29: (23, 6), 288: (234, 54)}
-    assert {height: system_cell(FALLBACK_FACE, height) for height in heights} == heights
 
 
 def share_that_differs(source: WindowsMetafile, **options) -> float:

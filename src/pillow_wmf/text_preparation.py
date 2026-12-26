@@ -217,7 +217,7 @@ class TextPreparation(LanguagePackText):
             or self._takes_default(characters, request, face)
         )
         if self.borrowing and language_pack:
-            borrowed = borrowed_fonts(self, run, reversed_reading, analysed, shaped)
+            borrowed = borrowed_fonts(self, run, reversed_reading, analysed)
             layout = replace(self, borrowing=False)._layout(args, alignment)
             return replace(layout, borrowed=borrowed)
         if shaped:
