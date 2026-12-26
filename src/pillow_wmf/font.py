@@ -17,6 +17,7 @@ import freetype as ft
 
 from .binary import FormatError
 from .budget import recall
+from .components import offset_grids
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_family import FontNames, family_name
 from .font_queries import answering
@@ -927,6 +928,7 @@ class FontFace:
                 compatible=not size.natural_widths,
                 symmetric=cleartype_rows > 1,
                 bold=size.bold and size.smoothing == "cleartype",
+                grids=offset_grids((1, 0, int(size.italic), 1), cleartype=size.smoothing == "cleartype"),
                 large=size.bold and size.smoothing == "cleartype" and whole > 50,
             )
             with FREETYPE:

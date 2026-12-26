@@ -273,7 +273,13 @@ class GlyphSource(OutlineFont):
             return None
         xx, xy, _, yy = self.em
         on_side = not (xx or yy)
-        return self.programs(smoothing="cleartype", stretched=False, rotated=bool(xx and xy), vertical=on_side)
+        return self.programs(
+            smoothing="cleartype",
+            stretched=False,
+            rotated=bool(xx and xy),
+            vertical=on_side,
+            grids=self._offset_grids(self.em),
+        )
 
     def _offset_grids(self, turn) -> tuple[int, int]:
         # However the letters are turned, their parts go where they do in level text.

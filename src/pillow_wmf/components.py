@@ -109,11 +109,18 @@ def _hypotenuse(a, b) -> int:
 
 def _components(data: bytes) -> tuple[tuple[Component, ...], int]:
     """The components of a composite glyph's data, and where they end; none for a simple glyph or damaged data."""
+    components, starts = component_places(data)
+    return components, starts[-1]
+
+
+def component_places(data: bytes) -> tuple[tuple[Component, ...], tuple[int, ...]]:
+    """The components of a composite glyph's data as for ``_components``, and where each begins and the last ends."""
     if len(data) < 10 or struct.unpack_from(">h", data)[0] >= 0:
-        return (), 0
-    components, at, flags = [], 10, MORE
+        return (), (0,)
+    components, starts, at, flags = [], [], 10, MORE
     try:
         while flags & MORE:
+            starts.append(at)
             flags, glyph = struct.unpack_from(">HH", data, at)
             at += 4
             xy = flags & ARGS_ARE_XY
@@ -134,8 +141,36 @@ def _components(data: bytes) -> tuple[tuple[Component, ...], int]:
                 transform, at = tuple(value * 4 for value in struct.unpack_from(">4h", data, at)), at + 8
             components.append(Component(glyph, flags, arguments, transform))
     except struct.error:
-        return (), 0
-    return tuple(components), at
+        return (), (0,)
+    return tuple(components), (*starts, at)
+
+
+def holding(composites: "Composites", glyphs: list[bytes]) -> tuple[dict[int, bytes], list[bytes], list[tuple]]:
+    """A font's composite glyphs with each part whose offset is to be rounded in a glyph of its own, which holds it.
+
+    The composites that change, by their index; the new glyphs up to their programs, which come after the font's own
+    glyphs; and for each of these the offset in font units, and how many contours and points it has. FreeType rounds
+    none of these offsets, and the programs can.
+    """
+    changed, holders, held = {}, [], []
+    for index, data in enumerate(glyphs):
+        components, starts = component_places(data)
+        parts = []
+        for component, start, end in zip(components, starts, starts[1:], strict=False):
+            part, flags = data[start:end], component.flags
+            offset = component.offset()
+            if flags & ARGS_ARE_XY and flags & ROUND_XY and any(offset):
+                number = len(glyphs) + len(holders)
+                kept = flags & ~(MORE | ROUND_XY) | INSTRUCTIONS
+                holders.append(data[:10] + struct.pack(">H", kept) + part[2:])
+                held.append((offset, *composites.size(component.glyph)))
+                part = struct.pack(">HHxx", flags & (MORE | INSTRUCTIONS | METRICS) | ARGS_ARE_XY, number & 0xFFFF)
+            parts.append(part)
+        if any(part != data[start:end] for part, start, end in zip(parts, starts, starts[1:], strict=False)):
+            changed[index] = data[:10] + b"".join(parts) + data[starts[-1] :]
+    if len(glyphs) + len(holders) > 0xFFFF:
+        return {}, [], []
+    return changed, holders, held
 
 
 def glyph_program(data: bytes) -> tuple[int, int]:

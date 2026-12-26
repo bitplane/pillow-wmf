@@ -200,7 +200,24 @@ def _kind(opcode):
     return 0x68 if 0x68 <= opcode < 0x6C else opcode
 
 
-def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variable, widened=0):
+def _rounding(offset, steps, contours, control):
+    """The program of a glyph that holds a part of another: it rounds the part's offset, in font units, to so many
+    64ths of a pixel across and up, or to whole ones without smoothing. ``control`` is the number of a control value that is free for that.
+
+    Shifting contours by how far a point of the twilight zone has moved takes no more than one number for each.
+    """
+    text = ""
+    for axis, units, step in zip((1, 0), offset, steps, strict=True):
+        finer = f"PUSH[] CLEARTYPE RS[] IF[] PUSH[] {64 * 64 // step} ELSE[] PUSH[] 64 EIF[]"
+        text += f"""SVTCA[{axis}] PUSH[] {control} {units} WCVTF[] PUSH[] {control} RCVT[] DUP[]
+            {finer} MUL[] PUSH[] 32 ADD[] FLOOR[] {finer} DIV[] SWAP[] SUB[]
+            PUSH[] 0 SZP2[] PUSH[] SCRATCH 0 SCFS[] PUSH[] SCRATCH SWAP[] SHPIX[]
+            PUSH[] 0 SZP0[] PUSH[] SCRATCH SRP1[] PUSH[] 1 SZP2[] """
+        text += "".join(f"PUSH[] {contour} SHC[1] " for contour in range(contours))
+    return text
+
+
+def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variable, widened=0, held=(), control=0):
     """The ``programs`` by table and the ``glyphs``' as they are to run, and how many IDEFs are new.
 
     Each of the ``glyphs`` is a program and how many points it is for.
@@ -214,6 +231,9 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     letters apart, but they differ in more than that, and what counts for Windows may be something else in them.
 
     ``widened`` is by how much of the em simulated bold widens letters before their instructions run, if it does.
+
+    ``held`` are the parts of other glyphs that need a program to round where they are: how many points each has, and
+    the arguments of ``_rounding`` before ``control``. Their programs come after those of the ``glyphs``.
     """
     fpgm = programs.get("fpgm", b"")
     programs = {tag: pieces(code) for tag, code in programs.items()}
@@ -289,4 +309,8 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
         counts[points] + bytes((starts_reading if reads else starts,)) + _joined(parts, table)
         for (parts, points), reads in zip(glyphs, reading, strict=True)
     ]
+    for points, *placing in held:
+        codes.append(
+            assembled(f"PUSH[] {min(points, 0x7FFF)}") + bytes((starts,)) + assembled(_rounding(*placing, control))
+        )
     return changed, codes, len(definitions)

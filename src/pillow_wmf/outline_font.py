@@ -165,7 +165,8 @@ class OutlineFont:
     def _loaded_outline(self, index):
         """The glyph drawn, and its outline in font units, which the face holds until it loads another."""
         face = self._ft_face()
-        if not 0 <= index < face.num_glyphs:
+        # The copy of a font that ClearType uses may have more glyphs than the font.
+        if not 0 <= index < (self.composites.count if self.composites else face.num_glyphs):
             index = 0
         try:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
