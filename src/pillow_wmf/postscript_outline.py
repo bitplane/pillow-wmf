@@ -42,7 +42,7 @@ def _strayed(size) -> float:
     unsmoothed letters alike."""
     if size < SMALL:
         return 0.52 + 0.00875 * float(size)
-    return min(0.22 + 0.00875 * float(size), 4.5) if size >= LARGE else 0.59
+    return min(0.22 + 0.00875 * float(size), 4.5) if size >= LARGE else 0.588
 
 
 def _halved(arc, stray, middle_of=_middle, depth=0):
@@ -97,8 +97,8 @@ def reaches_a_row(heights, scale) -> bool:
 
 def bent_lines(contour, size):
     """A contour of (point, on-curve) pairs in 64ths of a sample, y down, whose cubic arcs GDI+ draws as lines, in
-    letters ``size`` samples high. It does so as GDI does, but rounds the middles down, y up."""
-    stray = 64 * _strayed(size)
+    letters ``size`` samples high. It does so as GDI does, but rounds the middles down, y up, and takes no longer lines in the largest."""
+    stray = 64 * _strayed(min(size, LARGE - 1))
     return cubic_lines(
         [(point, 1 if on else 2) for point, on in contour], lambda *arc: _halved(arc, stray, _lower_middle)
     )

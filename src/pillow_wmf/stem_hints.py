@@ -49,7 +49,7 @@ LATER, SHOWN = Fraction(1, 800), Fraction(3, 8)
 # reach the next.
 SPARE, MOST_SPARE = Fraction(1, 8), Fraction(5, 16)
 # The same for level stems of EMF+ text that isn't gray, and how far their edge in a zone is from the edge of the pixel.
-LEVEL_SPARE, MOST_LEVEL_SPARE, OUTER_SPARE = Fraction(1, 32), Fraction(3, 8), Fraction(1, 64)
+LEVEL_SPARE, MOST_LEVEL_SPARE, OUTER_SPARE = Fraction(1, 16), Fraction(3, 8), Fraction(1, 64)
 
 
 class Stems(NamedTuple):

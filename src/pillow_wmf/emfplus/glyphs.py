@@ -28,7 +28,7 @@ from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import arc_lines, bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
+from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
 from ..postscript_outline import LARGE, PlainOutline, bent_lines, reaches_a_row, stem_darkening
 from ..stem_hints import StemHints
 from .outline import Builder, Outline
