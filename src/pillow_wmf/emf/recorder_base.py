@@ -125,16 +125,13 @@ class RecorderBase(TraceContext):
         device: ReferenceDevice = RECORDING_DEVICE,
         trace_calls: bool = False,
         fonts: "FontCollection | None" = None,
-        as_windows: bool = False,
         page_width: int | None = None,
         fineness: int = 1,
     ) -> None:
         check_options(device=device, fonts=fonts, page_width=page_width)
         super().__init__(trace_calls=trace_calls)
-        self._as_windows = as_windows
         self.replaying = False  # While GDI+ plays a metafile on it, record by record.
-        self.marks_pens = False  # What Windows does in a replay to the pattern of a pen, which GDI then cannot read.
-        self.keeps_font_scales = as_windows  # Those that a played record has. Otherwise each text gets its own.
+        self.keeps_font_scales = False  # Those that a played record has. Otherwise each text gets its own.
         self._font_xform = None
         self._page_width = page_width
         self._as_drawn = page_width is not None  # Also what Windows' own records lose.
@@ -176,23 +173,6 @@ class RecorderBase(TraceContext):
     @fonts.setter
     def fonts(self, fonts: "FontCollection | FontsWhenNeeded | None") -> None:
         self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
-
-    def copy_record(self, record: Record | UnknownRecord) -> bool:
-        if self._as_windows:
-            self._check_usable()
-            self._budget.grow(len(record.to_bytes()))
-            self.records.append(record)
-        return self._as_windows
-
-    @contextmanager
-    def trial(self) -> Iterator[None]:
-        """Take back what is recorded within, once its records and the bounds have been read."""
-        count, state, saved = len(self.records), self._state, list(self._saved)
-        try:
-            yield
-        finally:
-            del self.records[count:]
-            self._state, self._saved[:] = state, saved
 
     @contextmanager
     def attempt(self) -> Iterator[None]:
@@ -255,7 +235,7 @@ class RecorderBase(TraceContext):
         a = call.kwargs
         if call.name in ("stretch_dib", "set_dib_to_device") or from_wmf(a):
             try:
-                *_, faults = recorded_dib(a["source"], a.get("color_usage", 0), compressed=self._as_windows)
+                *_, faults = recorded_dib(a["source"], a.get("color_usage", 0))
             except RejectedBitmap:
                 return
             if faults:  # Otherwise it is only the player that makes nothing of the bitmap.

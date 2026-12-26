@@ -177,10 +177,6 @@ class GDI:
         """
         return False
 
-    def copy_record(self, record: object) -> bool:
-        """Take a record of an EMF that no call makes, as it is; False from a backend that doesn't."""
-        return False
-
     def invoke(self, call: Call) -> Handle | int | None:
         raise UnsupportedOperation(call.name)
 
@@ -1014,7 +1010,6 @@ OPERATION_NAMES = frozenset(
         "get_clip_box",
         "extend_limits",
         "charge_work",
-        "copy_record",
     }
 )
 

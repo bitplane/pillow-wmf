@@ -39,7 +39,6 @@ def from_emf(
     embed: bool = True,
     fonts: FontCollection | None = None,
     limits: Limits | None = None,
-    as_windows: bool = False,
     omissions: list[Omission] | None = None,
 ) -> Metafile:
     """Convert an EMF to a WMF, as GetWinMetaFileBits does.
@@ -56,31 +55,27 @@ def from_emf(
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
     refuses is such a loss. Each omission names a record of ``metafile`` itself, also then. A bitmap that AlphaBlend
-    mixes with what is below gets the colours that it has on what the picture draws before, on white paper. With
-    ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
+    mixes with what is below gets the colours that it has on what the picture draws before, on white paper.
     """
     check_metafile(metafile, EnhancedMetafile)
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
     drawn_with = fonts if fonts is not None else FontsWhenNeeded(host_fonts)
     mode = mapping_mode(mode)
     check_device(metafile.header)
-    fractions = not as_windows and mode >= MM_ISOTROPIC
+    fractions = mode >= MM_ISOTROPIC
     edges = frame_edges(metafile.header, device)
     fineness = _fineness(edges[2] - edges[0], edges[3] - edges[1]) if fractions else 1
     origin = _origin(edges, fineness) if fractions else (0, 0)
     # A frame that is too large is refused before anything is played.
-    Units(mode, device, metafile.header, as_windows=as_windows, fineness=fineness, origin=origin).frame(
-        metafile.header, as_windows=as_windows
-    )
-    strict = omissions is None and not as_windows
-    dual, refused = (None, []) if as_windows else _with_gdi(metafile, fonts, limits, strict=strict)
+    Units(mode, device, metafile.header, fineness=fineness, origin=origin).frame(metafile.header)
+    strict = omissions is None
+    dual, refused = _with_gdi(metafile, fonts, limits, strict=strict)
     source = metafile if dual is None else dual.metafile
     while True:
         target = Target(
             mode,
             device,
             metafile.header,
-            as_windows=as_windows,
             fonts=drawn_with,
             limits=limits,
             fineness=fineness,
@@ -101,12 +96,12 @@ def from_emf(
     if omissions is not None:
         omissions.extend(refused)
         omissions.extend(found)
-    frame = target.units.frame(metafile.header, as_windows=as_windows)
+    frame = target.units.frame(metafile.header)
     # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
-    start = frame[1:] if mode == MM_ISOTROPIC and not as_windows else frame
-    records = [*start, *(target.records if as_windows else spared(target.whole_records()))]
+    start = frame[1:] if mode == MM_ISOTROPIC else frame
+    records = [*start, *spared(target.whole_records())]
     found = comments(source.to_bytes(), records) if embed else Metafile.build(records)
-    if as_windows or mode < MM_ISOTROPIC:
+    if mode < MM_ISOTROPIC:
         return found
     return replace(found, placeable=_placeable(*frame[1:], fineness, device))
 

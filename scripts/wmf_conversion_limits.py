@@ -1,23 +1,16 @@
-"""Cases for what Windows leaves out of a WMF, and for how it plays texts that it writes into one.
+"""Cases for converting to WMF: figures and clips just below and above the numbers where records of 16 bits end.
 
-``limits()`` gives (name, EMF bytes): figures and clips just below and above the numbers where the records of
-GetWinMetaFileBits end, and clips by paths that its WMFs have as empty ones. ``played()`` gives the same texts as WMFs
-and as EMFs, whose pictures tell what options and advances do in each.
-``probe-windows-wmf-conversion.py --limits`` runs both.
+``limits()`` gives (name, EMF bytes). Some clip by paths that the WMFs of GetWinMetaFileBits have as empty ones.
 """
 
 import struct
 
-from wmf_conversion_cases import RED, STOCK, TRANSFORMS, F, V, brush, emf, font, region, words
-
-from pillow_wmf import wmf
-from pillow_wmf.wmf.objects import Font
+from wmf_conversion_cases import RED, STOCK, TRANSFORMS, F, V, brush, emf, region
 
 NONE = (0, 0, -1, -1)
 SIZE = (128, 128)
 BOX = (0, 0, *SIZE)
-GROUND = 0xC0E0F0
-BLACK_PEN, NULL_PEN = STOCK | 7, STOCK | 8
+NULL_PEN = STOCK | 8
 SHAPE = *brush(1, RED), F.SelectObject(NULL_PEN)
 INTACT = F.Rectangle(100, 100, 120, 120)  # It tells that what follows a figure is still written.
 
@@ -131,53 +124,3 @@ def limits():
     yield from figures()
     yield from clips()
     yield from path_clips()
-
-
-def played():
-    """Letters, some of them Hebrew ones, once in each format.
-
-    The font of the tests has no Hebrew, so that Windows takes one of its own: only the two formats can be compared.
-    """
-    lines = [("\u05d0\u05d1A", "read"), ("A\u05d1\u05d0", "drawn")]
-    for string, order in lines:
-        for options in (0, 0x1000):
-            for advances in ((), (20, 16, 12)):
-                name = f"order-{order}-{options:x}-{'advances' if advances else 'none'}"
-                yield from both(name, string, options=options, advances=advances)
-    for angle in (0, 300, 900):
-        for way, advances in {
-            "none": (),
-            "ahead": (20, 16, 12),
-            "back": (-20, -16, -12),
-            "there-and-back": (0, -20, 10),
-            "one-back": (-20, 24, 24),
-        }.items():
-            for alignment in (0, 2, 6):
-                name = f"ground-{angle}-{way}-{alignment}"
-                yield from both(name, "BA1", advances=advances, angle=angle, alignment=alignment)
-
-
-def both(name, string, *, options=0, advances=(), angle=0, alignment=0):
-    x, y, height = 64, 64, -16
-    turned = {"escapement": angle, "orientation": angle, "charset": 177, "quality": 3}
-    yield (
-        f"{name}.emf",
-        emf(
-            *font(1, height, **turned),
-            F.SetBkMode(2),
-            F.SetBkColor(GROUND),
-            F.SetTextAlign(alignment),
-            words(string, x, y, options=options, advances=advances),
-            box=BOX,
-        ),
-    )
-    chosen = Font(height=height, weight=400, **turned, face_name=b"Pillow WMF Test".ljust(32, b"\0"))
-    records = (
-        wmf.variable.CreateFontIndirect(chosen),
-        wmf.fixed.SelectObject(0),
-        wmf.fixed.SetBkMode(2),
-        wmf.fixed.SetBkColor(GROUND),
-        wmf.fixed.SetTextAlign(alignment),
-        wmf.variable.ExtTextOut(x, y, string.encode("cp1255"), options, None, advances),
-    )
-    yield f"{name}.wmf", wmf.Metafile.build(records).to_bytes()

@@ -1,4 +1,4 @@
-"""An EMF+ file played into a recorder gives a file that draws the same, and with ``as_windows`` the same file."""
+"""An EMF+ file played into a recorder gives a file that draws the same."""
 
 from dataclasses import replace
 from io import BytesIO
@@ -6,12 +6,11 @@ from pathlib import Path as File
 
 import pytest
 from PIL import Image, ImageOps
-from test_emfplus_recorder import RECORDINGS, objects, read, recorded, without_slots
+from test_emfplus_recorder import RECORDINGS, objects, read, recorded, without_closing, without_slots
 
 from pillow_wmf import Metafile, UnsupportedOperation, emf, play, render
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.bitmaps import StretchDIBits
-from pillow_wmf.emf.system import CreateColorSpace
 from pillow_wmf.emf.transform import natural_size
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Graphics, Points, Recorder, UnknownRecord, Writer, fixed, player, replay, system
@@ -87,12 +86,12 @@ def test_recordings_of_windows_come_out_the_same(name):
     if file.header.empty:  # Windows doesn't play these.
         assert not kinds(replayed(file, frame=None)[0])
         return
-    recorder = recorder_like(file, as_windows=True)
+    recorder = recorder_like(file)
     assert not play(file, recorder)
     ours = recorder.to_bytes()
     assert without_slots(read(ours)) == without_slots(read(data))
     assert objects(read(ours)) == objects(read(data))
-    assert gdi_records(Metafile.from_bytes(ours)) == gdi_records(file)
+    assert gdi_records(Metafile.from_bytes(ours)) == gdi_records(without_closing(file))
 
 
 @pytest.mark.parametrize(
@@ -468,16 +467,6 @@ def test_the_transform_of_a_rectangle_turns_nothing_for_a_dual_recorder():
     play(file, recorder, rect=(5, 7, 132, 134))
     ours = Metafile.from_bytes(recorder.to_bytes())
     assert any(isinstance(record, StretchDIBits) for record in ours.records)
-
-
-def test_a_dual_recorder_refuses_a_file_that_it_takes_as_an_image():
-    writer = Writer()
-    writer.get_dc(CreateColorSpace(1, bytes(328)))
-    file = finish(writer)
-    recorder = recorder_like(file, dual=True, as_windows=True)
-    play(file, recorder, rect=(0, 0, 8, 8))
-    with pytest.raises(UnsupportedOperation, match="colour space other than sRGB drawn as an image"):
-        recorder.to_bytes()
 
 
 def test_the_dc_must_be_back():

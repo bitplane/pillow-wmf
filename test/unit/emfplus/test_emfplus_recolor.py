@@ -11,6 +11,7 @@ from struct import pack
 
 import pytest
 from PIL import Image
+from test_emfplus_dual_halves import far_apart
 
 from pillow_wmf import emf, render, wmf
 from pillow_wmf.binary import Limits, ResourceLimitError
@@ -175,7 +176,7 @@ def test_blends_and_gradients_of_gdi_keep_their_colors_as_on_windows(name):
 
 
 @pytest.mark.parametrize("name", ["emf-shapes", "emf-dib"])
-def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
+def test_a_metafile_with_new_colors_has_them_in_both_halves(name):
     windows = emf.Metafile.from_bytes((RECORDINGS / f"{name}-remap.emf").read_bytes())
     drawing = next(record for record in records(windows) if isinstance(record, DrawImagePoints))
     recorder = Recorder(frame=windows.header.frame)
@@ -186,9 +187,9 @@ def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
         recolor=CHANGES["remap"],
     )
     recorder.fill_rectangles(0xFFFF0000, [(100.0, 100.0, 10.0, 10.0)])
-    made = dual(recorder.metafile(), as_windows=True)
-    ours, theirs = (picture(file.to_bytes(), playback="gdi") for file in (made, windows))
-    assert ours.tobytes() == theirs.tobytes()
+    made = dual(recorder.metafile()).to_bytes()
+    halves = (picture(made, playback=playback).convert("RGB") for playback in ("gdi", "gdi+"))
+    assert far_apart(*halves) < 0.1
 
 
 @pytest.mark.parametrize(
@@ -602,12 +603,6 @@ def test_a_color_of_gdi_does_not_become_transparent():
     image = fixture("emf-shapes-unit.emf")
     change = Recoloring(color_key=(0xFF000000, 0xFFFFFFFF))
     assert picture(file_of(change.image(image))).tobytes() == picture(file_of(image)).tobytes()
-
-
-def test_as_windows_refuses_new_colors():
-    recorder = Recorder(frame=(0, 0, 3000, 3000), as_windows=True)
-    with pytest.raises(UnsupportedOperation, match="recolor"):
-        recorder.draw_image(bitmap(), (0, 0, 10, 12), recolor=CHANGES["gamma"])
 
 
 def test_a_gray_matrix_that_changes_alpha_is_refused():

@@ -34,8 +34,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     pen selected before it.
 
     A WMF holds bitmaps of 16 and 32 bits in 24, as Windows records them, which
-    HALFTONE can draw a little differently. A recorder made with ``as_windows``
-    also leaves out what Windows does, which a replay then lacks.
+    HALFTONE can draw a little differently.
 
     An EMF played into the pair is drawn whole, so that the recording holds it
     whole. Played into a drawing alone, it leaves out the records whose bounds
@@ -96,10 +95,6 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     @property
     def keeps_undrawn(self) -> bool:
         return self.recorder.keeps_undrawn
-
-    def copy_record(self, record: object) -> bool:
-        self._check_usable()
-        return self.recorder.copy_record(record)
 
     def extend_limits(self, size: int) -> None:
         self.drawing.extend_limits(size)

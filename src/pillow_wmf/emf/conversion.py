@@ -21,7 +21,6 @@ from ..constants import (
     WHITE_BRUSH,
 )
 from ..font_requests import FontsWhenNeeded, host_fonts
-from ..gdi import UnsupportedOperation
 from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice, rounded
 from ..playback import Omission
 from . import variable
@@ -52,7 +51,6 @@ def from_wmf(
     device: ReferenceDevice = RECORDING_DEVICE,
     fonts: FontCollection | None = None,
     limits: Limits | None = None,
-    as_windows: bool = False,
     omissions: list[Omission] | None = None,
 ) -> Metafile:
     """The picture of a WMF as an EMF.
@@ -74,11 +72,8 @@ def from_wmf(
 
     What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
     list of ``omissions``, goes into that and is left out. Each of them names a
-    record of ``metafile``. With ``as_windows`` the file is the one that Windows
-    writes, without a word about what it loses.
-    That is what ``SetWinMetaFileBits`` makes: it has no use for the page or the
-    place of the placeable box, takes only extents above zero in the modes 7 and
-    8, or else the size of the device, and leaves out calls that fail.
+    record of ``metafile``. ``SetWinMetaFileBits`` loses more: it has no use for
+    the page or the place of the placeable box.
     """
     from ..limits import DEFAULT_LIMITS, Limits
     from ..options import check_metafile, check_options
@@ -105,30 +100,23 @@ def from_wmf(
         return intact
 
     box = loader.placement(prefix[: loader.HEADER_BYTES])
-    if as_windows:
-        size = extents if extents is not None or box is None else _size(box, device)
-        size = size if mode in SIZED_MODES and size is not None and min(size) > 0 else None
-    else:
-        pict = None if extents is None else loader.MetafilePict(mode, *extents)
-        page = (pict and pict.page()) or box or loader.find_page(source, mode)
-        size = None if page is None else _size(page, device)
+    pict = None if extents is None else loader.MetafilePict(mode, *extents)
+    page = (pict and pict.page()) or box or loader.find_page(source, mode)
+    size = None if page is None else _size(page, device)
     pixels = device.pixels
     if size is not None:
         pixels = tuple(
             rounded(extent * across / (100 * length))
             for extent, across, length in zip(size, device.pixels, device.millimetres, strict=True)
         )
-        if as_windows and not all(pixels):
-            refusal = UnsupportedOperation if extents is None else ValueError
-            raise refusal("Windows does not convert a picture of less than a pixel")
         if max(*size, *pixels) >= 2**31:
             raise ValueError("The extents are too large for an EMF")
 
-    width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
+    width = max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
     shown = pixels = tuple(max(1, side) for side in pixels)
-    bounds = box.bounds if box is not None and mode in SIZED_MODES and not as_windows else None
-    window = None if as_windows or mode != MM_ANISOTROPIC else _first_window(metafile)
-    if box is not None and not as_windows:
+    bounds = box.bounds if box is not None and mode in SIZED_MODES else None
+    window = None if mode != MM_ANISOTROPIC else _first_window(metafile)
+    if box is not None:
         # The picture of the WMF has 72 pixels in an inch, unless one is asked for in another size.
         shown = NaturalSize.placed(box).full
 
@@ -138,12 +126,12 @@ def from_wmf(
 
     fineness, first = 1, None  # In how many units the page has each of its own.
     while True:
-        recorder = Recorder(device=device, as_windows=as_windows, page_width=width, fineness=fineness)
+        recorder = Recorder(device=device, page_width=width, fineness=fineness)
         recorder.fonts = drawn_with
         recorder.hold_to(limits)
         recorder.extend_limits(metafile.byte_count)
         frame = None if size is None else (0, 0, *size)
-        if frame is not None and not as_windows:
+        if frame is not None:
             recorder.played = frame_fit(
                 recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels))
             )
@@ -159,16 +147,15 @@ def from_wmf(
         if mode != MM_TEXT or recorder.stretch != (1, 1) or fineness > 1:
             recorder.set_map_mode(mode)
         _set_page(recorder, pixels, bounds, window)
-        if box is not None and not as_windows:
+        if box is not None:
             recorder.picture_pixel = tuple(map(Fraction, pixels, shown))
-        if not as_windows:
-            recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=drawn_with)
-        playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
+        recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=drawn_with)
+        playback = Playback(metafile, recorder, strict=omissions is None, limits=limits)
         play_all(playback, recorder, recorder._state.text_state.font)
         if first is not None and recorder.resized > first[0].resized:
             recorder, playback = first  # A font without outlines may have others stand in, which are smaller there.
         needed = max(recorder.needed, recorder.needed_by_letters)
-        if as_windows or fineness > 1 or needed == 1:
+        if fineness > 1 or needed == 1:
             break
         if recorder.needed == 1:
             first = recorder, playback

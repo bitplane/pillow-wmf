@@ -7,7 +7,7 @@ stay as they are. What GDI+ does nothing with is left out and noted.
 """
 
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import astuple, replace
 
@@ -39,7 +39,7 @@ from .gdi_records import too_short
 from .graphics import Graphics
 from .images import Image, MetafileImage
 from .interpreter import STATE_CHANGES, Interpreter, comment_data
-from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
+from .objects import Font, ImageAttributes, StringFormat
 from .outline import transformed_box
 from .paths import Path
 from .pens import Pen
@@ -51,7 +51,6 @@ from .saves import SavedStates
 from .single import RectF
 from .state import State
 from .stream import Payload
-from .table import ObjectTable
 from .validation import NO_OBJECT, file_header
 from .wmf_picture import as_enhanced, placeable_bounds
 
@@ -81,26 +80,6 @@ def _of_another_program(record) -> bool:
     return isinstance(record, Comment) and public_comment(record.data) is None
 
 
-class _Objects(ObjectTable):
-    """The objects of the file. ``changed`` is told when a slot that was used has another one at its next use."""
-
-    def __init__(
-        self, limits: Limits, budget: GeometryBudget, changed: Callable[[GraphicsObject, GraphicsObject], None]
-    ):
-        super().__init__(limits, budget)
-        self._changed = changed
-        self._used: dict[int, GraphicsObject] = {}
-
-    def get[T: GraphicsObject](self, index: int, kind: type[T]) -> T | None:
-        value = super().get(index, kind)
-        if value is not None and self._slots.get(index) is value:
-            before = self._used.get(index, value)
-            self._used[index] = value
-            if before is not value:
-                self._changed(before, value)
-        return value
-
-
 class Replay(Interpreter):
     """One EMF+ file playing into a recorder of the same resolution."""
 
@@ -114,9 +93,6 @@ class Replay(Interpreter):
         super().__init__(metafile, limits, geometry)
         self.recorder = recorder
         self.omissions = Omissions(strict=strict)
-        if recorder._as_windows:
-            # A program of Windows changes an object, which keeps its slot. By value it is found again wherever it is.
-            self.objects = _Objects(limits, geometry, recorder._table.replace)
         self.saved: SavedStates[int] = SavedStates()  # The tokens of the recorder
         self.written = recorder._writer.written
         self.gdi: Playback | None = None
@@ -424,8 +400,7 @@ class Placed(Replay):
     def run(self) -> tuple[Omission, ...]:
         with _begun(self.recorder) as recorder:
             recorder.set_clip_rect(corner_and_size(self.rect), CombineMode.INTERSECT)
-            if not recorder._as_windows:
-                self.cleared = transformed_box(*map(float, self.rect), recorder._state.coordinates.matrix)
+            self.cleared = transformed_box(*map(float, self.rect), recorder._state.coordinates.matrix)
             recorder.set_world_transform(astuple(recorded_transform(self.metafile.header, self.rect)))
             recorder.begin_container()
             return super().run()

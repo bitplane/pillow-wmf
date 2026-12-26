@@ -105,12 +105,10 @@ class Writer:
         self.add(GetDC())
         self.gdi(*records)
 
-    def records(
-        self, closing: tuple[EmfRecord | UnknownEmfRecord, ...] = ()
-    ) -> tuple[EmfRecord | UnknownEmfRecord, ...]:
-        """The EMF records so far, completed, with those of ``closing`` before the end-of-file record of EMF+."""
+    def records(self) -> tuple[EmfRecord | UnknownEmfRecord, ...]:
+        """The EMF records so far, completed."""
         self._flush()
-        return *self._records, *closing, self._encode(EndOfFile())
+        return *self._records, self._encode(EndOfFile())
 
     def metafile(
         self,

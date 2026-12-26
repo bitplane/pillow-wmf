@@ -32,14 +32,13 @@ from fractions import Fraction
 from ..constants import BLACK_PEN, NULL_BRUSH, NULL_PEN
 from ..gdi import InvalidOperation
 from ..mapping import Mapping, round_half_away
-from ..numeric import float32, int32
+from ..numeric import float32
 from . import fixed, system, variable
-from .constants import PublicComment, public_comment
 from .file import Metafile
 from .objects import FONT_EXTENSION
 from .recorder_base import RECORDING_DEVICE
 from .recorder_bitmaps import Bitmaps
-from .recorder_bounds import box_around, device_pixel, reversed_box
+from .recorder_bounds import reversed_box
 from .recorder_objects import Objects
 from .recorder_shapes import Shapes
 from .recorder_state import EMPTY_BOX, Rect
@@ -63,20 +62,13 @@ def _padding(size: int) -> bytes:
 class Recorder(Objects, Texts, Shapes, Bitmaps):
     """A recording DC emulator producing native-shaped EMF records.
 
-    Explicit palette entries, which draw black, stay explicit. With
-    ``as_windows`` they don't, as when Windows records, and a replay draws them
-    in their colours. It then also leaves out brushes of 16 and 32 bits with
-    DIB_PAL_INDICES, and the bounds of such a transfer of 32 bits and of text that
-    another font draws in part, and the frame of a huge picture wraps.
+    A replay draws what the calls do. Where the records that Windows writes draw
+    something else, those here differ on purpose: explicit palette entries, which
+    draw black, stay explicit, brushes of 16 and 32 bits with DIB_PAL_INDICES are
+    written, and so is only what ``poly_text_out`` draws, in the order it has there.
 
-    Windows has no record for the texts of ``poly_text_out``: each is one of
-    ExtTextOut. With ``as_windows`` they are all written as they were given,
-    also those that weren't drawn, and Hebrew and Arabic draw in another order.
-    Without it they draw as the call did.
-
-    Of an EMF that is played into it, it copies EMF+ records and those of unknown
-    types with ``as_windows``, wherever the picture is placed. Without it they are
-    reported as lost.
+    Of an EMF that is played into it, EMF+ records and those of unknown types are
+    reported as lost, as they would stay where they are if the picture is moved.
 
     A right-to-left layout mirrors the page at ``page_width`` pixels. That is
     the width of the device, where playback mirrors it, unless given: then the
@@ -91,15 +83,6 @@ class Recorder(Objects, Texts, Shapes, Bitmaps):
 
     def _record_gdi_comment(self, a, state, records):
         data = a["data"]
-        if self._as_windows:
-            kind = public_comment(data)
-            if kind == PublicComment.WINDOWS_METAFILE:
-                return
-            if kind == PublicComment.MULTIFORMATS and len(data) >= 28:
-                # GDI counts the rectangle that the formats fill as drawn on.
-                corners = struct.unpack_from("<4i", data, 8)
-                left, top, right, bottom = box_around(device_pixel(state, *corners[at : at + 2]) for at in (0, 2))
-                self._draw(state, (left, top, right - 1, bottom - 1))
         records.append(variable.Comment(data))
 
     def _record_set_icm_mode(self, a, state, records):
@@ -154,16 +137,14 @@ class Recorder(Objects, Texts, Shapes, Bitmaps):
     def frame(self, box: Rect | None = None) -> Rect:
         """The picture frame of an inclusive box of pixels, in 0.01 mm. Native recording derives it from the bounds.
 
-        A frame has 32 bits, and ends there for a box that goes further. With
-        ``as_windows`` a hundred times a pixel wraps instead, from 21,474,837 on.
-        That can reverse the frame, which then doesn't play.
+        A frame has 32 bits, and ends there for a box that goes further. That of
+        Windows wraps from pixel 21,474,837 on, and may then not play.
         """
         frame = []
         for value, size, pixels in zip(
             self.bounds if box is None else box, self.device.millimetres * 2, self.device.pixels * 2, strict=True
         ):
-            hundred = int32(value * 100) if self._as_windows else value * 100
-            edge = round_half_away(Fraction(hundred * size, pixels))
+            edge = round_half_away(Fraction(value * 100 * size, pixels))
             frame.append(max(-1 << 31, min(edge, (1 << 31) - 1)))
         return tuple(frame)
 

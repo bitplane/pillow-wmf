@@ -6,7 +6,7 @@ from ..limits import DEFAULT_LIMITS
 from ..mapping import Mapping
 from ..surface import Surface
 from ..transfer import TRANSFER_CALLS
-from . import fixed, variable
+from . import fixed
 from .bindings import RECORDS
 from .conversion_bitmaps import Transfers
 from .conversion_clip import ROWS, FineClips, RaggedClip
@@ -37,7 +37,7 @@ class Target(Figures, Regions):
     The classes for objects, for figures and for the clip and regions are in the modules ``target_...``.
     """
 
-    def __init__(self, mode, device, header, *, as_windows, fonts, limits, fineness, origin=(0, 0)):
+    def __init__(self, mode, device, header, *, fonts, limits, fineness, origin=(0, 0)):
         limits = DEFAULT_LIMITS if limits is None else limits
         self._start(
             Surface(1, 1, (255, 255, 255)),
@@ -46,15 +46,8 @@ class Target(Figures, Regions):
             fonts,
             False,
         )
-        self.units = Units(mode, device, header, as_windows=as_windows, fineness=fineness, origin=origin)
-        self.as_windows = as_windows
-        self._ended = False  # What a comment held has just been played.
-        self.unwritten = ()  # Kinds of records that Windows leaves out here.
-        self.nested = 0  # How many metafiles within one another play at the moment.
+        self.units = Units(mode, device, header, fineness=fineness, origin=origin)
         self._reset_clips = {}  # Those that took the place of a clip, but have none, by their identity.
-        self._outer_clips = []  # The meta regions of metafiles within the EMF, as they start.
-        self._outer_stretch = self._outer_origin = None  # Of the transform that the last of them starts in.
-        self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
         self.lose = None  # Set by the player.
         self.lost = None  # The error for the first thing that it was told.
         self.too_far = False  # Some number was too large for a WMF.
@@ -72,7 +65,6 @@ class Target(Figures, Regions):
         self.transfers = Transfers(self)
         self.texts = Texts(self)
         self._stock = {}
-        self._palette, self._unsized, self.changes_palette = None, [], False
         self._pen = None  # The handle of the pen that is selected.
         self._penless = False  # The WMF has no pen selected, whatever that of the EMF is.
         self._far_path = False  # Curves in the path have points that GDI has no numbers for.
@@ -103,11 +95,9 @@ class Target(Figures, Regions):
 
     def _apply_state_call(self, call, prepared, result):
         super()._apply_state_call(call, prepared, result)
-        if call.name in KEPT_STATE and (self.as_windows or call.name != "set_text_character_extra"):
+        if call.name in KEPT_STATE and call.name != "set_text_character_extra":
             record = RECORDS[call.name]
             value, *_ = call.kwargs.values()
-            if self.as_windows and self.nested and record is fixed.SetMapperFlags:
-                return
             size = 0xFFFFFFFF if call.name in ("set_text_color", "set_background_color", "set_mapper_flags") else 0xFFFF
             self.write(record(value & size))
 
@@ -132,28 +122,7 @@ class Target(Figures, Regions):
     def clip_bytes(self):
         return 0
 
-    def start_nested(self):
-        """A metafile within the EMF starts from a state of its own. Windows doesn't write all of it."""
-        self.nested += 1
-        if self.as_windows:
-            self.write(fixed.SetMapMode(self.units.mode))
-            self.write(fixed.SaveDC())
-            self.slots.forget_stock()
-            self._outer_stretch, self._outer_origin = self.places.stretch, self.places.at(0, 0)
-            self.unwritten = (
-                fixed.SelectClipRegion,
-                fixed.IntersectClipRect,
-                variable.CreatePalette,
-                fixed.SelectPalette,
-                fixed.SetTextCharExtra,
-                fixed.SetMapperFlags,
-            )
-
     def end_nested(self, handles):
-        self._ended = self.as_windows
-        self.nested -= 1
-        if self.as_windows:
-            self.write(fixed.RestoreDC(-1))
         for handle in handles:
             self._forget(handle)
 
@@ -164,9 +133,6 @@ class Target(Figures, Regions):
         level = call.kwargs["saved_dc"]
         # From the last one, as the DC of whoever plays the WMF can have saved states already.
         level -= len(self._saved) + 1 if level > 0 else 0
-        if self._ended:
-            level = -1
-        self._ended = False
         self.write(fixed.RestoreDC(level))
 
     # Bitmaps
@@ -186,8 +152,6 @@ class Target(Figures, Regions):
         a = call.kwargs
         if self._state.recording_path and a["text"]:
             self._text_to_path(*prepared, a["options"])
-        elif self.as_windows:
-            self.texts.write_as_windows(a)
         else:
             self.texts.write(a)
 

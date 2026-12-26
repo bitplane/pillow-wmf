@@ -74,47 +74,17 @@ REFUSALS = {
         "emfplus/dual_metafiles.py",
         "unknown",
         "a metafile {} drawn as an image",
-    ): "caller choice: recording without as_windows draws the pixels of the metafile",
-    (
-        "emfplus/dual_pictures.py",
-        "Pictures.changed_image",
-        "red eyes corrected by what is in memory",
-    ): "caller choice: recording without as_windows corrects them with a guess; Windows reads memory outside of the image",
-    (
-        "emfplus/dual_canvas.py",
-        "Canvas._stretch_pixels",
-        "the dither of a cut image that GDI+ mirrors or turns",
-    ): "caller choice: recording without as_windows starts the dither at the first pixel; where Windows does is not known",
-    (
-        "emfplus/dual_objects.py",
-        "ObjectPlaces.use",
-        "an object that the file lacks",
-    ): "structural: a damaged file, which selects or deletes an object that no record makes",
-    (
-        "emfplus/dual_strokes.py",
-        "Strokes._stroke",
-        "a thin line that covers no area",
-    ): "caller choice: recording without as_windows draws the pixels of the line",
+    ): "structural: the pixels of the metafile are drawn instead",
     (
         "emfplus/dual_program.py",
         "Program._replace",
         "a damaged object that is deleted while it is selected",
     ): "structural: a damaged object",
     (
-        "emfplus/dual_strokes.py",
-        "Strokes._stroke_area",
-        "an inset pen with several lines",
-    ): "caller choice: recording without as_windows draws the lines",
-    (
         "emfplus/dual.py",
         "_Conversion._play",
         "an EMF+ record {} that GDI+ refuses",
     ): "structural: a damaged record, which GDI+ does not play",
-    (
-        "emfplus/dual_fills.py",
-        "Fills._paint",
-        "a brush that paints nothing",
-    ): "caller choice: recording without as_windows writes nothing for it",
     (
         "emfplus/recolor.py",
         "Recoloring.__post_init__",
@@ -136,16 +106,6 @@ REFUSALS = {
         "recolor: a colour of a palette or a flood that would have to change in another way for each kind",
     ): "caller choice: the same change for every kind; one entry of a palette cannot have two colours",
     ("emfplus/dual.py", "Fallback.draw", "EMF+ {}"): "structural: every record that draws has a method of its own",
-    (
-        "emfplus/recorder.py",
-        "Recorder.draw_image",
-        "draw_image: recolor: Windows writes a bitmap with new colours as a PNG file of its own encoder, and records a metafile again; give an image that has them, or record without as_windows",
-    ): "caller choice: recording without as_windows gives the image its new colours",
-    (
-        "emfplus/recorder.py",
-        "Recorder.__init__",
-        "Windows writes version 1.1 alone, also for a program that asks for 1.0",
-    ): NO_RECORD,
     ("emfplus/recorder.py", "Recorder.draw_image", "draw_image: version 1.0 has no effects"): NO_RECORD,
     (
         "emfplus/recorder.py",
@@ -154,16 +114,6 @@ REFUSALS = {
     ): NO_RECORD,
     ("emfplus/replay.py", "Replay.draw_image", "version 1.0 has no effects"): NO_RECORD,
     ("emfplus/replay.py", "Replay.smoothing_record", "version 1.0 has only one kind of anti-aliasing"): NO_RECORD,
-    (
-        "emfplus/object_table.py",
-        "_Form._of_windows",
-        "Windows writes the pixels of a bitmap as a PNG file of its own encoder; give the file with Bitmap.from_file",
-    ): "caller choice: recording without as_windows writes the pixels; or a bitmap from a file",
-    (
-        "emfplus/object_table.py",
-        "_of_emf_plus_only",
-        "It is not known what Windows keeps of a dual metafile as an image if a program drew with GDI in it",
-    ): "caller choice: recording without as_windows keeps the whole metafile",
     ("emfplus/inks.py", "PatternInk._image", "Texture brushes with {}"): WRAPPED,
     (
         "emfplus/jpeg_files.py",

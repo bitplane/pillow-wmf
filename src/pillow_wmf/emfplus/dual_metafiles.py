@@ -126,8 +126,8 @@ CLIP_CALLS = {
 }
 
 
-def _instead(gone: Handle, selected: dict[str, Handle | None], other: Handle | None) -> dict[str, Handle | None]:
-    return {kind: other if handle == gone else handle for kind, handle in selected.items()}
+def _without(gone: Handle, selected: dict[str, Handle | None]) -> dict[str, Handle | None]:
+    return {kind: None if handle == gone else handle for kind, handle in selected.items()}
 
 
 def unknown(what: str) -> UnsupportedOperation:
@@ -147,7 +147,6 @@ class _Replayed:
     """What the records of either format have in common when GDI+ plays them on a metafile."""
 
     own_stretch_mode = False
-    as_windows = True
     given = 0xFFFFFF, 0  # The background and text colour that the DC has.
 
     def background_color(self, index, record):
@@ -205,10 +204,8 @@ class _Records(_Replayed, GdiRecords):
         limits: Limits,
         outer: "_Records | None" = None,
         *,
-        as_windows: bool = False,
         interpolation: int = dib_scaling.LEFT_TO_GDI,
     ):
-        self.as_windows = as_windows
         parent = outer and outer.transform.fit
         super().__init__(
             metafile,
@@ -254,9 +251,8 @@ class _Records(_Replayed, GdiRecords):
             self.creations[result] = name, arguments
         elif name == "delete_object":
             gone = arguments["handle"]
-            again = self._again(gone) if self.as_windows else None
-            self.selected = _instead(gone, self.selected, again)
-            self.saved = [(_instead(gone, selected, again), changed) for selected, changed in self.saved]
+            self.selected = _without(gone, self.selected)
+            self.saved = [(_without(gone, selected), changed) for selected, changed in self.saved]
         elif name == "save_dc":
             self.saved.append((self.selected, self.changed))
         elif name == "restore_dc":
@@ -269,17 +265,6 @@ class _Records(_Replayed, GdiRecords):
         elif name in UNDONE or name == "set_brush_origin":
             self.changed |= {name}
         return done, result
-
-    def _again(self, deleted: Handle) -> Handle | None:
-        """Another object like one that is deleted while it is selected. GDI+ puts that back after a drawing."""
-        creation = self.creations.pop(deleted, None)
-        chosen = [self.selected, *(selected for selected, _ in self.saved)]
-        if creation is None or not any(deleted in selected.values() for selected in chosen):
-            return None
-        name, arguments = creation
-        again = getattr(self.backend, name)(**arguments)
-        self.creations[again] = creation
-        return again
 
     def undo(self) -> None:
         """Take back what the program has changed, which GDI+ does not notice when it draws after that."""
@@ -312,8 +297,7 @@ class _Records(_Replayed, GdiRecords):
         gdi.set_miter_limit(10)
         gdi.move_to(0, 0)
         self.set_transform(-1, RecordType.HEADER)
-        if not self.as_windows:
-            self.cull = culling_box(frame_pixels(self.metafile.header), self.metafile.header)
+        self.cull = culling_box(frame_pixels(self.metafile.header), self.metafile.header)
         return True
 
     @contextmanager
@@ -331,9 +315,9 @@ class _Records(_Replayed, GdiRecords):
         name = (self.metafile.header.description or "").encode("utf-16-le", "surrogatepass")
         begin = struct.pack("<II4iI", CommentIdentifier.PUBLIC, PublicComment.BEGINGROUP, *box, len(name) // 2)
         gdi.gdi_comment(begin + name)
-        gdi.replaying, gdi.marks_pens = True, self.as_windows
+        gdi.replaying = True
         yield
-        gdi.replaying = gdi.marks_pens = False
+        gdi.replaying = False
         if not self.failed:
             gdi.gdi_comment(struct.pack("<II", CommentIdentifier.PUBLIC, PublicComment.ENDGROUP))
         gdi.restore_dc(-1)
@@ -359,7 +343,7 @@ class _Records(_Replayed, GdiRecords):
         """The wide ones of GDI+ have dashes, and one inside the frame is as wide around a polygon."""
         wide = not self.cosmetic(record.width)
         dashed = PS_SOLID < record.style < PS_NULL and (wide or record.width > 1)
-        if not self.as_windows and (dashed or wide and record.style == PS_INSIDEFRAME):
+        if dashed or wide and record.style == PS_INSIDEFRAME:
             return super().create_pen(index, record)
         return self.recolored(index, record)
 
@@ -374,9 +358,6 @@ class _Records(_Replayed, GdiRecords):
     def create_pattern_brush(self, index, record):
         dib = read_packed_dib(record) if 0 < record.object_index < len(self.slots) else None
         if record.usage == DIB_PAL_INDICES and dib is not None and dib.fields.depth in (16, 32):
-            if self.as_windows:  # No brush is made, so the one before stays selected.
-                self.slots[record.object_index] = None
-                return None
             if dib.fields.depth == 16:  # It draws nothing.
                 self.slots[record.object_index] = self.backend.get_stock_object(NULL_BRUSH)
                 return None
@@ -384,7 +365,7 @@ class _Records(_Replayed, GdiRecords):
         return super().create_pattern_brush(index, record)
 
     def rectangle(self, index, record):
-        return record if self.as_windows else super().rectangle(index, record)
+        return super().rectangle(index, record)
 
     def _stretch_dib(self, index, record, dib, source):
         self.invoke(index, record.kind, "set_stretch_mode", {"mode": COLORONCOLOR})
@@ -407,7 +388,7 @@ class _Records(_Replayed, GdiRecords):
             return super().translate(record)
         info, bits = record.bitmap_info, record.bits
         header = DIBHeader.read(info)
-        if not header.height and not self.as_windows:  # It has the lines of the record, from the top.
+        if not header.height:  # It has the lines of the record, from the top.
             header = header._replace(height=-record.start_scan - record.scan_count)
         if not header.height or not record.scan_count:
             return super().translate(record)
@@ -436,7 +417,7 @@ class _Records(_Replayed, GdiRecords):
         return goes_on
 
     def _play_record(self, index, record):
-        if not self.as_windows and isinstance(record, WITH_BITMAPS) and without_pixels(record):
+        if isinstance(record, WITH_BITMAPS) and without_pixels(record):
             return True
         if (
             isinstance(record, ModifyWorldTransform)
@@ -480,11 +461,10 @@ class _WmfRecords(_Replayed, WmfRecords):
         limits: Limits,
         outer: _Records | None = None,
         *,
-        as_windows: bool = False,
         interpolation: int = dib_scaling.LEFT_TO_GDI,
         **place,
     ):
-        self.outer, self.as_windows = outer, as_windows
+        self.outer = outer
         super().__init__(metafile, recorder, strict=True, limits=limits, interpolation=interpolation, **place)
 
     def create_brush(self, index, record):
@@ -513,12 +493,8 @@ class _WmfRecords(_Replayed, WmfRecords):
         """The part of the bitmap is what the record says, wherever that ends."""
         if isinstance(record, StretchDib):
             self._stretch_dib(index, record, dib, source)
-        elif not self.as_windows or dib.fields.depth == 1 and record.rop != SRCCOPY:
+        else:
             super()._draw_dib(index, record, dib, source)
-        elif source[2] and source[3]:
-            if dib.fields.height < 0:
-                source = source[0], source[1] - 2 * dib.fields.height, *source[2:]
-            self._stretch_dib(index, record, self.resolve_palette(dib), source)
 
     def _device_points(self, *points):
         return [self.backend.mapping.device_point(*point) for point in points]
@@ -742,15 +718,13 @@ class DualMetafile:
         graphics: Graphics,
         limits: Limits,
         outer: _Records | None = None,
-        *,
-        as_windows: bool = False,
     ):
         """``outer`` has the records of the metafile that the record is in, if it is in one.
 
         Windows gives GDI all of a metafile of which only a part is drawn, and nothing that hides the rest.
         One that shows nothing has no records here. It is not known if Windows writes any.
         """
-        self.outer, self.as_windows = outer, as_windows
+        self.outer = outer
         if compressed.accepts(image.data):
             raise unknown("that is compressed")
         try:
@@ -776,7 +750,7 @@ class DualMetafile:
             return
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
         self.turned = where.world is not None or where.bitmap is not None
-        if (self.emf_plus or area != bounds or not self.turned) and not as_windows:
+        if self.emf_plus or area != bounds or not self.turned:
             self.clip = where.clip
         if self.turned and not self.emf_plus and where.clip.area.empty:  # Only its bounding box is in the clip.
             self._hide("of which nothing shows")
@@ -785,10 +759,10 @@ class DualMetafile:
         if self.turned:
             # A turned one that GDI would play as it is needs a bitmap here, too.
             part, matrix = where.bitmap.area if where.bitmap else area, where.world or where.bitmap.matrix
-            self.bitmap = KeptBitmap.of(part, matrix if as_windows else thick_enough(part, matrix))
+            self.bitmap = KeptBitmap.of(part, thick_enough(part, matrix))
             if self.bitmap is None:
                 raise unknown("thinner than a pixel")
-        elif not self.wmf and not as_windows:
+        elif not self.wmf:
             left, top, right, bottom = self._as_drawn(where, bounds) if self.emf_plus else where.rect
             where = replace(where, rect=(left, top, max(right, left + THINNEST), max(bottom, top + THINNEST)))
         self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
@@ -803,8 +777,6 @@ class DualMetafile:
         return pixel_edge(left), pixel_edge(top), pixel_edge(right + 1), pixel_edge(bottom + 1)
 
     def _hide(self, what: str) -> None:
-        if self.as_windows:
-            raise unknown(what)
         self.shown = False
 
     def drawn(self) -> DrawnBitmap:
@@ -852,12 +824,10 @@ class DualMetafile:
             recorder.save_dc()
             limit(self.clip.area, None if self.emf_plus else self.clip.shape)
             recorder.set_meta_region()
-        mode = {"as_windows": self.as_windows}
-        if not self.as_windows:
-            mode["interpolation"] = self.interpolation
+        mode = {"interpolation": self.interpolation}
         if self.wmf:
             bounds, rect = tuple(map(rounded, self.area)), self.where.rect
-            if self.outer and not self.as_windows:
+            if self.outer:
                 rect = self.outer.on_device(rect)
                 recorder.set_world_transform(1, 0, 0, 1, 0, 0)
             _WmfRecords(self.metafile, recorder, self.limits, self.outer, rect=rect, bounds=bounds, **mode).record()
@@ -883,11 +853,10 @@ class DualMetafile:
                 # They are drawn as if the metafile began at the origin. In the files of Windows they are within the
                 # clip, wherever that goes there, though GDI has that already.
                 around = self.outer and self.outer.transform.fit
-                clip = self.clip if self.as_windows else self.clip.nested(records.transform.fit, around)
-                pixels = None if self.as_windows else Matrix(*records.transform.fit).inverse()
+                clip = self.clip.nested(records.transform.fit, around)
+                pixels = Matrix(*records.transform.fit).inverse()
                 options = {"surface": self.surface, "pixels": pixels}
-                if not self.as_windows:
-                    records.leave_meta_regions_out()
+                records.leave_meta_regions_out()
                 within = Drawings(self.metafile, self.graphics, self.limits, clip, Coordinates(), records, **options)
                 saves, font = draw(within.drawings(), within)
             else:

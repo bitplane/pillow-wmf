@@ -118,8 +118,3 @@ def test_a_page_as_fine_as_the_pixels_stays():
     records = from_wmf(drawing(lambda r: r.rectangle(100, 100, 300, 200), (16384, 12288))).records
     assert {r.cx for r in records if isinstance(r, SetWindowExtEx)} <= {1024, 16384}
     assert sum(isinstance(r, Rectangle) for r in records) == 1
-
-
-def test_windows_keeps_the_page_of_the_wmf():
-    records = from_wmf(drawing(everything, (128, 96)), as_windows=True).records
-    assert {r.cx for r in records if isinstance(r, SetWindowExtEx)} <= {1024, 128, 256}

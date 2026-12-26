@@ -35,7 +35,7 @@ from ..text import FontCollection
 from . import aliased, drawing, fixed, system
 from .areas import UNLIMITED, Area, Box
 from .clipping import Clipping
-from .constants import CombineMode, RecordType, RegionNodeType
+from .constants import RecordType, RegionNodeType
 from .coordinates import Coordinates, Device
 from .dual_canvas import WHITE_BRUSH
 from .dual_fills import Fills
@@ -43,7 +43,6 @@ from .dual_leftovers import CLOSING, Leftovers, closing_transfer
 from .dual_lines import Lines
 from .dual_meta_regions import MetaRegions
 from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows
-from .dual_objects import ObjectPlaces
 from .dual_origins import DualFile, Origin
 from .dual_pictures import Pictures
 from .dual_program import Program
@@ -57,7 +56,6 @@ from .image_records import ImagePainter
 from .images import Bitmap, Image, MetafileImage
 from .inks import PatternInk
 from .interpreter import interpreted
-from .object_table import written
 from .outline import bounds
 from .pens import Pen
 from .penstyle import PenStyle
@@ -79,8 +77,8 @@ PICTURES = PublicComment.MULTIFORMATS, PublicComment.WINDOWS_METAFILE
 class Fallback(Texts, Pictures):
     """Draws EMF+ records on a ``Recorder`` as GDI+ does, keeping its brushes from one to the next.
 
-    ``surface`` is the picture in pixels, for what has no other limits. Without
-    ``as_windows``, what GDI+ loses on the way is drawn as its EMF+ record shows it.
+    ``surface`` is the picture in pixels, for what has no other limits. What GDI+
+    loses on the way is drawn as its EMF+ record shows it.
     """
 
     def draw(self, record: Record, state: State, objects: ObjectTable) -> tuple:
@@ -103,9 +101,7 @@ class Fallback(Texts, Pictures):
         if metafile.turned and not metafile.emf_plus:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            if not self.as_windows or metafile.played():
-                self._drawn_bitmap(metafile.drawn())
-            self.clipped = None
+            self._drawn_bitmap(metafile.drawn())
             self.gdi.restore_dc(-1)
             return tuple(self.gdi.records[before:])
         metafile.record(self.gdi, self._draw_within, self._limit)
@@ -121,30 +117,23 @@ class Fallback(Texts, Pictures):
         Tell how many states they leave saved, and the font that is to be deleted after them.
         """
         before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within
-        outer_fonts = self._fonts
         outer, self.surface = self.surface, player.surface or self.surface
         self.within = player
         self._made = True  # GDI+ creates a white brush here, too.
         self.pen, self.brush, self.font = own = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
-        self._fonts, played = [], False
         for record in records:
             self.started = player.started
             if isinstance(record, fixed.GetDC):
-                if played and self.as_windows:
-                    continue  # GDI has had the device context for the last drawing, a metafile, already.
                 self.lend()
                 player.started = False
                 continue
-            if self.as_windows:
-                self.left = player.leftovers
-                self._keep_font(len(player.saved))
             if isinstance(record, (fixed.Restore, fixed.EndContainer)):
                 continue
             if isinstance(record, DrawnBitmap):
                 self._drawn_bitmap(record)
-                player.started, self.clipped, played = self.started, None, False
+                player.started = self.started
                 continue
             chosen = [player.gdi.selected.get(item.kind, item) for item in own]
             self.pen, self.brush, self.font = (item or start for item, start in zip(chosen, own, strict=True))
@@ -153,15 +142,13 @@ class Fallback(Texts, Pictures):
                 if isinstance(image, Bitmap):
                     if changed := self.changed_image(record, image, effect, player.state):
                         self.draw_bitmap(*changed, player.state, player.objects)
-                    player.started, self.clipped, played = self.started, None, False
+                    player.started = self.started
                     continue
             self.draw(record, player.state, player.objects)
-            played = isinstance(player.objects.get(getattr(record, "image", None), Image), MetafileImage)
-            player.started, self.clipped = self.started, None
-        self._keep_font(0)
+            player.started = self.started
         made, saves = self._font, self.saves
         self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within = before
-        self.surface, self._fonts = outer, outer_fonts
+        self.surface = outer
         return saves, made and made[1]
 
     def _shape(self, record: Record, state: State, objects: ObjectTable) -> None:
@@ -196,9 +183,7 @@ class Fallback(Texts, Pictures):
                 for rect in figures:
                     if rect[2] > EPSILON and rect[3] > EPSILON:
                         around = aliased.rectangle(rect)
-                        x, y, width, height = bounds(around.points, matrix)
-                        end = pixels_around((x - 2, y - 2, width + 4, height + 4))
-                        self._stroke(ink, around, style, matrix, state, end=end if self.as_windows else None)
+                        self._stroke(ink, around, style, matrix, state)
             elif figures.points and aliased.drawable(bounds(figures.points, matrix)):
                 self._stroke(ink, figures, style, matrix, state)
 
@@ -208,9 +193,7 @@ class Fallback(Texts, Pictures):
             return
         if not isinstance(image, Bitmap):
             player = self.within
-            metafile = DualMetafile(
-                record, image, state, player.graphics, player.limits, player.gdi, as_windows=self.as_windows
-            )
+            metafile = DualMetafile(record, image, state, player.graphics, player.limits, player.gdi)
             self.draw_metafile(metafile)
             return
         self._bitmap(record, self._load(image), state, objects)
@@ -251,7 +234,6 @@ class _Conversion:
         metafile: Metafile,
         fonts: FontCollection | None,
         limits: Limits | None,
-        as_windows: bool,
         strict: bool,
     ):
         self.strict = strict
@@ -261,12 +243,11 @@ class _Conversion:
         if header is None or has_fallback(metafile):
             raise ValueError("Only a file with EMF+ records alone can become a dual one")
         check_device(metafile.header)
-        self.source, self.header, self.as_windows = metafile, header, as_windows
+        self.source, self.header = metafile, header
         source = metafile.header
         self.recorder = Recorder(
             device=ReferenceDevice(tuple(source.device), tuple(source.millimetres), micrometres=source.micrometres),
             fonts=fonts,
-            as_windows=as_windows,
         )
         self.recorder.keeps_font_scales = True  # GDI+ sizes the letters of a metafile by them.
         if reversed_box(source.frame):  # Of a drawing of nothing, which cannot be played. The frame does not matter.
@@ -278,16 +259,14 @@ class _Conversion:
             frame_pixels(source.frame, source.device, source.millimetres),
             self.player.graphics.text,
             self.images.pixels,
-            as_windows,
         )
-        confined = not as_windows and MetaRegions.among(metafile)
+        confined = MetaRegions.among(metafile)
         limits = self.player.limits
         regions = MetaRegions(metafile, self.recorder, limits, IDENTITY_TRANSFORM) if confined else None
         self.program = Program(self.fallback, regions)
-        clip = Clipping.within(UNLIMITED, None if as_windows else self.fallback.surface)
+        clip = Clipping.within(UNLIMITED, self.fallback.surface)
         self.player.state = State(Coordinates(device=Device.of(header)), clip=clip)
         self.writer = Writer(dual=True)
-        self.places = ObjectPlaces()
         self.effect: system.SerializableObject | None = None  # Until the drawing that it is for.
 
     def run(self) -> Metafile:
@@ -305,12 +284,12 @@ class _Conversion:
                     self._try(item)
                 self._write_effect()
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
-                if self.as_windows or not without_runs(record):
+                if not without_runs(record):
                     try:
                         self.writer.gdi(*self.program.copy(index, record))
                     except UnsupportedOperation as error:
                         raise self.writer.origin.error(self.source, str(error)) from error
-            elif not self.as_windows and isinstance(record, Comment) and public_comment(record.data) not in PICTURES:
+            elif isinstance(record, Comment) and public_comment(record.data) not in PICTURES:
                 self.writer.gdi(record)
         if box is not None:
             self.writer.gdi(*self.fallback.finish(box))
@@ -359,28 +338,16 @@ class _Conversion:
         if kind != RecordType.DRAWIMAGEPOINTS:
             self._write_effect()
         if kind == RecordType.OBJECT:
-            more = player.objects.pending
             player.objects.add(record)
-            self.writer.add(self.places.store(record, more=more) if isinstance(record, system.Object) else record)
+            self.writer.add(record)
             return
         read = interpreted(record)
         if isinstance(read, system.SerializableObject):
             self.effect = read
             self._set_effect(read)
             return
-        if isinstance(read, UnknownRecord):
-            self.writer.add(record)
-        else:
-            if restores := self.as_windows and isinstance(read, fixed.Restore | fixed.EndContainer) and accepted(read):
-                player.play_emf_plus(0, read)
-                if deleted := self.fallback.at_depth(len(player.saved)):
-                    self.writer.gdi(*deleted)
-            *again, changed = self.places.use(read)
-            self.writer.add(*again)
-            self._write_effect()
-            self.writer.add(record if changed is read else changed)
-            if restores:
-                return
+        self._write_effect()
+        self.writer.add(record)
         if not accepted(read):
             player.effect.refused(record)
             if draws:
@@ -394,11 +361,8 @@ class _Conversion:
         elif draws:
             with player.graphics.geometry.activate():
                 self.writer.gdi(*self.fallback.draw(read, player.state, player.objects))
-                self._record_clip()
         elif not (isinstance(read, fixed.SetClipRect | fixed.SetClipRegion) and self._clip_reversed(read)):
             player.play_emf_plus(0, read)
-            if self.as_windows:
-                self.fallback.at_depth(len(player.saved))
 
     def _clip_reversed(self, record: fixed.SetClipRect | fixed.SetClipRegion) -> bool:
         """Clip to rectangles with negative sizes, if there are any.
@@ -407,7 +371,7 @@ class _Conversion:
         makes the picture larger or smaller has one.
         """
         state = self.player.state
-        if self.as_windows or state.coordinates.matrix.kind:
+        if state.coordinates.matrix.kind:
             return False
         if isinstance(record, fixed.SetClipRect):
             old = Region.rect(*record.rect)
@@ -453,25 +417,15 @@ class _Conversion:
             if changed is None:
                 return
             moved, made = changed
-            if self.as_windows:  # It writes that drawing, too, so that a player draws both.
-                (named,) = self.places.use(moved)
-                slot, objects = self.places.add(written(made, self.header.version, as_windows=True))
-                self.places.touch(record.image)
-                self.writer.add(*objects, replace(named, image=slot))
             self.writer.gdi(*self.fallback.draw_bitmap(moved, made, state, player.objects))
-            self._record_clip()
 
     def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
         player = self.player
         try:
             with self.fallback.attempt():
-                metafile = DualMetafile(
-                    record, image, player.state, player.graphics, player.limits, as_windows=self.as_windows
-                )
+                metafile = DualMetafile(record, image, player.state, player.graphics, player.limits)
                 records = self._turned_records(record, image, metafile) or self.fallback.draw_metafile(metafile)
         except UnsupportedOperation:
-            if self.as_windows:
-                raise
             self.writer.gdi(*self._drawn_records(record, image, self.fallback.surface))
             return
         self.writer.gdi(*records)
@@ -490,10 +444,9 @@ class _Conversion:
     ) -> tuple:
         """The pixels of a metafile that GDI+ gives to GDI turned. What GDI draws so isn't what it draws upright.
 
-        There are none for other metafiles, where nothing shows, or if they cannot be drawn here. ``as_windows`` the
-        metafile is drawn upright on a bitmap.
+        There are none for other metafiles, where nothing shows, or if they cannot be drawn here.
         """
-        if self.as_windows or not metafile.shown or metafile.emf_plus or metafile.where.world is None:
+        if not metafile.shown or metafile.emf_plus or metafile.where.world is None:
             return ()
         try:
             return self._drawn_records(record, image, metafile.box)
@@ -509,17 +462,6 @@ class _Conversion:
         if box[0] >= box[2] or box[1] >= box[3]:
             return ()
         return self.fallback.draw_rows(metafile_rows(record, image, self.player, box), state, box)
-
-    def _record_clip(self) -> None:
-        """Clip to a path, and undo that, which has no effect on what follows."""
-        if self.fallback.clipped is None or not self.as_windows:
-            return
-        path, region = (written(value, self.header.version, as_windows=True) for value in self.fallback.clipped)
-        self.fallback.clipped = None
-        slot, objects = self.places.add(path, owner="clip path")
-        self.writer.add(*objects, fixed.SetClipPath(path=slot, combine=CombineMode.INTERSECT))
-        slot, objects = self.places.add(region, once=True)
-        self.writer.add(*objects, fixed.SetClipRegion(region=slot, combine=CombineMode.REPLACE))
 
     def _file(self, rest: tuple) -> Metafile:
         drawn, source = self.recorder.bounds, self.source.header
@@ -548,17 +490,15 @@ def dual(
     *,
     fonts: FontCollection | None = None,
     limits: Limits | None = None,
-    as_windows: bool = False,
     omissions: list[Omission] | None = None,
 ) -> Metafile:
     """The file with GDI records beside its EMF+ ones, which must be all that it has.
 
     GDI records that it has outside of a ``GetDC``, which GDI+ never draws, are
-    left out. The comments of other programs stay, but not ``as_windows``.
+    left out. The comments of other programs stay.
 
-    The GDI records show what the EMF+ ones do. With ``as_windows`` they are
-    those that GDI+ makes, which lose some of it: a ``Clear`` is one pixel, for
-    example. Text is laid out with ``fonts``, by default those of the system.
+    The GDI records show what the EMF+ ones do. Those that GDI+ makes lose some
+    of it: a ``Clear`` is one pixel, for example. Text is laid out with ``fonts``, by default those of the system.
 
     A drawing whose GDI records are not known raises ``UnsupportedOperation``,
     or, if there is a list of ``omissions``, goes into that and gets none. Each
@@ -566,7 +506,7 @@ def dual(
     """
     check_metafile(metafile, Metafile)
     check_options(fonts=fonts, limits=limits, omissions=omissions)
-    made = with_origins(metafile, fonts=fonts, limits=limits, as_windows=as_windows, strict=omissions is None)
+    made = with_origins(metafile, fonts=fonts, limits=limits, strict=omissions is None)
     if omissions is not None:
         omissions.extend(made.omissions())
     return made.metafile
@@ -577,11 +517,10 @@ def with_origins(
     *,
     fonts: FontCollection | None = None,
     limits: Limits | None = None,
-    as_windows: bool = False,
     strict: bool = True,
 ) -> DualFile:
     """What ``dual`` makes, with where its records come from. Unless it is ``strict``, drawings can be lost."""
-    conversion = _Conversion(metafile, fonts, limits, as_windows, strict)
+    conversion = _Conversion(metafile, fonts, limits, strict)
     made = conversion.run()
     origins = conversion.writer.origins
     origins[0] = (Origin(0),)  # Without its header first, a file is no EMF+ one.

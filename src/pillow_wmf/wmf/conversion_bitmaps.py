@@ -12,18 +12,16 @@ from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib, encode_dib24, read_d
 from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..color_adjustment import NEUTRAL
 from ..constants import (
-    BLACKONWHITE,
     BS_NULL,
     COLORONCOLOR,
     HALFTONE,
     RGN_AND,
     SRCCOPY,
 )
-from ..dib_header import Compression, DIBHeader, dib_header, row_bytes, with_fields
-from ..emf.dib import DIB_PAL_COLORS, DIB_PAL_INDICES, info_header
+from ..dib_header import Compression, DIBHeader, dib_header, row_bytes
 from ..emf.variable import GRADIENT_FILL_TRIANGLE
 from ..gdi import Call
-from ..mapping import Mapping, rounded
+from ..mapping import Mapping
 from ..objects import BitmapData
 from ..paint import uses_brush, uses_source
 from ..palette import colorref
@@ -64,7 +62,7 @@ class Transfers:
     def write_gradient(self, call):
         vertices = call.kwargs["vertices"]
         points = tuple(vertex[:2] for vertex in vertices)
-        if self.dc.as_windows or not call.kwargs["meshes"]:
+        if not call.kwargs["meshes"]:
             return
         if call.kwargs["mode"] != GRADIENT_FILL_TRIANGLE:  # A box has two corners more when it is turned.
             pairs = [(vertices[first], vertices[second]) for first, second in call.kwargs["meshes"]]
@@ -79,24 +77,20 @@ class Transfers:
         name = call.name
         handler = getattr(self, f"_transfer_{name}", None)
         if handler is None and name != "plg_blt":
-            if not self.dc.as_windows:
-                self._stamp(call, self._transfer_corners(a))
+            self._stamp(call, self._transfer_corners(a))
             return
         both = _both(a.get("rop", 0))
         drawing = both if a.get("mask") else both[:1]
-        if not self.dc.as_windows and all(rop >> 16 == NO_CHANGE for rop in drawing):
+        if all(rop >> 16 == NO_CHANGE for rop in drawing):
             return
-        if not self.dc.as_windows and self.dc.state.brush.style == BS_NULL and any(map(uses_brush, drawing)):
+        if self.dc.state.brush.style == BS_NULL and any(map(uses_brush, drawing)):
             return
-        if not self.dc.as_windows and self.dc.overflows(self._logical_corners(a)):
+        if self.dc.overflows(self._logical_corners(a)):
             self.stamp_page(call)
             return
-        if not self.dc.as_windows and self._needs_picture(call):
+        if self._needs_picture(call):
             self._stamp(call, self._transfer_corners(a))
             return
-        if self.dc.as_windows and name == "mask_blt" and self._masks(a) and not any(map(uses_source, both)):
-            a = a | {"source": None}
-            call = Call(name, tuple(a.items()))
         try:
             if self.dc.mapping.rotated or call.name == "plg_blt":
                 self._turned(call)
@@ -329,34 +323,19 @@ class Transfers:
             return
         corners = self._transfer_corners(a)
         left, top, right, bottom = _around(corners)
-        if self.dc.as_windows:
-            m11, m12, m21, m22, dx, dy = self.dc.mapping.device_world
-            places = [
-                (rounded(x * m11 + y * m21 + dx), rounded(x * m12 + y * m22 + dy)) for x, y in self._logical_corners(a)
-            ]
-            left, top, right, bottom = (edge(axis) for edge in (min, max) for axis in zip(*places, strict=True))
         if max(-left, -top, right, bottom) > 0x7FFF:
-            if self.dc.as_windows:
-                self.dc.lose(f"The place of this {call.name} is too far away for a WMF")
-            else:
-                self._stamp(call, corners)
+            self._stamp(call, corners)
             return
         whole = call.name == "plg_blt"
-        more = self.dc.as_windows and whole  # The box has a row and a column too many.
-        width, height = right - left + more, bottom - top + more
+        width, height = right - left, bottom - top
         if not width or not height:
             return
-        x, y = self.dc.units.direct(left, top)
-        far_x, far_y = self.dc.units.direct(left + width, top + height)
+        x, y = self.dc.units.unit(left, top)
+        far_x, far_y = self.dc.units.unit(left + width, top + height)
         place = {"x": x, "y": y, "width": far_x - x, "height": far_y - y}
-        shown = self._with_palette(call) if self.dc.as_windows else call
-        if shown is None:
-            return
         origin, mapping = (left, top), self.dc.mapping
-        if self.dc.units.ahead is not None and not whole:
-            origin, mapping, width, height = (x, y), self.dc.places.far, place["width"], place["height"]
         passes = [
-            (rop, self._picture(shown, origin, width, height, mapping, **drawing) if uses_source(rop) else None)
+            (rop, self._picture(call, origin, width, height, mapping, **drawing) if uses_source(rop) else None)
             for rop, drawing in self._passes(call.name, a)
         ]
         if whole:
@@ -371,10 +350,10 @@ class Transfers:
         if self.dc.fine_clips is not None:
             contour = [tuple(value * self.dc.units.fineness >> 4 for value in corner) for corner in corners]
             self.dc.fine_clips.add(self.dc.state.clip, inside, (contour,), RGN_AND)
-        for part in [[each] for each in passes] if self.dc.as_windows else [passes] if passes else []:
+        if passes:
             self.dc.write(fixed.SaveDC())
             self.dc.write_clip(inside)
-            for rop, source in part:
+            for rop, source in passes:
                 self._pass(place, rop, source, src_width=width, src_height=height)
             self.dc.write(fixed.RestoreDC(-1))
 
@@ -402,7 +381,7 @@ class Transfers:
             ]
         else:
             fore, back = a["rop"] >> 16 & 0xFF, a["rop"] >> 24
-            if a["mask"] is None or fore == back and not self.dc.as_windows:  # The same on both sides needs no mask.
+            if a["mask"] is None or fore == back:  # The same on both sides needs no mask.
                 return [(self._named(fore << 16), {"rop": SRCCOPY})]
             if a["source"] is None:  # The mask is the picture.
                 return [(self._named(rop), {"rop": MASK}) for rop in (_halves(fore)[0], _halves(back)[1])]
@@ -418,95 +397,15 @@ class Transfers:
                 for wanted, rop_is_fore in ((fore, True), (back, False))
                 for rop, other in zip(_halves(wanted), (0x00, 0xFF), strict=True)
             ]
-        if self.dc.as_windows:
-            return passes
         return [(self._named(rop), drawing) for rop, drawing in passes if rop != 0xAA0000]
 
     def _named(self, rop):
-        return rop if self.dc.as_windows else NAMED.get(rop >> 16, rop)
+        return NAMED.get(rop >> 16, rop)
 
     def _picture(self, call, origin, width, height, mapping, **drawing):
-        if self.dc.as_windows:
-            a = call.kwargs
-            picture = self._indexes(call, origin, width, height, mapping)
-            if picture is not None:
-                return picture
-            drawing["stretch"] = COLORONCOLOR
-            if call.name == "mask_blt" and a["source"] is not None and a["mask"] is not None:
-                call = Call(call.name, tuple((a | self._whole_mask(a)).items()))
-        encode = encode_dib24 if self.dc.as_windows else compact
-        return encode(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
+        return compact(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
 
-    def _whole_mask(self, a):
-        """The mask of a transfer with a row or a column for all of the picture. It has no bits beyond its edges.
-
-        A mirrored one isn't mirrored, but begins at the same place.
-        """
-        mask = self._mask(a)
-        size = a["src_size"] or (a["width"], a["height"])
-        if mask.depth != 1 or not mask.complete:
-            return {}
-        wide, high = map(abs, size)
-        left, top = a["mask_x"], a["mask_y"]
-        row = TransferMask(mask, left, top).row_reader(range(wide))
-        samples = [value & 1 for y in range(high) for value in row(y)]
-        mask = encode_dib(wide, high, samples, depth=1, colors=BLACK_AND_WHITE)
-        return {"mask": mask, "mask_usage": 0, "mask_x": max(0, -size[0]), "mask_y": max(0, -size[1])}
-
-    def _indexes(self, call, origin, width, height, mapping):
-        """A picture with the depth and the colours of its source, or of the mask if that is the picture.
-
-        The first colour is around it. There is none for a bitmap without a table, or with two sources.
-        """
-        a = call.kwargs
-        if call.name == "plg_blt" or a["source"] is not None and a.get("mask") is not None:
-            return None
-        name, usage = ("source", 0) if a["source"] is not None else ("mask", a["mask_usage"])
-        layout = read_dib(BitmapData("dib", a[name].data), color_usage=usage, max_pixels=self.dc.max_bitmap_pixels)
-        if layout.depth > 8 or not layout.complete or DIBHeader.read(a[name].data).compression != Compression.RGB:
-            return None
-        colors = BLACK_AND_WHITE if name == "mask" else layout.colors
-        colors = (*colors, *[(0, 0, 0)] * ((1 << layout.depth) - len(colors)))
-        places = map(colors.index, colors) if layout.depth > 1 else (0, 1)  # The first of equal colours stands for all.
-        plain = _with_colors(layout, [(place, place, place) for place in places])
-        if name == "mask":
-            # A mirrored mask isn't mirrored here, and begins a pixel too far.
-            wide, high = map(abs, a["src_size"] or (a["width"], a["height"]))
-            size = {
-                "src_x": a["mask_x"] + (a["width"] < 0),
-                "src_y": a["mask_y"] + (a["height"] < 0),
-                "src_width": wide,
-                "src_height": high,
-            }
-            left, top = min(a["x"], a["x"] + a["width"]), min(a["y"], a["y"] + a["height"])
-            place = {"x": left, "y": top, "width": abs(a["width"]), "height": abs(a["height"])}
-            call = Call.make("dib_stretch_blt", **place, **size, rop=SRCCOPY, source=plain)
-        else:
-            call = Call(call.name, tuple((a | {"source": plain}).items()))
-        stretch = BLACKONWHITE if layout.depth == 1 else COLORONCOLOR
-        drawn = self._drawn(call, origin, width, height, mapping, stretch=stretch)
-        data = encode_dib(width, height, drawn[::3], depth=layout.depth, colors=colors).data
-        return BitmapData("dib", with_fields(data, colors=0))
-
-    def _with_palette(self, call):
-        """A transfer whose bitmap has colours in place of indexes into the palette, or None if it can't have any."""
-        a, usage = call.kwargs, getattr(self.dc.record, "usage", 0)
-        if a.get("source") is None or not usage:
-            return call
-        if usage != DIB_PAL_COLORS:
-            return None
-        bitmap = BitmapData("dib", info_header(self.dc.record.bitmap_info, usage) + self.dc.record.bits)
-        layout = read_dib(bitmap, color_usage=usage, max_pixels=self.dc.max_bitmap_pixels)
-        if layout.depth > 8 or not layout.complete or DIBHeader.read(bitmap.data).compression != Compression.RGB:
-            return call
-        entries = self.dc.written_entries(self.dc.state.palette)
-        palette = [tuple(entry[:3]) for entry in entries]
-        changes = {"source": _with_colors(layout, layout.with_palette(palette).colors)} | (
-            {"color_usage": 0} if "color_usage" in a else {}
-        )
-        return Call(call.name, tuple((a | changes).items()))
-
-    def _drawn(self, call, origin, width, height, mapping=None, *, rop=SRCCOPY, paper=0, clip=NO_CLIP, stretch=None):
+    def _drawn(self, call, origin, width, height, mapping=None, *, rop=SRCCOPY, paper=0, clip=NO_CLIP):
         """The pixels of a box when only this call draws there, with another ``rop`` unless that is None.
 
         The ``paper`` is a level of gray or a picture.
@@ -522,8 +421,6 @@ class Transfers:
         mapping = replace(mapping, viewport_origin=(x - origin[0], y - origin[1]))
         context._font_xform = self.dc._font_xform
         context._state = replace(self.dc.state, mapping=mapping, clip=_moved_clip(clip, origin))
-        if stretch is not None:
-            context._state.stretch_mode = stretch
         arguments = call.kwargs | ({"rop": rop} if "rop" in call.kwargs and rop is not None else {})
         context.invoke(Call(call.name, tuple(arguments.items())))
         return context.image.convert("RGB").tobytes()
@@ -533,8 +430,6 @@ class Transfers:
 
         Windows writes nothing if the rows of the mask or of the source begin at the top.
         """
-        if self.dc.as_windows:
-            return all(bitmap is None or DIBHeader.read(bitmap.data).height > 0 for bitmap in (a["mask"], a["source"]))
         if a["mask"] is None:
             return True
         mask = self._mask(a)
@@ -551,10 +446,11 @@ class Transfers:
         across, down = a["src_size"] or (a["width"], a["height"])
         source, x, y = a["source"], a["src_x"], a["src_y"]
         if source is None and a["mask"] is not None:
-            colors = None if self.dc.as_windows else BLACK_AND_WHITE  # A mask's own mean nothing.
-            source, x, y = self._bitmap(a["mask"], a["mask_usage"], colors)[0], a["mask_x"], a["mask_y"]
-            if self.dc.as_windows:  # A mirrored mask isn't mirrored, and begins a pixel too far.
-                x, y = (at + 1 - size if size < 0 else at for at, size in ((x, across), (y, down)))
+            source, x, y = (
+                self._bitmap(a["mask"], a["mask_usage"], BLACK_AND_WHITE)[0],
+                a["mask_x"],
+                a["mask_y"],
+            )  # Its colours mean nothing.
         elif source is not None and a["mask"] is None:
             source = self._bitmap(source, 0)[0]
             y = self._first_row(y, down, passes[0][0], a["source"], source)
@@ -576,20 +472,18 @@ class Transfers:
         surface = Surface(*size, (0, 0, 0))
         context = self._context(surface)
         box = {"x": 0, "y": 0, "width": size[0], "height": size[1], "src_x": 0, "src_y": 0}
-        if not self.dc.as_windows:
-            context.set_text_color(colorref(self.dc.state.text_color))
-            context.set_background_color(colorref(self.dc.state.background_color))
+        context.set_text_color(colorref(self.dc.state.text_color))
+        context.set_background_color(colorref(self.dc.state.background_color))
         context.dib_bit_blt(**box, rop=SRCCOPY, source=a["source"])
         place = {"x": a["src_x"], "y": a["src_y"], "width": across, "height": down, "src_size": None}
         context.mask_blt(**(a | place | {"rop": rop}))
-        encode = encode_dib24 if self.dc.as_windows else compact
-        return encode(RGBBitmap(*size, context.image.convert("RGB").tobytes()))
+        return compact(RGBBitmap(*size, context.image.convert("RGB").tobytes()))
 
     def _transfer_pat_blt(self, a):
         if uses_source(a["rop"]):
             return  # There is no bitmap.
         place = self._place(a)
-        if not self.dc.as_windows and not reached(place.values()):
+        if not reached(place.values()):
             place = self._shown(place)
             if place is None:
                 return
@@ -630,7 +524,7 @@ class Transfers:
         All operations but SRCCOPY count the rows of a top-down bitmap from the other end.
         """
         before, after = (DIBHeader.read(bitmap.data).height for bitmap in (given, written))
-        if self.dc.as_windows or (before < 0) == (after < 0) or rop >> 16 & 0xFF == SRCCOPY >> 16:
+        if (before < 0) == (after < 0) or rop >> 16 & 0xFF == SRCCOPY >> 16:
             return src_y
         return abs(after) - src_y - rows
 
@@ -644,7 +538,7 @@ class Transfers:
         follows = self._restored is not None and self.dc.records[-1] is self._restored and not uses_brush(a["rop"])
         if follows:
             del self.dc.records[-2:]
-        elif self.dc.as_windows or colors == BLACK_AND_WHITE or not self._is_monochrome(source):
+        elif colors == BLACK_AND_WHITE or not self._is_monochrome(source):
             self._blit(place, a, src_y, source)
             return
         else:
@@ -675,19 +569,6 @@ class Transfers:
             )
         )
 
-    def write_stored(self, record, header, first=0):
-        """A bitmap without rows or columns, with the bits that it has all the same."""
-        across, down = (getattr(record, name, None) for name in ("src_width", "src_height"))
-        width, height = getattr(record, "width", across), getattr(record, "height", down)
-        across, down = across or width, down or height
-        a = {"src_x": record.src_x, "src_width": across, "src_height": down, "rop": getattr(record, "rop", SRCCOPY)}
-        src_y = record.src_y if hasattr(record, "src_m11") else header.height + first - record.src_y - down
-        size = len(record.bits) if self.dc.device_bits else header.image_size
-        data = with_fields(record.bitmap_info, height=header.height, image_size=size) + record.bits
-        data += bytes(len(data) % 2)  # Records have whole words.
-        place = self.dc.places.size(record.x, record.y, width, height)
-        self._blit(place, a, src_y, BitmapData("dib", data))
-
     def _transfer_stretch_dib(self, a):
         self._transfer_dib_stretch_blt(a, a["color_usage"], bottom_up=True)
 
@@ -696,37 +577,28 @@ class Transfers:
         layout = read_dib(BitmapData("dib", bitmap.data), color_usage=usage, max_pixels=self.dc.max_bitmap_pixels)
         if not layout.complete:
             raise RejectedBitmap("The bitmap ends early")
-        if layout.depth == 64 and not self.dc.as_windows:
+        if layout.depth == 64:
             raise RejectedBitmap("GDI doesn't draw it, and LibreOffice then nothing of the whole file")
         header = DIBHeader.read(bitmap.data)
         layout = layout.with_palette(self.dc.state.palette.colors())
-        kept = layout.depth == 16 and not self.dc.as_windows and not (usage or header.size != 40)
+        kept = layout.depth == 16 and not (usage or header.size != 40)
         if layout.depth in (16, 32) and not kept or header.compression != Compression.RGB:
-            encode = encode_dib24 if self.dc.as_windows else compact
-            return encode(layout.decode()), layout.height
+            return compact(layout.decode()), layout.height
         given = colors is not None
         profile = header.size == 124 and not usage and bitmap.data[56:60] in (b"DEBM", b"KNIL")
         # Many programs know only the header of 40 bytes, and no more colours than the pixels can name.
         named = 1 << layout.depth if layout.depth <= 8 else 0
-        plain = not self.dc.as_windows and (not profile and header.size != 40 or header.colors > named)
+        plain = not profile and header.size != 40 or header.colors > named
         colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
         if usage or header.size < 40 or given or plain:
             info = dib_header(layout.width, layout.height, layout.depth)
-            if self.dc.as_windows and usage == DIB_PAL_INDICES:
-                colors = b""
             colors = colors.ljust(4 << layout.depth, b"\0") if colors else colors
         else:
             info = bitmap.data[: header.size]
-            if self.dc.as_windows:
-                # Windows takes no colours where the header doesn't say how many there are.
-                colors = colors[: 4 * header.colors]
-                info = with_fields(info, colors=min(header.colors, 1 << layout.depth))
-                if getattr(self.dc.record, "usage", 0) and not usage:  # It has colours for indices of the palette.
-                    info, colors = with_fields(info, colors=0), colors.ljust(4 << layout.depth, b"\0")
         stride, height = row_bytes(layout.width, layout.depth), layout.height
         bits = bytes(layout.data[layout.offset : layout.offset + stride * height])
         signed = -height if layout.top_down else height
-        size = header.image_size if self.dc.as_windows and not (usage or self.dc.device_bits) else stride * height
+        size = stride * height
         info = b"".join((info[:8], pack("<i", signed), info[12:20], pack("<I", size), info[24:]))
         if profile and not plain:
             offset, count = unpack("<II", info[112:120])
@@ -768,15 +640,6 @@ def compact(bitmap):
 def _halves(rop):
     """Two operations that together do another: what it does where the source is white, and where it is black."""
     return (rop & 0xCC | 0x22) << 16, (rop & 0x33 | 0x88) << 16
-
-
-def _with_colors(layout, colors):
-    """A bitmap of these bits with a table of its own."""
-    signed = -layout.height if layout.top_down else layout.height
-    size = row_bytes(layout.width, layout.depth) * layout.height
-    table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors)
-    header = dib_header(layout.width, signed, layout.depth, colors=len(colors))
-    return BitmapData("dib", header + table + bytes(layout.data[layout.offset : layout.offset + size]))
 
 
 def _both(rop):

@@ -6,6 +6,7 @@ The files in ``recordings`` are those of the scenarios with the same names in
 
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path as FilePath
 
 import pytest
@@ -13,6 +14,7 @@ import pytest
 import pillow_wmf
 from pillow_wmf import Metafile, PlaceableHeader, emf, emfplus, render
 from pillow_wmf.constants import GM_ADVANCED, LAYOUT_RTL
+from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Recorder, assemble, payloads
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
@@ -26,6 +28,7 @@ from pillow_wmf.emfplus.constants import (
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import DrawImagePoints
+from pillow_wmf.emfplus.dual_leftovers import CLOSING, closing_transfer
 from pillow_wmf.emfplus.effects import Blur
 from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
@@ -70,6 +73,19 @@ def without_slots(records):
                 values[name] = table.get(values[name])
         result.append(values)
     return result
+
+
+def without_closing(file):
+    """A file of Windows without the transfer at its end, by which GDI+ makes GDI find the bounds."""
+    end = max(index for index, record in enumerate(file.records) if isinstance(record, Comment))
+    for start in range(max(end - CLOSING, 0), end):
+        if closing_transfer(file.records[start:end]):
+            size = sum(len(record.to_bytes()) for record in file.records[start:end])
+            header = replace(
+                file.header, size=file.header.size - size, record_count=file.header.record_count - (end - start)
+            )
+            return replace(file, header=header, records=(*file.records[:start], *file.records[end:]))
+    return file
 
 
 def names(recorder):
@@ -248,10 +264,15 @@ def clips(r):
     "draw", (states, repeated_states, modes, shape_calls, object_overflow, device_contexts, gdi_drawing, clips)
 )
 def test_same_calls_make_the_same_file(draw):
-    recorder = Recorder(frame=FRAME, as_windows=True)
+    recorder = Recorder(frame=FRAME)
     draw(recorder)
     name = {"gdi_drawing": "gdi"}.get(draw.__name__, draw.__name__.replace("_", "-"))
-    assert recorder.to_bytes() == recorded(name)
+    ours, theirs = Metafile.from_bytes(recorder.to_bytes()), without_closing(Metafile.from_bytes(recorded(name)))
+    if name == "shape-calls":  # Windows writes a compound line of no parts into the pen there.
+        assert ours.header == replace(theirs.header, size=ours.header.size)
+        assert read(ours.to_bytes())[2:] == read(theirs.to_bytes())[2:]
+    else:
+        assert ours == theirs
 
 
 def draw_again(recorder, records):
@@ -345,9 +366,9 @@ ALL_DRAWN = (
 @pytest.mark.parametrize("name", ALL_DRAWN)
 def test_same_drawing_makes_the_same_file(name):
     data = recorded(name)
-    recorder = Recorder(frame=FRAME, as_windows=True)
+    recorder = Recorder(frame=FRAME)
     draw_again(recorder, read(data))
-    ours, theirs = Metafile.from_bytes(recorder.to_bytes()), Metafile.from_bytes(data)
+    ours, theirs = Metafile.from_bytes(recorder.to_bytes()), without_closing(Metafile.from_bytes(data))
     if name == "images":  # An image there was freed, and the next one took its slot.
         assert ours.header == theirs.header
         assert without_slots(read(ours.to_bytes())) == without_slots(read(data))
@@ -611,22 +632,17 @@ def test_bounds_of_glyphs(positions, options, expected):
     ),
 )
 def test_frame_from_the_bounds(draw, bounds, frame):
-    recorder = Recorder(as_windows=True)
+    recorder = Recorder()
     draw(recorder)
     header = recorder.metafile().header
     assert (header.bounds, header.frame) == (bounds, frame)
 
 
-# What the option keeps
-
-
-def test_equal_objects_share_a_slot_unless_as_windows():
-    def draw(recorder):
-        for color in (RED, RED, BLUE, RED):
-            recorder.draw_line(Pen(2.0, SolidBrush(color)), (0, 0), (5, 5))
-        return len(objects(read(recorder.to_bytes())))
-
-    assert (draw(Recorder()), draw(Recorder(as_windows=True))) == (2, 4)
+def test_equal_objects_share_a_slot():
+    recorder = Recorder()
+    for color in (RED, RED, BLUE, RED):
+        recorder.draw_line(Pen(2.0, SolidBrush(color)), (0, 0), (5, 5))
+    assert len(objects(read(recorder.to_bytes()))) == 2
 
 
 def test_a_changed_object_keeps_its_slot():
@@ -645,27 +661,21 @@ def test_raw_bitmaps_are_kept():
     recorder = Recorder()
     recorder.draw_image(bitmap, (0, 0, 8, 8))
     assert objects(read(recorder.to_bytes())) == [bitmap]
-    with pytest.raises(UnsupportedOperation, match="PNG"):
-        Recorder(as_windows=True).draw_image(bitmap, (0, 0, 8, 8))
 
 
-def test_the_description_is_kept_unless_as_windows():
+def test_the_description_is_kept():
     assert Recorder().metafile(description="Tool\0Title").header.description == "Tool\0Title"
-    assert not Recorder(as_windows=True).metafile(description="Tool\0Title").header.description
 
 
-def test_advances_of_the_font_become_positions_only_as_windows():
-    def draw(recorder):
-        recorder.draw_driver_string("AV.", Font(20.0, UnitType.PIXEL, 0, "Arial"), [(50, 60)], BLACK, 5)
-        (record,) = (r for r in read(recorder.to_bytes()) if type(r).__name__ == "DrawDriverString")
-        return record.options, record.positions.coordinates[:2]
-
-    kept, theirs = draw(Recorder()), draw(Recorder(as_windows=True))
-    assert (kept[0], theirs[0]) == (5, 1)
-    assert kept[1] == theirs[1] == ((50.0, 60.0), (pytest.approx(63, abs=0.01), 60.0))
+def test_advances_of_the_font_stay_so_beside_their_positions():
+    recorder = Recorder()
+    recorder.draw_driver_string("AV.", Font(20.0, UnitType.PIXEL, 0, "Arial"), [(50, 60)], BLACK, 5)
+    (record,) = (r for r in read(recorder.to_bytes()) if type(r).__name__ == "DrawDriverString")
+    assert record.options == 5
+    assert record.positions.coordinates[:2] == ((50.0, 60.0), (pytest.approx(63, abs=0.01), 60.0))
 
 
-def test_a_dual_metafile_as_image_is_kept_unless_as_windows():
+def test_a_dual_metafile_as_image_is_kept():
     data = recorded("nested-metafiles")
     inner = objects(read(data))[0].data
     writer = emfplus.Writer(dual=True, dpi=(96, 96), display=True)
@@ -676,15 +686,9 @@ def test_a_dual_metafile_as_image_is_kept_unless_as_windows():
                 writer.gdi(emf.fixed.Rectangle(1, 2, 3, 4))
     dual = MetafileImage(5, writer.metafile(bounds=(0, 0, 9, 9), frame=(0, 0, 300, 300)).to_bytes())
 
-    def draw(recorder):
-        recorder.draw_image(dual, (0, 0, 20, 20), (0, 0, 10, 10))
-        return objects(read(recorder.to_bytes()))[0]
-
-    assert draw(Recorder()) == dual
-    theirs = draw(Recorder(as_windows=True))
-    kinds = [type(record).__name__ for record in Metafile.from_bytes(theirs.data).records]
-    assert theirs.metafile_type == 4 and "Rectangle" not in kinds and kinds[-1] == "Eof"
-    assert [vars(r) for r in read(theirs.data)] == [vars(r) for r in read(dual.data)]
+    recorder = Recorder()
+    recorder.draw_image(dual, (0, 0, 20, 20), (0, 0, 10, 10))
+    assert objects(read(recorder.to_bytes())) == [dual]
 
 
 def test_what_draws_nothing_has_no_record():
@@ -738,8 +742,6 @@ def test_version_1():
         recorder.draw_image(bitmap, (0, 0, 8, 8), effect=Blur(3.0, False))
     with pytest.raises(UnsupportedOperation, match="one kind of anti-aliasing"):
         recorder.set_smoothing_mode(5)
-    with pytest.raises(UnsupportedOperation, match="version 1.1 alone"):
-        Recorder(version=VERSION_1, as_windows=True)
 
 
 # What is refused
@@ -807,7 +809,7 @@ def test_the_library_does_not_load_emf_plus():
     ids=("world", "layout"),
 )
 def test_a_recorder_gives_the_same_file_again(change):
-    recorder = Recorder(as_windows=True)
+    recorder = Recorder()
     recorder.fill_rectangle(0xFF112233, (10, 10, 50, 40))
     with recorder.get_dc() as gdi:
         gdi.rectangle(5, 5, 20, 20)

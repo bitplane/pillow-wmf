@@ -1076,17 +1076,16 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self._text_preparation().language_pack_draws(args)
 
     def measure_text(
-        self, args: dict[str, Any], *, as_windows: bool = False, spaced: bool = False
+        self, args: dict[str, Any], *, spaced: bool = False
     ) -> tuple[
         str,
         tuple[int, ...],
         tuple[int, int, int, int] | None,
         tuple[float | Fraction, float | Fraction] | None,
         tuple[int, int] | None,
-        tuple[Any, ...],
     ]:
         """What a recording DC derives from text output; see ``TextPreparation.measure``."""
-        return self._text_preparation().measure(args, as_windows=as_windows, spaced=spaced)
+        return self._text_preparation().measure(args, spaced=spaced)
 
     def _apply_set_font_xform(self, call, prepared, result):
         # A DC field, not saved by SaveDC: playback sets and clears it per record.

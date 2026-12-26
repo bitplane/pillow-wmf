@@ -89,9 +89,7 @@ class Recorder(_Either):
     """
 
     @overload
-    def __new__(
-        cls, format: Literal["wmf"] = "wmf", *, trace_calls: bool = False, as_windows: bool = False
-    ) -> wmf.Recorder: ...
+    def __new__(cls, format: Literal["wmf"] = "wmf", *, trace_calls: bool = False) -> wmf.Recorder: ...
     @overload
     def __new__(
         cls,
@@ -100,13 +98,10 @@ class Recorder(_Either):
         device: ReferenceDevice = ...,
         trace_calls: bool = False,
         fonts: "FontCollection | None" = None,
-        as_windows: bool = False,
         page_width: int | None = None,
     ) -> emf.Recorder: ...
     @overload
-    def __new__(
-        cls, format: str, *, trace_calls: bool = False, as_windows: bool = False
-    ) -> wmf.Recorder | emf.Recorder: ...
+    def __new__(cls, format: str, *, trace_calls: bool = False) -> wmf.Recorder | emf.Recorder: ...
     def __new__(cls, format: str = "wmf", **options: Any) -> wmf.Recorder | emf.Recorder:
         if format not in RECORDERS:
             raise ValueError(f"Unknown metafile format: {format!r}")

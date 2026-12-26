@@ -20,7 +20,7 @@ from pillow_wmf import (
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.mapping import ReferenceDevice
 
-SHARED = "device", "fonts", "limits", "as_windows", "omissions"
+SHARED = "device", "fonts", "limits", "omissions"
 
 
 def recorded(kind):
@@ -43,7 +43,7 @@ CALLS = {
 @pytest.mark.parametrize("name", CALLS)
 def test_an_option_of_another_type_is_told_by_its_name(name):
     call, *source = CALLS[name]
-    options = [option for option in SHARED if option in signature(call).parameters and option != "as_windows"]
+    options = [option for option in SHARED if option in signature(call).parameters]
     assert "fonts" in options
     for option in options:
         with pytest.raises(TypeError, match=f"^{option} must be "):
@@ -91,12 +91,6 @@ def test_extents_are_two_integers(extents, error, said):
 def test_extents_must_fit_an_emf():
     with pytest.raises(ValueError, match="too large for an EMF"):
         emf.from_wmf(WINDOWS, mode=4, extents=(2**31 - 1, 100))
-
-
-def test_a_file_too_small_for_windows_is_no_wrong_value():
-    small = wmf.Metafile.build(WINDOWS.records, placeable=wmf.PlaceableHeader(0, 0, 1, 1, 1440))
-    with pytest.raises(UnsupportedOperation, match="less than a pixel"):
-        emf.from_wmf(small, as_windows=True)
 
 
 @pytest.mark.parametrize("rect", ((0, 0, 10), (0, 0, 9.5, 9), (0, 0, 2**40, 9), 5))

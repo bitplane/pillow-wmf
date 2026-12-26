@@ -67,10 +67,9 @@ def opened(file):
 
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dual", [False, True])
-@pytest.mark.parametrize("as_windows", [False, True])
 @pytest.mark.parametrize("name", DRAWINGS)
-def test_what_the_recorder_writes_can_be_opened(name, dual, as_windows):
-    gc = emfplus.Recorder(fonts=FontCollection(), dual=dual, as_windows=as_windows)
+def test_what_the_recorder_writes_can_be_opened(name, dual):
+    gc = emfplus.Recorder(fonts=FontCollection(), dual=dual)
     DRAWINGS[name](gc)
     file = gc.metafile()
     frame = file.header.frame
@@ -97,8 +96,8 @@ def test_the_bounds_of_a_mark_with_advances_are_those_of_a_blank():
     assert bounds[0] == bounds[1]
 
 
-def test_a_file_as_of_windows_has_the_frame_of_both_halves():
-    gc = emfplus.Recorder(dual=True, as_windows=True)
+def test_a_file_has_the_frame_of_both_halves():
+    gc = emfplus.Recorder(dual=True)
     DRAWINGS["small"](gc)
     header = gc.metafile().header
     assert header.bounds == (10, 10, 11, 11)
@@ -115,19 +114,17 @@ def test_the_size_stays_that_of_the_emfplus_half_if_it_shows_something():
 
 
 @pytest.mark.parametrize("frame", [(0, 0, 0, 0), (0, 0, 100, 0), (0, 0, 0, 100)])
-def test_a_given_frame_without_a_size_plays_but_windows_takes_none(frame):
-    with pytest.raises(InvalidOperation, match="width and a height"):
-        emfplus.Recorder(frame=frame, as_windows=True)
+def test_a_given_frame_without_a_size_plays(frame):
+    """Windows takes none."""
     gc = emfplus.Recorder(frame=frame)
     rectangle(10.0, 10.0, 20.0, 20.0)(gc)
     assert min(opened(gc.metafile())) > 0
 
 
-@pytest.mark.parametrize("as_windows", [False, True])
 @pytest.mark.parametrize("frame", [(100, 0, 0, 100), (0, 100, 100, 0)])
-def test_a_given_frame_can_not_be_reversed(frame, as_windows):
+def test_a_given_frame_can_not_be_reversed(frame):
     with pytest.raises(InvalidOperation, match="reversed"):
-        emfplus.Recorder(frame=frame, as_windows=as_windows)
+        emfplus.Recorder(frame=frame)
 
 
 def test_the_gdi_recorder_takes_no_reversed_frame():
