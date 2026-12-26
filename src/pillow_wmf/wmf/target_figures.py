@@ -34,7 +34,7 @@ from .conversion_dashes import dashes
 from .conversion_objects import NULL_PEN
 from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
 from .conversion_units import FARTHEST
-from .conversion_winding import layers, paints_again, paints_over
+from .conversion_winding import crowded, layers, paints_again, paints_over
 from .target_objects import DRAWING_RECORDS, NO_PEN, Objects
 
 FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
@@ -69,7 +69,7 @@ class Figures(Objects):
     """Writes lines, figures and paths, and the outlines of pens that a WMF doesn't have."""
 
     def invoke(self, call):
-        self._outlined = self._flat = self._pictured = False
+        self._outlined = self._flat = self._merged = self._pictured = False
         self._drawing = call.name
         before = None if self.as_windows else self._state.snapshot()
         start = len(self.records)
@@ -232,7 +232,7 @@ class Figures(Objects):
         brush = self._state.pen.brush
         moved = brush and self._moved(brush, opaque=False)
         self._show(self._pen, moved or self._pen_brush(self._pen))
-        if self._flat:
+        if self._flat or self._merged:  # The WMF has a pen for other lines.
             self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
         with self.own_objects():
             self._polygons(figures, mode=WINDING)
@@ -363,8 +363,22 @@ class Figures(Objects):
 
     def _apply_poly_polyline(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
-            for points in call.kwargs["polylines"]:
-                self._polyline(self._places(points, polyline=True))
+            self._polylines([self._places(points, polyline=True) for points in call.kwargs["polylines"]])
+
+    def _polylines(self, lines):
+        """The lines of one call, of which GDI paints all that a wide pen covers once."""
+        if self._painted_again(lines):
+            self._outlined = self._merged = True
+            return
+        for line in lines:
+            self._polyline(line)
+
+    def _painted_again(self, lines):
+        """Whether it shows that a WMF needs more than one record for lines, which then lie on each other."""
+        if self.as_windows or paints_again(self._state.rop2) or self._painter().realized_pen.cosmetic:
+            return False
+        reach = [self.places.widest(self._state.pen.width) * unit // 2 + 1 for unit in self.units.per_pixel]
+        return max(map(len, lines), default=0) > MANY or crowded([line for line in lines if len(line) > 1], reach)
 
     def _apply_polygon(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
@@ -456,8 +470,7 @@ class Figures(Objects):
         if self._state.recording_path:
             super()._stroke_paths(paths, miter=miter, extend=extend)
             return
-        for path in paths:
-            self._polyline(self.places.figure(path))
+        self._polylines([self.places.figure(path) for path in paths])
 
     def _apply_set_pixel(self, call, prepared, result):
         a = call.kwargs
@@ -624,7 +637,10 @@ class Figures(Objects):
 
     def _arc_from_position(self, path, a, *, swept=False):
         """A line to an arc and the arc, which a WMF has no single record for."""
-        box = {} if self.mapping.rotated else self.places.figure_box(a)
+        # An arc alone is moved inside of its box by some pens, and has another end where it meets the line.
+        pen, single = self._state.pen, not (self.as_windows or self._painter().realized_pen.cosmetic)
+        single = single and (swept and pen.style == PS_INSIDEFRAME or not paints_again(self._state.rop2))
+        box = {} if self.mapping.rotated or single else self.places.figure_box(a)
         radials = {}
         if box and swept and not self.as_windows:  # Those of the angles can be far from whole logical points.
             ends = [self.places.whole(end) for end in (path.commands[0][0], path.commands[-1][-1])]

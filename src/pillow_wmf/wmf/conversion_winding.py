@@ -78,6 +78,17 @@ def _overlap(first, second):
     return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
 
 
+def crowded(lines, reach):
+    """Whether the boxes of any two lines meet, where pens reach this far from them across and upright."""
+    if len(lines) > MOST_CONTOURS:
+        return True
+    boxes = [
+        (left - reach[0], top - reach[1], right + reach[0], bottom + reach[1])
+        for left, top, right, bottom in map(_box, lines)
+    ]
+    return any(_overlap(*pair) for pair in combinations(boxes, 2))
+
+
 def _turn(points):
     """1 or -1 if a contour winds that way around everything that it holds, or else 0."""
     edges = [(a, b) for a, b in zip(points, points[1:] + points[:1], strict=True) if a != b]

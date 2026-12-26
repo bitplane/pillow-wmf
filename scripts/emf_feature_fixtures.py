@@ -311,6 +311,44 @@ def rectangle_pens(d):
         d.add(fixed.EndPath(), fixed.StrokePath(0, 0, 0, 0))
 
 
+def crossing_strokes(d):
+    """Figures of one call that cross, drawn by wide pens in modes that show what is painted twice.
+
+    The rows are a pen of CreatePen, a geometric one and a hatched one, each with R2_NOT and with R2_XORPEN. Two lines
+    of PolyPolyline, of PolyDraw and of a path cross, then two figures of a path that StrokeAndFillPath draws. The last
+    column is AngleArc from the middle of its circle with a pen that would stay inside of the frame of a box.
+    """
+    d.add(fixed.SelectObject(STOCK | 5))  # NULL_BRUSH
+
+    def pen(kind, style=PS_SOLID):
+        if kind == 0:
+            d.pen(style, d.u(5), 0x803000)
+            return
+        brush, hatch = (0, 0) if kind == 1 else (2, 4)
+        style |= PS_GEOMETRIC
+        d.select(lambda slot: bitmaps.ExtCreatePen(slot, 0, 0, 0, 0, style, d.u(5), brush, 0x803000, hatch, ()))
+
+    for row in range(6):
+        pen(row // 2)
+        d.add(fixed.SetROP2((6, 7)[row % 2]))
+        for column in range(4):
+            x, y = 25 * column, 21 * row
+            down, up = (
+                tuple((d.u(x + across), d.u(y + below)) for across, below in line)
+                for line in (((4, 4), (21, 17)), ((4, 17), (21, 4)))
+            )
+            if column == 0:
+                d.add(variable.PolyPolyline((0, 0, 0, 0), (down, up)))
+            elif column == 1:
+                d.add(variable.PolyDraw((0, 0, 0, 0), down + up, bytes((PT_MOVETO, PT_LINETO) * 2)))
+            else:
+                d.add(fixed.BeginPath(), variable.Polyline((0, 0, 0, 0), down), variable.Polyline((0, 0, 0, 0), up))
+                d.add(fixed.EndPath(), (fixed.StrokePath, fixed.StrokeAndFillPath)[column - 2](0, 0, 0, 0))
+        pen(row // 2, PS_INSIDEFRAME)
+        x, y = d.u(113), d.u(21 * row + 10)
+        d.add(fixed.MoveToEx(x, y), fixed.AngleArc(x, y, d.u(7), 30.0, 240.0))
+
+
 def rectangle_pens_nested(d):
     """The same rectangles from an embedded metafile at 1:1."""
     inner = type(d)(d.extent)
@@ -4213,6 +4251,7 @@ FEATURES = (
     ("paths", paths, (128, 51)),
     ("extended-pens", extended_pens, (128, 51)),
     ("rectangle-pens", rectangle_pens, (128, 51)),
+    ("crossing-strokes", crossing_strokes, (128,)),
     ("rectangle-pens-nested", rectangle_pens_nested, (128,)),
     ("brushes", brushes, (128, 51)),
     ("clip-regions", clip_regions, (128, 51)),
