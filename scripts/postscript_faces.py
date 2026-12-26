@@ -40,6 +40,9 @@ EDITED = {
 }
 LETTERS = "".join(map(chr, range(33, 127)))
 LINE = "Hamburgefonstiv 0123 Bold & quick"
+# Letters with curves, for larger sizes of some fonts. From 100 pixels smoothed ones cover all that they touch.
+CURVED = "S8a&"
+LARGER = 30, 34, 40, 46, 49, 51, 54, 60, 70, 84, 98, 99, 100, 101, 120, 150
 SIZE = 640, 300
 
 
@@ -90,12 +93,21 @@ def asked(name):
 
 
 def cells():
-    """The font, em and quality of each picture. It has ``LETTERS`` one by one, and ``LINE``."""
-    return [(name, em, quality) for name in FACES for em in range(8, 29) for quality in (3, 4)] + [
-        (name, em, 3) for name in EDITED for em in range(8, 29)
-    ]
+    """The font, em and quality of each picture. It has ``LETTERS`` one by one, and ``LINE``, or ``CURVED``."""
+    return (
+        [(name, em, quality) for name in FACES for em in range(8, 29) for quality in (3, 4)]
+        + [(name, em, 3) for name in EDITED for em in range(8, 29)]
+        + [
+            (name, em, quality)
+            for name in ("Sans", "Roman Bold Italic", "Source")
+            for em in LARGER
+            for quality in (3, 4)
+        ]
+    )
 
 
-def places():
-    """Where each string is drawn, by its baseline."""
+def places(em):
+    """Where each string is drawn at an em, by its baseline."""
+    if em in LARGER:
+        return [(12 + 158 * i, 200, letter) for i, letter in enumerate(CURVED)]
     return [(6 + 39 * (i % 16), 32 + 40 * (i // 16), letter) for i, letter in enumerate(LETTERS)] + [(6, 275, LINE)]
