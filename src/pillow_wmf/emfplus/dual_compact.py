@@ -10,6 +10,7 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from ..bitmap import RGBBitmap
 from ..halftone import classify_content
+from ..halftone_fixup import fixup_bitmap
 from ..objects import BitmapData
 from .areas import Box
 from .dual_bitmaps import (
@@ -80,10 +81,16 @@ def _seen(image: Image.Image) -> list[Image.Image]:
 
 
 def _enlarged(small: Image.Image, size: tuple[int, int], repeated: bool) -> Image.Image:
-    """About what GDI makes of an image. It repeats the pixels of small ones and of some with few colours."""
+    """About what GDI makes of an image. It repeats the pixels of small ones and of some with few colours.
+
+    First it undoes what may be a dither, which makes the mean of single pixels that alternate.
+    """
     if repeated:
         return small.resize(size, Image.Resampling.NEAREST)
-    content = classify_content(RGBBitmap(*small.size, small.tobytes()), 0, 0, *small.size)
+    bitmap = RGBBitmap(*small.size, small.tobytes())
+    content = classify_content(bitmap, 0, 0, *small.size)
+    if content.fixup:
+        small = Image.frombytes("RGB", small.size, fixup_bitmap(bitmap).pixels)
     return small.resize(size, Image.Resampling.NEAREST if content.replicate else Image.Resampling.BILINEAR)
 
 
