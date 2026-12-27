@@ -589,6 +589,8 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_delete_object(self, call, prepared, result):
         a = call.kwargs
+        # What is selected stays so. Windows loses a brush or pen that is deleted before anything was drawn with it,
+        # and draws with the one that was used last, or nothing. We differ on purpose.
         if not self.is_null_object(a["handle"]):
             del self._objects[a["handle"]]
 

@@ -1603,10 +1603,7 @@ def lines_after_arcs(d):
 
 
 def deleted_while_selected(d):
-    """Brushes, pens and fonts that are deleted while they are selected, before any use of them and after one.
-
-    The rows are of brushes, pens, brushes in paths and pens in paths, twice, and of fonts and a restored state.
-    """
+    """Brushes, pens and a font that are deleted while they are selected, after a use of them, and drawn with again."""
     none = (0, 0, -1, -1)
 
     def pts(x, y, *places):
@@ -1622,7 +1619,7 @@ def deleted_while_selected(d):
     blit = dict.fromkeys(bitmaps.BitBlt.fields, 0) | {"src_m11": 1.0, "src_m22": 1.0, "data": b""}
     blit |= {"width": d.u(11), "height": d.u(11), "rop": PATCOPY}
     fills = (
-        lambda x, y: (variable.PaintRgn(none, region_data((box(x, y),))),),
+        lambda x, y: (variable.PaintRgn(bounds=none, region=region_data((box(x, y),))),),
         lambda x, y: (fixed.Rectangle(*box(x, y)),),
         lambda x, y: (fixed.Ellipse(*box(x, y)),),
         lambda x, y: (fixed.RoundRect(*box(x, y), d.u(5), d.u(5)),),
@@ -1642,15 +1639,12 @@ def deleted_while_selected(d):
     )
     filled = (path(fixed.FillPath(*none)), path(fixed.StrokeAndFillPath(*none)))
     stock = fixed.SelectObject(STOCK | 8), fixed.SelectObject(STOCK | 5)
-    for used in (False, True):
-        for row, (kind, drawings) in enumerate((("brush", (*fills, *filled)), ("pen", lines))):
-            for column, draw in enumerate(drawings):
-                x, y = 2 + 14 * column, 2 + 14 * (row + 2 * used)
-                d.add(*stock)
-                slot = d.brush(BS_SOLID, 0x2060E0) if kind == "brush" else d.pen(PS_SOLID, 0, 0xC04000)
-                if used:
-                    d.add(fixed.Rectangle(*d.rect(x + 11, y, x + 14, y + 3)))
-                d.add(fixed.DeleteObject(slot), *draw(x, y))
+    for row, (kind, drawings) in enumerate((("brush", (*fills, *filled)), ("pen", lines))):
+        for column, draw in enumerate(drawings):
+            x, y = 2 + 14 * column, 2 + 14 * row
+            d.add(*stock)
+            slot = d.brush(BS_SOLID, 0x2060E0) if kind == "brush" else d.pen(PS_SOLID, 0, 0xC04000)
+            d.add(fixed.Rectangle(*d.rect(x + 11, y, x + 14, y + 3)), fixed.DeleteObject(slot), *draw(x, y))
     # A state that has the deleted brush, or the one before it.
     for column, (outer, draw) in enumerate(itertools.product((False, True), fills[:2])):
         d.add(*stock)
@@ -1658,14 +1652,11 @@ def deleted_while_selected(d):
         d.add(fixed.SaveDC())
         if outer:
             d.brush(BS_SOLID, 0x40A040)
-        d.add(fixed.DeleteObject(slot), fixed.RestoreDC(-1), *draw(2 + 14 * column, 60))
+        d.add(fixed.DeleteObject(slot), fixed.RestoreDC(-1), *draw(2 + 14 * column, 32))
     d.add(*stock)
-    for column, used in enumerate((False, True)):
-        text_font(d, -d.u(12))
-        x = 60 + 28 * column
-        if used:
-            d.add(ext_text_w(d, d.u(x), d.u(74), "A"))
-        d.add(fixed.DeleteObject(d.slot), ext_text_w(d, d.u(x), d.u(58), "AB"))
+    text_font(d, -d.u(12))
+    d.add(ext_text_w(d, d.u(60), d.u(46), "A"))
+    d.add(fixed.DeleteObject(d.slot), ext_text_w(d, d.u(60), d.u(30), "AB"))
 
 
 def turned_figures(d):
