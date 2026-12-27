@@ -22,7 +22,7 @@ from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids
 from ..embolden import embolden, postscript_turned, repeated, thicken, turned_clockwise
 from ..font import FontFace
-from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
+from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse, lines_per_em
 from ..font_tables import StandardStems
 from ..freetype_face import FREETYPE, Face, UnrealizedFont, load_placed
 from ..gdi import UnsupportedOperation
@@ -566,7 +566,18 @@ class GlyphSource(OutlineFont):
     def _lines(self, contour):
         """A contour in 64ths of samples, y down, with lines for its cubic arcs."""
         xx, xy, yx, yy = self._leaned()
-        return bent_lines(contour, self._pixels_up() * self.smoothing.down, (xx, yx, -xy, -yy))
+        return bent_lines(contour, self._lines_per_em(), (xx, yx, -xy, -yy))
+
+    def _sample_matrix(self):
+        """That from font units to samples, as in ``OutlineFont``."""
+        (xx, xy, yx, yy), (across, down) = self._leaned(), self.smoothing.samples
+        unit = self.units_per_em << 16
+        return tuple(
+            Fraction(*part) for part in ((xx * across, unit), (yx * across, unit), (xy * down, unit), (yy * down, unit))
+        )
+
+    def _lines_per_em(self) -> Fraction:
+        return lines_per_em(self._sample_matrix(), self.units_per_em, plus=True)
 
     def _exact(self, index: int) -> PlainOutline | None:
         """The outline of a PostScript glyph, in 26.6 pixels that are not rounded, with its stems moved."""
@@ -594,6 +605,7 @@ class GlyphSource(OutlineFont):
             plain,
             across,
             down,
+            lines=self._lines_per_em(),
             smoothed=self.smoothing is Smoothing.GRAY,
             upright=not self.oblique,
             leaning=self.oblique,
@@ -665,12 +677,9 @@ class GlyphSource(OutlineFont):
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 
     def _scan_rules(self, index):
-        (xx, xy, yx, yy), (across, down) = self._leaned(), self.smoothing.samples
-        unit = self.units_per_em << 16
-        matrix = xx * across / unit, yx * across / unit, xy * down / unit, yy * down / unit
         stems = self.standard_stems
-        return ScanRules.through(
-            matrix,
+        return ScanRules(
+            self._sample_matrix(),
             self.units_per_em,
             stems.stated(index),
             plus=True,

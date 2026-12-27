@@ -449,7 +449,7 @@ def test_a_letter_with_an_accent_has_the_stems_of_both():
 def test_hints_that_do_not_fit_the_outline_leave_it_as_it_is(program):
     outline = PlainOutline([(0, 0), (0, 100), (100, 100)], [1] * 3, [2])
     hints = StemHints(OpenedOutlines(with_letter(program).data, 0), 1000)
-    assert hints.fitted(TTFont(BARS).getGlyphID("A"), outline, 0.02, 0.02, smoothed=True) is outline
+    assert hints.fitted(TTFont(BARS).getGlyphID("A"), outline, 0.02, 0.02, lines=80, smoothed=True) is outline
 
 
 def test_a_pickled_face_draws_the_same(bars):

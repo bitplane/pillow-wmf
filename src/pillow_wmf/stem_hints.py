@@ -18,7 +18,7 @@ from .stem_groups import Counters, Hold, Line, placed
 from .stem_locks import HALF, ONE, Axis, Locks, UsualWidths, ZoneRules, Zones, times
 
 # Letters of fewer lines of samples have no hints. Up to so many more, stems that are close are spread.
-LEAST_LINES, SPREAD_LINES = 4 * ONE, (0x68000, 0x118000)
+LEAST_LINES, SPREAD_LINES = 4, (6.5, 17.5)
 # In hundredths of a pixel, how deep a pair of curves is at most that is drawn straight, where they don't say.
 FLEX_DEPTH = 50
 # The middle of such a pair stays where it is unless it is more units than this away.
@@ -369,6 +369,7 @@ class StemHints:
         smoothed,
         corner=(0, 0),
         level=True,
+        lines,
         upright=True,
         leaning=False,
         slope=0,
@@ -378,6 +379,7 @@ class StemHints:
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
         pixels a unit. One without hints, or with ones that cannot be read, is as it was.
 
+        ``lines`` are the samples that an em takes: see ``lines_per_em``.
         ``corner`` is the point of a glyph on its side that lies where the glyph starts. Without ``level`` or
         ``upright`` stems, those stay. Points of ``leaning`` letters go to whole 16.16 units, before the slant, which is
         ``slope`` pixels across for each unit up. In GDI+'s
@@ -399,8 +401,6 @@ class StemHints:
         )
         if not all(scales):
             return outline
-        # Lines of samples in an em. GDI goes by the larger number, and GDI+ by the smaller.
-        lines = (min if emf_plus else max)(scales) * self._units_per_em
         if lines < LEAST_LINES:
             return outline
         spread = SPREAD_LINES[0] < lines <= SPREAD_LINES[1] and not pen.masked

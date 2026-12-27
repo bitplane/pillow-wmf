@@ -19,6 +19,8 @@ from .numeric import efloat_sqrt, float32, half_away, int32
 DPI = 96
 # The 16.16 share of y that a simulated italic shears x by, of TrueType outlines.
 OBLIQUE = 0x5700
+# What the smaller part of a side of the em adds to its larger one, in 65536ths, for PostScript outlines.
+SMALLER_PART = 0x561E
 
 
 def postscript_slant(italic_angle: float) -> int:
@@ -54,6 +56,14 @@ def fix(value):
     if abs(value) * 65536 < 1:
         return 0
     return half_away(value * 65536)
+
+
+def lines_per_em(matrix, units_per_em, samples=1, *, plus=False) -> Fraction:
+    """The samples that an em takes by a ``matrix`` as in ``OutlineFont``, so many a pixel, as Windows measures them:
+    along its longer side, or in GDI+ (``plus``) its shorter one."""
+    a, b, c, d = (abs(Fraction(samples * fix(value), 65536)) for value in matrix)
+    sides = (max(side) + min(side) * Fraction(SMALLER_PART, 65536) for side in ((a, c), (b, d)))
+    return (min if plus else max)(sides) * units_per_em
 
 
 def hypotenuse(a, b):

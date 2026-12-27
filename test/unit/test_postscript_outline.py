@@ -137,7 +137,7 @@ def test_what_edges_take_leaves_no_gaps():
 def test_points_are_not_rounded_to_a_64th_of_a_pixel():
     # Rounded, the edge would lie on the first pixel's centre and cover it.
     outline = PlainOutline([(517, 0), (517, 2048), (2048, 2048), (2048, 0)], [1] * 4, [3])
-    (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024), 1)
+    (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024), 1024)
     assert min(x for x, _ in contour) == Fraction(517, 16)
     assert min(x for x, _ in scan_outline([contour], closed=True, dropout=False)) == 1
 
@@ -154,9 +154,9 @@ def test_small_contours_between_two_rows_of_centres_are_dropped():
     scale = 1 / 1000
     level = PlainOutline([(0, 600), (0, 1400), (5000, 1400), (5000, 600)], [1] * 4, [3])
     slanted = PlainOutline([(0, 600), (0, 1400), (5000, 1600), (5000, 800)], [1] * 4, [3])
-    assert postscript_contours(level, (scale, 0, 0, -scale), 100) == []
-    assert len(postscript_contours(slanted, (scale, 0, 0, -scale), 100)) == 1
-    assert len(postscript_contours(level, (scale, 0, 0, -scale), 400)) == 1
+    assert postscript_contours(level, (scale, 0, 0, -scale), 100_000) == []
+    assert len(postscript_contours(slanted, (scale, 0, 0, -scale), 100_000)) == 1
+    assert len(postscript_contours(level, (scale, 0, 0, -scale), 400_000)) == 1
 
 
 # A quarter of a circle, whose radius is so many samples, in letters of so many samples an em.
@@ -167,10 +167,11 @@ def test_small_contours_between_two_rows_of_centres_are_dropped():
 def test_the_lines_of_curves_go_by_the_size_of_the_letters(radius, size, lines):
     handle = 552 * radius
     points = [(0, 0), (1000 * radius, 0), (1000 * radius, handle), (handle, 1000 * radius), (0, 1000 * radius)]
+    scale = 1 / 1024
+    points = [(x * 1.024, y * 1.024) for x, y in points]
     outline = PlainOutline(points, [1, 1, 2, 2, 1], [4])
-    scale = 1 / 1000
-    (contour,) = postscript_contours(outline, (scale, 0, 0, -scale), size)
-    (smoothed,) = postscript_contours(outline, (scale / 4, 0, 0, -scale / 4), Fraction(size, 4), 4)
+    (contour,) = postscript_contours(outline, (scale, 0, 0, -scale), size * 1024)
+    (smoothed,) = postscript_contours(outline, (scale / 4, 0, 0, -scale / 4), size * 1024, 4)
     assert (len(contour) - 2, len(smoothed) - 2) == (lines, lines)
 
 
@@ -206,7 +207,7 @@ def test_touched_pixels(contours, expected):
 
 
 @pytest.mark.parametrize(
-    ("quality", "em", "expected"), [(3, 399, (10, 20)), (3, 400, (9, 21)), (4, 99, (10, 20)), (4, 100, (9, 21))]
+    ("quality", "em", "expected"), [(3, 400, (10, 20)), (3, 401, (9, 21)), (4, 99, (10, 20)), (4, 100, (9, 21))]
 )
 def test_large_letters_cover_all_that_they_touch(quality, em, expected):
     # A stem that reaches into two pixels or samples beside those whose centres it covers.

@@ -10,7 +10,7 @@ from itertools import pairwise
 from math import ceil, floor
 from typing import NamedTuple
 
-from .font_scaler import fix
+from .font_scaler import fix, lines_per_em
 from .freetype_face import fine_points
 from .mapping import rounded
 from .outline_scan import cubic_lines
@@ -110,10 +110,10 @@ def _with_lines(raw, size, matrix):
     return [(placed(point), tag) for point, tag in lines]
 
 
-def paints_touched(pixels_per_em, samples) -> bool:
+def paints_touched(matrix, units_per_em, samples) -> bool:
     """Whether a glyph covers the samples that its outline touches, ``samples`` a pixel, and not those whose centres
     are in it."""
-    return pixels_per_em * samples >= LARGE
+    return lines_per_em(matrix, units_per_em, samples) >= LARGE
 
 
 def whole_advance(units, em: int, units_per_em: int) -> int:
@@ -142,20 +142,20 @@ def bent_lines(contour, size, matrix):
     return _with_lines([(point, 1 if on else 2) for point, on in contour], size, matrix)
 
 
-def postscript_contours(outline, matrix, ppem, samples=1, *, shift=(0, 0)):
+def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0)):
     """The contours of an outline in font units as ``scan_outline`` takes them, through a ``matrix`` as in
     ``OutlineFont`` and moved by ``shift`` pixels, for that many ``samples`` a pixel across and down.
     """
     a, b, c, d = (Fraction(samples * fix(value), 1024) for value in matrix)
     right, down = (64 * samples * pixels for pixels in shift)
     points = [(a * u + b * v + right, c * u + d * v + down) for u, v in outline.points]
-    touched = paints_touched(ppem, samples)
+    size = lines_per_em(matrix, units_per_em, samples)
     contours, start = [], 0
     for end in outline.contours:
         raw = [(points[i], outline.tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
-        lines = _with_lines(raw, ppem * samples, (a, b, c, d))
-        if lines and (touched or reaches_a_row([y for (_, y), _ in lines], Fraction(1, 64))):
+        lines = _with_lines(raw, size, (a, b, c, d))
+        if lines and (size >= LARGE or reaches_a_row([y for (_, y), _ in lines], Fraction(1, 64))):
             contours.append([(x / samples, y / samples) for (x, y), _ in lines])
     return contours
 

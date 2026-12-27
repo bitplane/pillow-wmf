@@ -23,6 +23,7 @@ from .font_scaler import (
     fix,
     fix_mul,
     hypotenuse,
+    lines_per_em,
     postscript_cell,
     scaler,
     whole_em,
@@ -325,21 +326,24 @@ class TransformedFont(OutlineFont):
     def _scan(self, index, max_pixels):
         return super()._scan(index, min(max_pixels, most_pixels(None)))
 
-    def _ppem(self):
-        return pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
+    def _driver_matrix(self, index):
+        """The matrix of a glyph with a PostScript outline, simulated italic included, before it is turned on its
+        side."""
+        # A glyph on its side is turned in a level run too, so its em keeps its fraction.
+        a, b, c, d = map(Fraction, self.matrix if self._sideways(index) else self._device_matrix())
+        lean = Fraction(self.slant, 0x10000)
+        return a, b + a * lean, c, d + c * lean
 
     def _touched(self) -> bool:
         if not self.postscript:
             return False
-        return paints_touched(self._ppem(), GRAY_SAMPLES if self.smoothing else 1)
+        return paints_touched(self._driver_matrix(None), self.units_per_em, GRAY_SAMPLES if self.smoothing else 1)
 
     def _scan_contours(self, index, rows=None, *, gray=False):
         if not self.postscript:
             return super()._scan_contours(index, rows, gray=gray)
-        # A glyph on its side is turned in a level run too, so its em keeps its fraction.
         a, b, c, d = map(Fraction, self.matrix if self._sideways(index) else self._device_matrix())
-        lean = Fraction(self.slant, 0x10000)
-        through, shift = (a, b + a * lean, c, d + c * lean), (0, 0)
+        through, shift = self._driver_matrix(index), (0, 0)
         if self._sideways(index):
             through, shift = self.turned.matrix(through), self._shift(index)
         samples, closed = GRAY_SAMPLES if self.smoothing else 1, a * d - b * c < 0
@@ -347,6 +351,7 @@ class TransformedFont(OutlineFont):
             index, outline = self._loaded_outline(index)
             if not a or not d:
                 a, b, c, d = c, d, a, b  # On its side.
+            slope = b + a * Fraction(self.slant, 0x10000)
             if not self._touched() and not (b and c):
                 # The hints are for the glyph as it stands, also where it lies on its side, and before it is sheared.
                 scales, corner = (abs(a), abs(d)), (0, 0)
@@ -356,13 +361,14 @@ class TransformedFont(OutlineFont):
                     index,
                     outline,
                     *scales,
+                    lines=lines_per_em(through, self.units_per_em, samples),
                     smoothed=bool(self.smoothing),
                     corner=corner,
                     level=not c,
-                    leaning=bool(b or c or lean),
-                    slope=0 if self._sideways(index) else b if a > 0 else -b,
+                    leaning=bool(b or c or self.slant),
+                    slope=0 if self._sideways(index) else slope if a > 0 else -slope,
                 )
-            contours = postscript_contours(outline, through, self._ppem(), samples, shift=shift)
+            contours = postscript_contours(outline, through, self.units_per_em, samples, shift=shift)
             return index, contours, closed
 
     def _sampled(self, index, max_pixels):
@@ -493,7 +499,7 @@ class TransformedFont(OutlineFont):
         with self._lock:
             _, outline = self._loaded_outline(index)
             contours = postscript_contours(
-                outline, through, self._ppem(), GRAY_SAMPLES if self.smoothing else 1, shift=shift
+                outline, through, self.units_per_em, GRAY_SAMPLES if self.smoothing else 1, shift=shift
             )
         ends = [x for contour in contours for x, _ in contour] or [0]
         return min(ends) / 64, max(ends) / 64
@@ -505,7 +511,7 @@ class TransformedFont(OutlineFont):
         return covering_samples(self.standard_stems[index], hypot(a, c))
 
     def _scan_rules(self, index):
-        return ScanRules.through(self.matrix, self.units_per_em, self.standard_stems.stated(index))
+        return ScanRules(self._driver_matrix(index), self.units_per_em, self.standard_stems.stated(index))
 
     def _smeared(self) -> bool:
         """The scaler emboldens the finished bitmap along the device axes, and that of PostScript outlines always."""
