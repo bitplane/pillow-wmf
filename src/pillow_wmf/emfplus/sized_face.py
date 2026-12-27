@@ -386,7 +386,7 @@ class SizedFace:
             width = design_advance(self.face, index, embolden=bold)
             if index not in face.ink_spans:
                 return 0, width, width
-            (left, right), (bottom, top) = face.ink_spans[index], face.ink_heights[index]
+            (left, right), (bottom, top) = face.outline_spans[index], face.ink_heights[index]
             after = face.design_advances.get(index, 0) - right
             if bold:
                 # Simulated bold leaves the bearings as they are, but makes glyphs higher.

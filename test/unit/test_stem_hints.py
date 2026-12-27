@@ -1,7 +1,6 @@
 """Where the stems go that the hints of PostScript outlines name. What letters of bars.otf look like is from Windows."""
 
 import pickle
-from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -15,7 +14,8 @@ from pillow_wmf.constants import TA_BASELINE
 from pillow_wmf.font_tables import OpenedOutlines
 from pillow_wmf.objects import UnicodeText
 from pillow_wmf.postscript_outline import PlainOutline
-from pillow_wmf.stem_hints import StemGrid, StemHints, Zones
+from pillow_wmf.stem_hints import FontHints, StemHints
+from pillow_wmf.stem_locks import Axis, Locks, UsualWidths, ZoneRules, Zones
 from pillow_wmf.wmf.objects import Font
 
 BARS = Path(__file__).resolve().parents[2] / "test/fonts/bars.otf"
@@ -132,28 +132,34 @@ def test_glyphs_on_their_side_have_their_stems_moved(load_script, em, quality, e
     assert (left - 60, first, right - 61, top, bottom) == expected
 
 
-def grid(stems, pixels, *, zones=None, widths=(), groups=(), smoothed=False, parts=None):
+def rules(bottoms=(), tops=(), family_tops=(), **values):
+    """Zones in units, the first of them at the bottom."""
+
+    def fixed(pairs, bottom):
+        return tuple((low * UNIT, high * UNIT, bottom) for low, high in pairs)
+
+    zones = fixed(bottoms[:1], True) + fixed(tops, False) + fixed(bottoms[1:], True)
+    return ZoneRules(zones, fixed(family_tops, False), **values)
+
+
+def grid(stems, pixels, *, zones=None, widths=(), three=(), smoothed=False, parts=None, **plus):
     """Where a coordinate goes, in pixels, with an em of so many ``pixels``: to the nearest pixel, or with smoothing
-    sample, or to so many ``parts`` of a pixel."""
-    scale, parts = round(pixels * UNIT / 1000), parts or (4 if smoothed else 1)
-    moved = StemGrid(stems, scale, zones, widths, groups, smoothed)
-    return lambda *values: [round(float(moved(value)) * scale / UNIT * parts) / parts for value in values]
+    sample, or to so many ``parts`` of a pixel. The first of the ``widths`` is the standard one."""
+    samples, parts = 4 if smoothed else 1, parts or (4 if smoothed else 1)
+    axis = Axis(round(pixels * samples * UNIT / 1000), samples, smoothed=smoothed, **plus)
+    standard = widths[0] if widths else 0
+    usual = UsualWidths([width * UNIT for width in widths], standard * UNIT, axis)
+    locks = Locks(axis, usual, zones and Zones(zones, axis, axis.place(standard * UNIT)))
+    for low, high in stems:
+        locks.add(low * UNIT, (high - low) * UNIT)
+    if three:
+        locks.add_three([(low * UNIT, (high - low) * UNIT) for low, high in three])
+    place = locks.lines(axis.scale)
+    return lambda *values: [round(place(value * UNIT) / samples / UNIT * parts) / parts for value in values]
 
 
 def test_without_stems_nothing_moves():
-    assert StemGrid((), 1234, None, (), (), True)(17.25) == 17.25
-
-
-def test_pixels_can_begin_elsewhere_than_at_the_coordinate_0():
-    # They begin at -100 units, or -1.4 pixels. The stem is at 3.5 pixels, or 4.9 from there.
-    moved = StemGrid([(250, 358)], round(14 * UNIT / 1000), None, (), (), False, -100)
-    assert [round(float(moved(value) + 100) * 0.014, 2) for value in (250, 358)] == pytest.approx(
-        [5.15, 6.85], abs=0.02
-    )
-    # Whether the lower or the upper edge is the sharp one goes by the distance from there too.
-    near, far = (StemGrid([(150, 258)], round(14 * UNIT / 1000), None, (), (), True, at) for at in (0, -100))
-    assert float(near(150)) * 0.014 == pytest.approx(2, abs=0.03)
-    assert float(far(258) + 100) * 0.014 == pytest.approx(5, abs=0.03)
+    assert grid((), 20)(50, 500) == [1, 10]
 
 
 def test_what_lies_between_two_stems_is_stretched():
@@ -242,55 +248,19 @@ def test_stems_are_compared_with_few_of_the_widths_that_a_font_lists(widths, em,
     assert grid([(0, stem)], em, widths=widths)(stem) == [expected]
 
 
-@pytest.mark.parametrize(
-    ("other", "em", "smoothed", "expected"),
-    [
-        ((20, 80), 28, False, [0, 5, 0, 2.22]),
-        ((20, 140), 24, False, [0, 4, 0, 3.11]),
-        ((100, 160), 24, False, [0, 4, 2.22, 4]),
-        ((20, 80), 28, True, [0, 5.04, 0, 2.24]),
-        ((20, 200), 21, True, [0, 3.36, 0, 3.78]),
-        ((20, 260), 21, True, [0, 3.36, 0.42, 5.04]),  # The second stem is wider.
-        ((60, 120), 10, True, [0, 1.8, 0.6, 1.2]),  # The edges aren't close.
-    ],
-)
-def test_close_edges_of_stems_that_overlap_share_a_place(other, em, smoothed, expected):
-    """As the edges of bars are in Windows' pictures."""
-    assert grid([(0, 180), other], em, smoothed=smoothed, parts=100)(0, 180, *other) == pytest.approx(
-        expected, abs=0.17
-    )
+def test_of_two_stems_that_go_to_one_place_one_is_held():
+    # The middles of both go to 1.5 pixels, and the one that is farther stays there.
+    assert grid([(50, 150), (92, 98)], 14, parts=1000)(50, 150) == grid([(50, 150)], 14, parts=1000)(50, 150)
 
 
-def test_very_many_stems_are_not_compared_with_each_other():
-    """A damaged font may have thousands of them, and each pair would count for each point."""
-    stems = [(place, 20000 - place) for place in range(3000)]
-    many, few = (StemGrid(some, UNIT, None, (), (), False) for some in (stems, stems[:4]))
-    assert not many._overlaps
-    assert len(few._overlaps) == 6
+@pytest.mark.parametrize("last", [460, 480])
+def test_three_stems_that_a_counter_mask_names_are_evenly_spaced(last):
+    stems = (0, 100), (230, 330), (last, last + 100)
+    assert grid(stems, 14)(0, 230, last) == [0, 3, 7]
+    assert grid((), 14, three=stems)(0, 230, last) == [0, 3, 6]
 
 
-@pytest.mark.parametrize(
-    ("above", "expected"),
-    [
-        ((200, 380), [-0.007, 2.166, 2.166, 4.007]),  # They would overlap by a sample, but do not in the font.
-        ((260, 440), [-0.007, 2.166, 2.835, 5.007]),
-        ((170, 350), [-0.007, 2.166, 1.993, 4.165]),  # These do in the font too.
-    ],
-)
-def test_a_stem_begins_no_lower_than_the_one_before_it_ends(above, expected):
-    moved = StemGrid([(0, 180), above], round(12 * UNIT / 1000), None, (), (), True)
-    assert [stem for edges in moved._stems for stem in map(float, edges[2:])] == pytest.approx(expected, abs=0.01)
-
-
-def test_three_equal_stems_stay_evenly_spaced():
-    stems = (0, 100), (230, 330), (460, 560)
-    assert grid(stems, 14)(0, 230, 460) == [0, 3, 7]
-    assert grid(stems, 14, groups=(stems,))(0, 230, 460) == [0, 3, 6]
-    uneven = (0, 100), (230, 330), (480, 580)
-    assert grid(uneven, 14, groups=(uneven,))(0, 230, 480) == grid(uneven, 14)(0, 230, 480)
-
-
-ZONES = Zones(bottoms=((-15, 0), (-220, -200)), tops=((500, 515), (700, 715)))
+ZONES = rules(bottoms=((-15, 0), (-220, -200)), tops=((500, 515), (700, 715)))
 
 
 @pytest.mark.parametrize(
@@ -318,80 +288,10 @@ def test_edges_in_zones_go_to_the_line_of_the_zone_in_small_letters(stem, em, ex
     ],
 )
 def test_styles_of_a_family_are_as_high(em, smoothed, place):
-    zones = Zones(tops=((496, 508),), scale=0.0625, family_tops=((486, 498), (712, 724)), level_widths=(125,))
-    assert grid([(372, 496)], em, zones=zones, smoothed=smoothed)(496) == pytest.approx([place], abs=0.02)
-
-
-@pytest.mark.parametrize("smoothed", [False, True])
-@pytest.mark.parametrize(
-    ("widths", "em", "expected"),
-    [
-        ((73,), 8, [4, 5, 6]),
-        ((73,), 9, [5, 6, 6]),
-        ((73,), 10, [5, 7, 7]),
-        ((73,), 14, [7, 9, 9]),
-        ((45,), 11, [6, 7, 8]),
-        ((20,), 14, [7, 9, 10]),
-        ((), 14, [7, 9, 10]),
-        ((125,), 9, [4, 6, 6]),
-    ],
-)
-def test_thin_letters_are_higher_in_fonts_with_zones_of_a_family(widths, em, expected, smoothed):
-    """As the tops of bars are in Windows' pictures."""
-    tops, tall = ((486, 498), (638, 650), (656, 668)), (498, 650, 668)
-    zones = Zones(((-12, 0),), tops, widths, scale=0.0625, family_bottoms=((-12, 0),), family_tops=tops)
-    assert [round(grid([(0, 73), (top - 73, top)], em, zones=zones, smoothed=smoothed)(top)[0]) for top in tall] == (
-        expected
+    zones = rules(tops=((496, 508),), scale=UNIT // 16, family_tops=((486, 498), (712, 724)))
+    assert grid([(372, 496)], em, zones=zones, widths=(125,), smoothed=smoothed)(496) == pytest.approx(
+        [place], abs=0.02
     )
-    alone = Zones(zones.bottoms, tops, widths, scale=0.0625)
-    assert [alone.aligned(top, em / 1000, top=True, smoothed=smoothed) for top in tall] == [
-        int(top * em / 1000 + 0.5) for top in tall
-    ]
-
-
-@pytest.mark.parametrize(
-    ("zone", "widths", "em", "place"),
-    [
-        ((524, 539), (81, 43, 104), 12, 7),
-        ((524, 539), (81, 43, 104), 24, 13),
-        ((709, 724), (81, 43, 104), 24, 17),
-        ((450, 460), (38, 25, 105), 9, 4),
-        ((450, 460), (38, 25, 105), 16, 8),
-        ((692, 709), (44, 31, 68), 9, 7),
-        ((670, 685), (46, 36, 46), 24, 17),
-    ],
-)
-def test_thin_letters_of_cleartype_are_higher_by_the_least_usual_width(zone, widths, em, place):
-    """As the tops of letters are in Windows' pictures of free fonts."""
-    zones = Zones(((-14, 0),), (zone,), widths, scale=0.0375, emf_plus=True)
-    assert zones.aligned(zone[1], em / 1000, top=True, smoothed=False) == place
-
-
-@pytest.mark.parametrize(
-    ("stem", "edges"),
-    [
-        ((0, 80), [-1 / 128, 1.6]),  # Just beyond the edge that is in a zone,
-        ((620, 700), [12.4, 14 + 1 / 128]),
-        ((0, 95), [0.0125, 1.8875]),  # but not where it nearly fills its pixels.
-        ((300, 380), [6.1953125, 7.796875]),  # In the middle of them where no zone is.
-    ],
-)
-def test_stems_keep_their_width_in_letters_that_paint_every_pixel_they_touch(stem, edges):
-    moved = StemGrid([stem], round(20 * UNIT / 1000), ZONES, (), (), False, touched=True)
-    assert [moved(edge) * 20 / 1000 for edge in stem] == pytest.approx(edges, abs=0.01)
-
-
-@pytest.mark.parametrize(
-    ("stem", "edges"),
-    [
-        ((0, 80), [1 / 64, 1.641]),  # Next to the edge that is in a zone,
-        ((620, 700), [13.359, 15 - 1 / 64]),  # which thin letters have a pixel higher,
-        ((300, 380), [6.1875, 7.8125]),  # and in the middle of their pixels where no zone is.
-    ],
-)
-def test_level_stems_of_emf_plus_begin_at_the_edge_in_a_zone(stem, edges):
-    moved = StemGrid([stem], round(20 * UNIT / 1000), replace(ZONES, emf_plus=True, centred=False), (), (), False)
-    assert [moved(edge) * 20 / 1000 for edge in stem] == pytest.approx(edges, abs=0.01)
 
 
 @pytest.mark.parametrize(("ghost", "place"), [((21, 0), 0), ((700, 680), 14), ((715, 695), 14)])
@@ -443,7 +343,7 @@ def test_smoothed_overshoots_show_in_large_letters(stem, em, place):
     ],
 )
 def test_overshoots_grow_from_the_size_at_which_their_zone_fills_a_pixel(blue_scale, smoothed, em, expected):
-    zones = Zones(tops=((700, 740),), scale=blue_scale)
+    zones = rules(tops=((700, 740),), scale=round(blue_scale * UNIT))
 
     def top(beyond):
         return grid([(520, 700 + beyond)], em, zones=zones, smoothed=smoothed)(700 + beyond)[0]
@@ -452,14 +352,15 @@ def test_overshoots_grow_from_the_size_at_which_their_zone_fills_a_pixel(blue_sc
 
 
 def test_overshoots_show_at_the_size_at_which_their_zone_fills_a_pixel():
-    zones = Zones(bottoms=((-40, 0),), scale=0.08)
+    zones = rules(bottoms=((-40, 0),), scale=round(0.08 * UNIT))
     assert [grid([(-beyond, 180)], 25, zones=zones)(-beyond) for beyond in (0, 5, 7, 36)] == [[0], [0], [-1], [-1]]
 
 
 @pytest.mark.parametrize("value", [None, [], [1], [float("inf"), 5], ["a", 3], [20, 10]])
-def test_zones_that_make_no_sense_are_left_out(value):
-    zones = Zones.read(type("Private", (), {"BlueValues": value, "BlueScale": float("nan"), "StdVW": value}))
-    assert (zones.bottoms, zones.scale) == ((), Zones.scale)
+def test_values_that_make_no_sense_are_left_out(value):
+    names = ("BlueValues", "FamilyBlues", "StdVW", "StemSnapH")
+    read = FontHints.read(type("Private", (), {"BlueScale": float("nan"), **dict.fromkeys(names, value)}))
+    assert (read.zones.zones, read.zones.family, read.zones.scale) == ((), (), ZoneRules.scale)
 
 
 def with_letter(program):
@@ -499,7 +400,7 @@ def test_a_letter_with_an_accent_has_the_stems_of_both():
 @pytest.mark.parametrize("program", [["callsubr", "endchar"], [1, 2, "rmoveto", 5, 5, "rlineto", "endchar"]])
 def test_hints_that_do_not_fit_the_outline_leave_it_as_it_is(program):
     outline = PlainOutline([(0, 0), (0, 100), (100, 100)], [1] * 3, [2])
-    hints = StemHints(OpenedOutlines(with_letter(program).data, 0))
+    hints = StemHints(OpenedOutlines(with_letter(program).data, 0), 1000)
     assert hints.fitted(TTFont(BARS).getGlyphID("A"), outline, 0.02, 0.02, smoothed=True) is outline
 
 

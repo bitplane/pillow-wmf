@@ -608,7 +608,7 @@ class OpenedOutlines:
 class OutlineBoxes(_Boxes):
     """The bounds of PostScript outlines, which have to be drawn for it.
 
-    A third part of each is how far the left side bearing moves the outline.
+    A third part of each is the extent along the baseline of the outline itself, whatever the left side bearing is.
 
     ``family`` and ``tag`` name the font and the outlines' table in the ``PlaybackError`` for a damaged one.
     """
@@ -624,7 +624,7 @@ class OutlineBoxes(_Boxes):
             return None
         bearing, bounds = found
         left, bottom, right, top = (round(value) for value in bounds)
-        return (bearing, bearing + right - left), (bottom, top), bearing - left
+        return (bearing, bearing + right - left), (bottom, top), (left, right)
 
     def drawn(self, index: int, slant: int = 0) -> tuple | None:
         """The left side bearing of a glyph and its bounds with a slant in 16.16; None without ink."""
@@ -657,11 +657,11 @@ class LeanedBoxes(_Boxes):
         self._upright = upright
 
     def _measure(self, index):
-        box = self._upright.box(index)
-        if box is None:
+        drawn = self._upright.drawn(index, OBLIQUE)
+        if drawn is None:
             return None
-        _, (left, _, right, _) = self._upright.drawn(index, OBLIQUE)
-        return ((box[2] + floor(left), box[2] + ceil(right)),)
+        _, (left, _, right, _) = drawn
+        return ((floor(left), ceil(right)),)
 
 
 class Extents:

@@ -370,7 +370,7 @@ class Texts(Strokes):
         corners = []
         for index, point in zip(text.glyphs, points, strict=True):
             if index in face.ink_spans:
-                (left, right), (bottom, top) = face.ink_spans[index], face.ink_heights[index]
+                (left, right), (bottom, top) = face.outline_spans[index], face.ink_heights[index]
                 more = (
                     face.units_per_em / 40 * text.bold + 0.34 * max(map(abs, (left, right, bottom, top))) * text.italic
                 )

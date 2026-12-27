@@ -85,6 +85,13 @@ def _entry(numerator: int, denominator: int) -> int:
     return (2 * numerator // denominator + 1) // 2
 
 
+def _nearest(value) -> int:
+    """The nearest whole number, away from 0 for one between two."""
+    part, whole = value.numerator, value.denominator
+    size = (2 * abs(part) + whole) // (2 * whole)
+    return size if part >= 0 else -size
+
+
 def _aligned(linear: Linear) -> bool:
     """Whether the device axes stay axes, also when they are exchanged."""
     if not all(abs(value) < LARGEST for value in linear):
@@ -589,6 +596,7 @@ class GlyphSource(OutlineFont):
             down,
             smoothed=self.smoothing is Smoothing.GRAY,
             upright=not self.oblique,
+            leaning=self.oblique,
             emf_plus=True,
             large_bold=self.embolden and floor(across * self.units_per_em + Fraction(1, 2)) > LARGE_BOLD * samples,
         )
@@ -608,7 +616,7 @@ class GlyphSource(OutlineFont):
     def _placed(self, points, width: int, height: int, turn: Em, *, hinted=True) -> list[tuple[Fraction, Fraction]]:
         """Points of PostScript outlines, across in font units and up in 26.6 pixels, through a turn or a slant.
 
-        Those that are not ``hinted`` have font units both ways.
+        Those that are not ``hinted`` have font units both ways, and each of their parts is rounded to 16.16 samples.
 
         The entries of the matrix from font units to samples are rounded to 16.16. ``width`` and ``height`` are the
         em's in pixels, in 16.16 too.
@@ -619,14 +627,16 @@ class GlyphSource(OutlineFont):
         def entry(part: int, em: int, samples: int) -> int:
             return _entry(part * em * samples, units)
 
+        ways = list(zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True))
+        if not hinted:
+            entries = [(entry(along, width, n), entry(up, height, n), n << 10) for (along, up), n in ways]
+            return [tuple(Fraction(_nearest(a * x) + _nearest(b * y), n) for a, b, n in entries) for x, y in points]
         axes = [
             (
                 Fraction(entry(along, width, samples), samples << 10),
-                Fraction(
-                    entry(up, height, samples), max(1, entry(0x10000, height, samples)) if hinted else samples << 10
-                ),
+                Fraction(entry(up, height, samples), max(1, entry(0x10000, height, samples))),
             )
-            for (along, up), samples in zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True)
+            for (along, up), samples in ways
         ]
         return [tuple(across * x + up * y for across, up in axes) for x, y in points]
 

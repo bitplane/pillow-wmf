@@ -215,8 +215,8 @@ def _shifted(stems, by):
     return tuple((low + by, high + by) for low, high in stems)
 
 
-def _held(way, stems, group, shift, spread):
-    """What moves the coordinates of points along one axis while a glyph's stems hold."""
+def _held(way, stems, group, shift, spread, scale):
+    """What moves the coordinates of points along one axis while a glyph's stems hold, to units at a ``scale``."""
     axis, widths, zones = way
     locks, three = Locks(axis, widths, zones), []
     for low, high in stems:
@@ -233,7 +233,7 @@ def _held(way, stems, group, shift, spread):
         locks.add(*stem)
     if spread:
         locks.spread()
-    return locks.lines(axis.scale)
+    return locks.lines(scale)
 
 
 class StemHints:
@@ -268,6 +268,7 @@ class StemHints:
         corner=(0, 0),
         level=True,
         upright=True,
+        leaning=False,
         emf_plus=False,
         large_bold=False,
     ) -> PlainOutline:
@@ -275,7 +276,8 @@ class StemHints:
         pixels a unit. One without hints, or with ones that cannot be read, is as it was.
 
         ``corner`` is the point of a glyph on its side that lies where the glyph starts. Without ``level`` or
-        ``upright`` stems, those stay. In GDI+'s text, a unit takes ``across`` samples, and ``large_bold`` letters are
+        ``upright`` stems, those stay. Points of ``leaning`` letters go to whole 16.16 units, before the slant. In GDI+'s
+        text, a unit takes ``across`` samples, and ``large_bold`` letters are
         those that it emboldens by a way of their own.
         """
         try:
@@ -285,7 +287,12 @@ class StemHints:
             return outline
         samples = GRAY_SAMPLES if smoothed else 1
         sideways = 1 if emf_plus else samples
-        scales = _fixed(across) * sideways, _fixed(down) * samples
+        # GDI+ rounds the size of a sample, and GDI that of a pixel.
+        scales = (
+            (_fixed(across), _fixed(down * samples))
+            if emf_plus
+            else (_fixed(across) * sideways, _fixed(down) * samples)
+        )
         if not all(scales):
             return outline
         # Lines of samples in an em. GDI goes by the larger number, and GDI+ by the smaller.
@@ -295,14 +302,18 @@ class StemHints:
         spread = SPREAD_LINES[0] < lines <= SPREAD_LINES[1] and not masked
         ways = _ways(font, *scales, tuple((count, emf_plus, smoothed, large_bold) for count in (sideways, samples)))
         shifts = tuple(map(_fixed, corner))
+        if leaning:
+            scales = ONE, ONE
         held = {}
 
         def moved(point, stems):
             lines = held.get(stems)
             if lines is None:
                 lines = held[stems] = (
-                    _held(ways[0], stems.upright, stems.upright_group, shifts[0], spread) if upright else None,
-                    _held(ways[1], stems.level, stems.level_group, shifts[1], spread) if level else None,
+                    _held(ways[0], stems.upright, stems.upright_group, shifts[0], spread, scales[0])
+                    if upright
+                    else None,
+                    _held(ways[1], stems.level, stems.level_group, shifts[1], spread, scales[1]) if level else None,
                 )
             return tuple(
                 Fraction(line(_fixed(value) - shift), scale) + Fraction(shift, ONE) if line else value

@@ -353,7 +353,13 @@ class TransformedFont(OutlineFont):
                 if self._sideways(index):
                     scales, corner = scales[::-1], (self.turned.descent, self.turned.ascent)
                 outline = self.stem_hints.fitted(
-                    index, outline, *scales, smoothed=bool(self.smoothing), corner=corner, level=not c
+                    index,
+                    outline,
+                    *scales,
+                    smoothed=bool(self.smoothing),
+                    corner=corner,
+                    level=not c,
+                    leaning=bool(b or c),
                 )
             contours = postscript_contours(outline, through, self._ppem(), samples, shift=shift)
             return index, contours, closed

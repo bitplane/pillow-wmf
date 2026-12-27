@@ -340,9 +340,10 @@ class Locks:
         taken = own if self.zones else self.widths(width, own)
         middle = aligned[1] - side * (own >> 1) if aligned else axis.place(half + low)
         middle = axis.units(self._plus_centred(low, taken, middle, side))
-        if not self.zones:
-            half = self._half(half, own, taken)
-        place = middle + side * (half - axis.units(EDGE_SPARE))
+        spare = axis.units(EDGE_SPARE)
+        # What a stem lacks in its pixels is given back to an upright edge.
+        half = half - spare if self.zones else self._half(half, own, taken) + spare
+        place = middle + side * half
         self._insert(_Lock(edge, place, edge, place, bool(aligned), True))
 
     def add_three(self, stems):

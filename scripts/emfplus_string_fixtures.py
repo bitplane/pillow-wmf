@@ -1969,7 +1969,7 @@ def postscript_curves(sheet):
         (FITTED, ((9, every, 0), (11, every[:7], 0)), 13),
         (FITTED, ((14, every, 0), (12, every[2:5], 0)), 17),
         (SMOOTH, ((16, "omEs", FontStyle.ITALIC), (17, "Etwx", FontStyle.BOLD)), 20),
-        (CLEAR, ((17, "omEg", FontStyle.BOLD), (19, "Esg", FontStyle.ITALIC)), 21),
+        (CLEAR, ((17, "omEg", FontStyle.BOLD), (19, "Esm", FontStyle.ITALIC)), 21),
     )
     y = 0
     for hint, texts, high in lines:
