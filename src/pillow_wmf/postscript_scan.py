@@ -871,9 +871,10 @@ class ScanRules(NamedTuple):
     widths in units of the font's standard upright and level stems, or None, and whether upright or level lines of the
     letters still are such lines.
 
-    GDI+ (``plus``) scans letters from their other end and leaves closed gaps closed. With ``holes`` letters are empty
-    where their parts overlap. Windows does that to all fonts but those with a CFF2 table, in GDI too, where we fill
-    them on purpose."""
+    GDI+ (``plus``) scans letters from their other end, and goes by the smaller side of an em where GDI does by the
+    larger one. With ``holes`` letters are empty where their parts overlap. Windows does that to all fonts but those
+    with a CFF2 table, in GDI too, where we fill them on purpose. White gaps are opened in letters that are ``fitted``
+    to the pixels."""
 
     size: tuple[float, float]
     units_per_em: int
@@ -883,15 +884,16 @@ class ScanRules(NamedTuple):
     turn: tuple[float, float, float, float] = (1, 0, 0, -1)
     plus: bool = False
     holes: bool = False
+    fitted: bool = True
 
     @classmethod
-    def through(cls, matrix, units_per_em, stems, *, plus=False, holes=False) -> "ScanRules":
+    def through(cls, matrix, units_per_em, stems, *, plus=False, holes=False, fitted=True) -> "ScanRules":
         """Those for a notional-to-device matrix, as in ``OutlineFont``."""
         a, b, c, d = map(float, matrix)
         aligned, turn = not (a and b and c and d), (d, -c, -b, a)
         if a * d < b * c:
             turn = tuple(-value for value in turn)
-        return cls((hypot(a, c), hypot(b, d)), units_per_em, stems, aligned, turn, plus, holes)
+        return cls((hypot(a, c), hypot(b, d)), units_per_em, stems, aligned, turn, plus, holes, fitted)
 
 
 def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:
@@ -899,7 +901,8 @@ def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:
     a pixel are scanned across and down instead of pixels."""
     across, down = scale
     size = [length * samples for length, samples in zip(rules.size, scale, strict=True)]
-    em, stems = max(size) * rules.units_per_em, [w * length for w, length in zip(rules.stems, size, strict=True) if w]
+    em = (min if rules.plus else max)(size) * rules.units_per_em
+    stems = [w * length for w, length in zip(rules.stems, size, strict=True) if w]
     # Where standard stems are a pixel wide, lines go by more than the centres of pixels.
     thin = stems and sum(max(1, floor(width + 0.5)) for width in stems) <= len(stems)
     up = -1 if rules.plus else 1
@@ -908,7 +911,7 @@ def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:
         every_corner=em < FEW_CORNERS,
         nonzero=not rules.holes,
         shift=round(sum(stems) / len(stems) * ONE) if thin else 0,
-        white=rules.aligned and not rules.plus and WHITE_SIZES[0] < em <= WHITE_SIZES[1],
+        white=rules.fitted and rules.aligned and WHITE_SIZES[0] < em <= WHITE_SIZES[1],
         turn=rules.turn,
     )
     return {-row - 1: columns for row, columns in found.items()} if up < 0 else found

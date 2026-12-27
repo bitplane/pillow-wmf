@@ -101,6 +101,7 @@ from kerning_font import HANGUL as HANGUL_FAMILY
 from letters_font import FAMILY as LETTERS
 from letters_font import LETTERS as ALL
 from stem_font import FAMILY as BARS
+from stem_font import LETTERS_FAMILY as HINTED
 from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
@@ -1957,6 +1958,29 @@ def postscript_hints(sheet):
         y += max(sizes)
 
 
+def postscript_curves(sheet):
+    """Letters with curves and hints of all kinds, in each kind of smoothing, slanted and bold."""
+    every = "omEsgdtzwx"
+    lines = (
+        (SMOOTH, ((9, every, 0), (8, "omEgdtz", 0)), 11),
+        (SMOOTH, ((13, every, 0), (12, every[6:], 0)), 15),
+        (CLEAR, ((10, every, 0), (11, every[1:7], 0)), 13),
+        (CLEAR, ((14, every, 0), (15, "sg", 0)), 17),
+        (FITTED, ((9, every, 0), (11, every[:7], 0)), 13),
+        (FITTED, ((14, every, 0), (12, every[2:5], 0)), 17),
+        (SMOOTH, ((16, "omEs", FontStyle.ITALIC), (17, "Etwx", FontStyle.BOLD)), 20),
+        (CLEAR, ((17, "omEg", FontStyle.BOLD), (19, "Esm", FontStyle.ITALIC)), 21),
+    )
+    y = 0
+    for hint, texts, high in lines:
+        sheet.hint(hint)
+        x = 1
+        for size, text, style in texts:
+            sheet.string(text, (x, y, 0, 0), float(size), style=style, family=HINTED, **TIGHT)
+            x += size * len(text) * 7 // 10 + 3
+        y += high
+
+
 def devanagari(sheet):
     """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
 
@@ -3005,6 +3029,7 @@ SHEETS = {
     "thai": thai,
     "lao": lao,
     "postscript-hints": postscript_hints,
+    "postscript-curves": postscript_curves,
     "postscript-letters": postscript_letters,
     "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,

@@ -231,6 +231,12 @@ def test_committed_postscript_font_is_reproducible(load_script):
     assert factory["stems_font_bytes"]() == factory["FONT_PATH"].with_name("cff-stems.otf").read_bytes()
     factory = load_script("letters_font.py")
     assert factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    factory = load_script("stem_font.py")
+    assert factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+    letters = factory["font_bytes"](
+        *(factory[f"LETTERS{name}"] for name in ("_FAMILY", "")), factory["letters_programs"]
+    )
+    assert letters == factory["LETTERS_PATH"].read_bytes()
 
 
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):

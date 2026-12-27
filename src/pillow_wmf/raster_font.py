@@ -8,11 +8,10 @@ from math import ceil, floor, inf
 from threading import Lock
 
 import freetype as ft
-from PIL import Image
 
 from .binary import ResourceLimitError
 from .components import offset_grids, scaled_offsets
-from .embolden import postscript_repeats, repeated
+from .embolden import postscript_repeats
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
 from .freetype_face import (
@@ -384,9 +383,6 @@ class RasterFont(RealizedFont):
             pending = PendingMask(lambda: _within_cell(*draw(), *cell), most, 64 * len(xs))
         else:
             size, bearing, pixels = self._mask(index, samples, masks, ppem, max_pixels, repeats)
-            if repeats and pixels and not self.smoothing:
-                image = repeated(Image.frombytes("L", size, pixels), repeats)
-                size, pixels = image.size, image.tobytes()
             size, bearing, pixels = _within_cell(size, bearing, pixels, *cell)
             window = self.ink_window if channels == 1 and pixels else None
             if window is not None:
@@ -435,8 +431,8 @@ class RasterFont(RealizedFont):
         return self.font.glyph.outline.points
 
     def _mask(self, index, samples, masks, ppem, max_pixels, repeats):
-        """The size, bearing and pixels of the glyph in the slot; ``samples`` stand in for its outline. Smoothed ones
-        have the ``repeats`` of simulated bold."""
+        """The size, bearing and pixels of the glyph in the slot; ``samples`` stand in for its outline. ``repeats``
+        are of simulated bold."""
         if self.blank:
             return (0, 0), (0, 0), b""
         slot = self.font.glyph
@@ -452,7 +448,7 @@ class RasterFont(RealizedFont):
         )
         if self.postscript:
             start, end, _ = self.gray_window
-            covered = {(column, row) for column, row in covered if start <= column < end}
+            covered = {(column, row) for column, row in spread(covered, (1, 0), repeats) if start <= column < end}
         # Bold widens the finished bitmap.
         covered = spread(spread(covered, (1, 0), right), (0, sign(down)), abs(down))
         mask = pixel_mask(covered, index, max_pixels)

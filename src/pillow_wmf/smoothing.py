@@ -376,15 +376,9 @@ def gray_levels(runs, bold=(0, 0), window=None, covering=None) -> tuple[tuple[in
     return size, (left + first, top), bytes(levels)
 
 
-def smeared_samples(runs, pixels, window=None):
-    """``runs`` as ``gray_levels`` takes them, each reaching so many ``pixels`` further right once they are cut to the
-    ``window`` of columns: simulated bold of PostScript outlines."""
-    if window is not None and runs:
-        start, end, reach = window
-        first, last = min(start for _, start, _ in runs), max(stop for *_, stop in runs)
-        if start - first // GRAY_SAMPLES > reach or (last - 1) // GRAY_SAMPLES + 1 - end > reach:
-            return []
-        runs = [(row, max(a, GRAY_SAMPLES * start), min(b, GRAY_SAMPLES * end)) for row, a, b in runs]
+def smeared_samples(runs, pixels):
+    """``runs`` as ``gray_levels`` takes them, each reaching so many ``pixels`` further right: simulated bold of
+    PostScript outlines."""
     smeared = []
     for row, start, stop in sorted(run for run in runs if run[1] < run[2]):
         stop += GRAY_SAMPLES * pixels

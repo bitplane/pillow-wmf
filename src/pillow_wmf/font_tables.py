@@ -19,7 +19,7 @@ from threading import Lock
 from typing import NamedTuple
 
 from fontTools.misc.psCharStrings import T2OutlineExtractor
-from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.boundsPen import BoundsPen, ControlBoundsPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont, TTLibError, newTable
 from fontTools.ttLib.tables._n_a_m_e import NameRecord, table__n_a_m_e
@@ -27,7 +27,6 @@ from fontTools.ttLib.tables.otBase import BaseTable
 
 from .binary import FormatError
 from .components import Composites
-from .font_scaler import OBLIQUE
 from .playback import PlaybackError
 
 # What fontTools raises for damaged or unsupported files.
@@ -608,8 +607,6 @@ class OpenedOutlines:
 class OutlineBoxes(_Boxes):
     """The bounds of PostScript outlines, which have to be drawn for it.
 
-    A third part of each is how far the left side bearing moves the outline.
-
     ``family`` and ``tag`` name the font and the outlines' table in the ``PlaybackError`` for a damaged one.
     """
 
@@ -624,44 +621,45 @@ class OutlineBoxes(_Boxes):
             return None
         bearing, bounds = found
         left, bottom, right, top = (round(value) for value in bounds)
-        return (bearing, bearing + right - left), (bottom, top), bearing - left
+        return (bearing, bearing + right - left), (bottom, top)
 
-    def drawn(self, index: int, slant: int = 0) -> tuple | None:
-        """The left side bearing of a glyph and its bounds with a slant in 16.16; None without ink."""
+    def drawn(self, index: int, slant: int = 0, bounds=BoundsPen) -> tuple | None:
+        """The left side bearing of a glyph and its bounds with a slant in 16.16, by the pen ``bounds``; None without
+        ink."""
         try:
-            return self._drawn(index, slant)
+            return self._drawn(index, slant, bounds)
         except MemoryError:
             raise
         except Exception as error:
             # Only fontTools runs in there, and it raises errors of any kind for what it did not expect in a table.
             raise damaged_table(self._family, self._tag) from error
 
-    def _drawn(self, index, slant):
+    def _drawn(self, index, slant, bounds):
         with self._outlines.lock:
             names, glyphs, metrics = self._outlines.read()
             if not 0 <= index < len(names):
                 return None
-            name, pen = names[index], BoundsPen(glyphs)
+            name, pen = names[index], bounds(glyphs)
             outline = glyphs.charStrings[name]
             outline.outlineExtractor = OutlineExtractor
             outline.draw(TransformPen(pen, (1, 0, slant / 0x10000, 1, 0, 0)) if slant else pen, glyphs.blender)
             return None if pen.bounds is None else (metrics[name][1], pen.bounds)
 
 
-class LeanedBoxes(_Boxes):
-    """The extents of PostScript outlines along the baseline with the slant of a simulated italic, in whole units
-    outwards. Few kinds of text need them, so that they are drawn apart from the others."""
+class DesignBoxes(_Boxes):
+    """The boxes of PostScript outlines as DirectWrite has them, with a ``slant`` in 16.16: in whole units outwards,
+    around the control points of curves too, whatever the left side bearing is."""
 
-    def __init__(self, upright: OutlineBoxes):
+    def __init__(self, outlines: OutlineBoxes, slant: int = 0):
         super().__init__()
-        self._upright = upright
+        self._outlines, self._slant = outlines, slant
 
     def _measure(self, index):
-        box = self._upright.box(index)
-        if box is None:
+        drawn = self._outlines.drawn(index, self._slant, ControlBoundsPen)
+        if drawn is None:
             return None
-        _, (left, _, right, _) = self._upright.drawn(index, OBLIQUE)
-        return ((box[2] + floor(left), box[2] + ceil(right)),)
+        _, (left, bottom, right, top) = drawn
+        return (floor(left), ceil(right)), (floor(bottom), ceil(top))
 
 
 class Extents:

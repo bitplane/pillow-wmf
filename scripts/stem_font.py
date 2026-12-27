@@ -9,6 +9,8 @@ from string import ascii_letters
 
 FAMILY = "Pillow WMF Bars"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/bars.otf"
+LETTERS_FAMILY = "Pillow WMF Hinted"
+LETTERS_PATH = FONT_PATH.with_name("hinted.otf")
 ADVANCE = 700
 # Where the letters are once more in a font for Japanese.
 IDEOGRAPHS = 0x4E00
@@ -71,6 +73,10 @@ _FAMILY = {"FamilyBlues": _CLOSE, "FamilyOtherBlues": _BELOW}
 CLOSE_ZONES = {"BlueValues": _CLOSE, "OtherBlues": _BELOW, **_FAMILY, "BlueScale": 0.0625, "BlueFuzz": 0}
 CLOSE_ZONES |= {"StdHW": 73, "StdVW": 84, "StemSnapH": [73], "StemSnapV": [84]}
 TOPS = _CLOSE[2:]
+# What a font with letters says, whose family has zones of its own and which lists widths without a level standard one.
+LETTERS = {"BlueValues": [-12, 0, 500, 512, 700, 712], "OtherBlues": [-212, -200], "BlueScale": 0.0375}
+LETTERS |= {"FamilyBlues": [-14, 0, 489, 503, 700, 714], "FamilyOtherBlues": [-217, -203]}
+LETTERS |= {"StemSnapH": [60, 72, 90], "StdVW": 90, "StemSnapV": [78, 90, 101, 140]}
 SIDEWAYS_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -141,6 +147,105 @@ def _programs():
     ring = [_box(60, -12, 640, 512), _box(180, 80, 520, 420)[::-1]]
     yield "six", _program(ring, level=[(-12, 80), (420, 512)], upright=[(60, 180), (520, 640)])
     yield "seven", _program(ring, level=[(420, 512)], upright=[(520, 640)])
+
+
+def _ring(left, low, right, high):
+    """A round contour: where it starts, and curves of three points."""
+    x, y = (left + right) // 2, (low + high) // 2
+    across, up = (right - left) * 11 // 40, (high - low) * 11 // 40
+    return [
+        [(left, y)],
+        [(left, y + up), (x - across, high), (x, high)],
+        [(x + across, high), (right, y + up), (right, y)],
+        [(right, y - up), (x + across, low), (x, low)],
+        [(x - across, low), (left, y - up), (left, y)],
+    ]
+
+
+def _inside(ring):
+    points = [point for part in ring for point in part][::-1]
+    return [points[:1], *(points[i : i + 3] for i in range(1, len(points), 3))]
+
+
+def _lines(*points):
+    return [[point] for point in points]
+
+
+def _drawn(contours, level=(), upright=(), counters=(), masks=None):
+    """A charstring of lines and curves. ``masks`` has the numbers of the stems that hold from a part of a contour on, and
+    ``counters`` those of stems that are spaced."""
+
+    def mask(name, numbers):
+        whole = sum(1 << 8 * size - 1 - number for number in numbers)
+        return [name, whole.to_bytes(size, "big")]
+
+    size = (len(level) + len(upright) + 7) // 8
+    changing = "hm" * bool(masks or counters)
+    out, x, y = [ADVANCE], 0, 0
+    for stems, name in ((level, "hstem"), (upright, "vstem")):
+        if stems:
+            out += [*_steps(stems), name + changing]
+    for counter in counters:
+        out += mask("cntrmask", counter)
+    for number, contour in enumerate(contours):
+        for part, points in enumerate(contour):
+            if masks and (number, part) in masks:
+                out += mask("hintmask", masks[number, part])
+            for to_x, to_y in points:
+                out += [to_x - x, to_y - y]
+                x, y = to_x, to_y
+            out.append("rrcurveto" if len(points) == 3 else "rlineto" if part else "rmoveto")
+    return [*out, "endchar"]
+
+
+def letters_programs():
+    """Letters with curves: counters of three stems, edges alone, and stems that change within a contour."""
+    ring, hole = _ring(60, -12, 540, 512), _inside(_ring(150, 60, 450, 440))
+    round_stems = {"level": [(-12, 60), (440, 512)], "upright": [(60, 150), (450, 540)]}
+    yield "o", _drawn([ring, hole], **round_stems)
+    arches = _lines((40, 0), (130, 0), (130, 380))
+    for left, right in ((285, 375), (530, 620)):
+        arches += [[(left - 90, 430), (left - 60, 440), (left - 40, 440)], [(left - 10, 440), (left, 420), (left, 380)]]
+        arches += _lines((left, 0), (right, 0), (right, 400))
+        arches += [[(right, 470), (right - 40, 512), (right - 100, 512)]]
+        arches += [[(right - 150, 512), (right - 200, 490), (right - 245, 440)]] if right == 375 else []
+    arches += [[(490, 512), (440, 490), (400, 430)]] + _lines((130, 430), (130, 500), (40, 500))
+    uprights = [(40, 130), (285, 375), (530, 620)]
+    yield "m", _drawn([arches], [(440, 512)], uprights, counters=[(1, 2, 3)])
+    letter = _lines((80, 0), (560, 0), (560, 72), (180, 72), (180, 318), (500, 318), (500, 390), (180, 390))
+    letter += _lines((180, 628), (550, 628), (550, 700), (80, 700))
+    yield "E", _drawn([letter], [(0, 72), (318, 390), (628, 700)], [(80, 180)], counters=[(0, 1, 2)])
+    spine = [[(80, 120)], [(100, 20), (180, -12), (290, -12)], [(430, -12), (510, 50), (510, 140)]]
+    spine += [[(510, 330), (190, 260), (190, 370)], [(190, 410), (220, 440), (290, 440)]]
+    spine += [[(350, 440), (390, 420), (410, 380)], [(490, 400)], [(460, 480), (390, 512), (290, 512)]]
+    spine += [[(170, 512), (100, 450), (100, 365)], [(100, 180), (420, 250), (420, 135)]]
+    spine += [[(420, 90), (380, 62), (290, 62)], [(220, 62), (180, 90), (165, 145)]]
+    levels = [(-12, 62), (212, 300), (440, 512)]
+    masks = {(0, 0): (0, 1, 2, 3, 4), (0, 5): (0, 2, 4)}
+    yield "s", _drawn([spine], levels, [(80, 190), (410, 510)], counters=[(0, 1, 2)], masks=masks)
+    above, below = _ring(90, 170, 470, 512), _ring(60, -212, 560, 60)
+    shapes = [above, _inside(_ring(180, 240, 380, 440)), below, _inside(_ring(150, -140, 470, -10))]
+    shapes.append(_lines((400, 430), (590, 430), (590, 500), (400, 500)))
+    levels = [(-212, -140), (-10, 60), (170, 240), (430, 500), (440, 512)]
+    upright = [(60, 150), (90, 180), (380, 470), (470, 560)]
+    masks = {(0, 0): (2, 4, 6, 7), (0, 3): (2, 3, 6, 7), (2, 0): (0, 1, 5, 8), (4, 0): (3,)}
+    yield "g", _drawn(shapes, levels, upright, masks=masks)
+    bowl = _lines((430, 700), (430, 440)) + [[(400, 490), (340, 512), (280, 512)]]
+    bowl += [[(150, 512), (50, 400), (50, 250)], [(50, 90), (150, -12), (280, -12)]]
+    bowl += [[(340, -12), (400, 10), (430, 60)]] + _lines((430, 0), (520, 0), (520, 700))
+    levels, upright = [(-12, 60), (440, 512), (700, 680)], [(50, 140), (430, 520)]
+    masks = {(0, 0): (2, 4), (0, 3): (0, 1, 3, 4), (0, 6): (0, 2, 4)}
+    yield "d", _drawn([bowl, _ring(140, 60, 430, 440)], levels, upright, masks=masks)
+    cross = _lines((230, 0), (320, 0), (320, 428), (470, 428), (470, 500), (320, 500), (320, 640), (230, 600))
+    cross += _lines((230, 500), (120, 500), (120, 428), (230, 428))
+    yield "t", _drawn([cross], [(21, 0), (428, 500), (640, 620)], [(230, 320)])
+    slope = _lines((60, 0), (173, 0), (500, 607), (500, 700), (60, 700), (60, 620), (387, 620))
+    yield "z", _drawn([slope], [(21, 0), (700, 680)], [(81, 60), (500, 480)])
+    combs = [(40, 100), (160, 220), (280, 340), (400, 460), (520, 580)]
+    level = [_lines((low, 0), (high, 0), (high, 500), (low, 500)) for low, high in combs]
+    yield "w", _drawn(level, [(0, 500)], combs, counters=[(1, 2, 3, 4, 5)])
+    lying = [_lines((60, low), (60, high), (540, high), (540, low)) for low, high in combs]
+    yield "x", _drawn(lying, combs, [(60, 540)], counters=[(0, 1, 2, 3, 4)])
 
 
 def places_programs():
@@ -245,4 +350,5 @@ def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000, sid
 
 if __name__ == "__main__":
     FONT_PATH.write_bytes(font_bytes())
-    print(FONT_PATH)
+    LETTERS_PATH.write_bytes(font_bytes(LETTERS_FAMILY, LETTERS, letters_programs))
+    print(FONT_PATH, LETTERS_PATH)

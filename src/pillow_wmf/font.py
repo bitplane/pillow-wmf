@@ -18,6 +18,7 @@ import freetype as ft
 from .binary import FormatError
 from .budget import recall
 from .components import offset_grids
+from .embolden import postscript_repeats
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_family import FontNames, family_name
 from .font_queries import answering
@@ -35,9 +36,9 @@ from .font_scaler import (
 )
 from .font_tables import (
     DerivedAdvances,
+    DesignBoxes,
     Extents,
     LaterTables,
-    LeanedBoxes,
     NumberedFont,
     OpenedOutlines,
     OutlineBoxes,
@@ -226,13 +227,18 @@ class FontFace:
                 opened = OpenedOutlines(self.data, self.index)
                 boxes = OutlineBoxes(opened, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
-                self.stem_hints = StemHints(opened)
-                self.leaned_spans = Extents(LeanedBoxes(boxes), 0)
+                self.stem_hints = StemHints(opened, self.units_per_em)
+                self.leaned_spans = Extents(DesignBoxes(boxes, OBLIQUE), 0)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
             # Black boxes along the baseline: the left side bearing to it plus the box width.
             # Black boxes across it: the box bottom and top.
             self.ink_spans, self.ink_heights = Extents(boxes, 0), Extents(boxes, 1)
+            # The same as DirectWrite has them.
+            self.design_spans, self.design_heights = self.ink_spans, self.ink_heights
+            if not self.truetype:
+                design = DesignBoxes(boxes)
+                self.design_spans, self.design_heights = Extents(design, 0), Extents(design, 1)
             symbol_map = next(
                 (table.cmap for table in font["cmap"].tables if table.platformID == 3 and table.platEncID == 0), None
             )
@@ -512,6 +518,7 @@ class FontFace:
                 face.design_advances = DerivedAdvances(self.design_advances, face.turned.advance)
                 vars(face).pop("_bold_advances", None)  # Those of the level face.
                 face.ink_spans, face.ink_heights = (TurnedExtents(face.turned, axis) for axis in (0, 1))
+                face.design_spans, face.design_heights = face.ink_spans, face.ink_heights
                 self._vertical = face
             return self._vertical
 
@@ -1017,7 +1024,7 @@ class FontFace:
             outlines=outlines,
             turned_masks=turned_masks,
             ink_window=self._ink_window(size, mask_width),
-            gray_window=self._gray_window(across, italic=size.italic),
+            gray_window=self._gray_window(across, size),
             overflowing=self.overflowing,
             # The same scaler as the glyphs'.
             path_outlines=outlines or self._transformed(size, fitted),
@@ -1075,14 +1082,15 @@ class FontFace:
         bold = max(0, 2 * size.whole - 1) // 100 + 1 if size.bold else 0
         return start, end, max(10, ((end - start + bold + 7) & ~7) >> 2)
 
-    def _gray_window(self, across, *, italic):
+    def _gray_window(self, across, size):
         """The columns that glyphs of upright PostScript outlines keep: whole pixels nearest to head's box,
-        which simulated italic slants."""
+        which simulated italic slants, and those that simulated bold repeats."""
         if self.truetype:
             return None
-        lean = Fraction(self.simulated_slant * bool(italic), 0x10000)
+        lean = Fraction(self.simulated_slant * bool(size.italic), 0x10000)
+        bold = postscript_repeats(size.whole) if size.bold else 0
         left, bottom, right, top = self.bounds
-        return rounded((left + lean * bottom) * across), rounded((right + lean * top) * across), inf
+        return rounded((left + lean * bottom) * across), rounded((right + lean * top) * across) + bold, inf
 
     def _rules(self, size, underline, strikeout):
         """The position and thickness, in pixels, of each rule text is drawn with."""

@@ -503,7 +503,7 @@ def test_the_box_of_the_font_makes_the_cell_of_postscript_outlines(boxed, name, 
 def test_only_the_outlines_of_the_text_are_measured(monkeypatch, name):
     """Not those of the whole font, which may be 65,535."""
     asked, draw = [], OutlineBoxes._drawn
-    monkeypatch.setattr(OutlineBoxes, "_drawn", lambda self, *asks: asked.append(asks) or draw(self, *asks))
+    monkeypatch.setattr(OutlineBoxes, "_drawn", lambda self, *asks: asked.append(asks[:2]) or draw(self, *asks))
     fonts = FontCollection([FontFace.from_path(FONTS / "vertical-large-box.otf")])
     for _ in range(2):
         context = select(fonts, name)
