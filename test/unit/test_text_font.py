@@ -235,8 +235,8 @@ def test_committed_postscript_font_is_reproducible(load_script):
     assert factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
     factory = load_script("stem_font.py")
     assert factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
-    for font in ("LETTERS", "STROKES", "FORCED"):
-        family, private, drawn = factory[f"{font}_FAMILY"], factory[font], factory[f"{font.lower()}_programs"]
+    for font, letters in (("LETTERS", "letters"), ("STROKES", "strokes"), ("FORCED", "letters")):
+        family, private, drawn = factory[f"{font}_FAMILY"], factory[font], factory[f"{letters}_programs"]
         assert factory["font_bytes"](family, private, drawn) == factory[f"{font}_PATH"].read_bytes()
 
 
