@@ -101,6 +101,7 @@ from kerning_font import HANGUL as HANGUL_FAMILY
 from letters_font import FAMILY as LETTERS
 from letters_font import LETTERS as ALL
 from stem_font import FAMILY as BARS
+from stem_font import FORCED_FAMILY as FORCED
 from stem_font import LETTERS_FAMILY as HINTED
 from stem_font import STROKES_FAMILY as STROKES
 from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
@@ -1959,6 +1960,19 @@ def postscript_hints(sheet):
         y += max(sizes)
 
 
+def postscript_forced_bold(sheet):
+    """Letters of a font that asks for bold small letters, which GDI+ doesn't do."""
+    every = "omEsgd"
+    lines = (
+        (FITTED, ((8, every, 0), (11, every, 0)), 13),
+        (FITTED, ((14, every, 0), (16, "oEs", 0)), 20),
+        (CLEAR, ((9, every, 0), (12, every, 0)), 15),
+        (CLEAR, ((15, every, 0), (10, "omEs", FontStyle.BOLD)), 19),
+        (SMOOTH, ((13, every, 0), (17, "omE", 0)), 20),
+    )
+    _hinted_lines(sheet, FORCED, lines)
+
+
 def _hinted_lines(sheet, family, lines):
     """Lines of texts, each as (size, text, style), with how they are smoothed and how high they are."""
     y = 0
@@ -3068,6 +3082,7 @@ SHEETS = {
     "postscript-curves": postscript_curves,
     "postscript-strokes": postscript_strokes,
     "postscript-flex": postscript_flex,
+    "postscript-forced-bold": postscript_forced_bold,
     "postscript-letters": postscript_letters,
     "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,

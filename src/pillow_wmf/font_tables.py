@@ -326,6 +326,8 @@ class StandardStems:
     given: tuple[tuple[int | None, int | None], ...] = ()
     # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
     overlapping: bool = False
+    # Whether its small letters are to be bold; see ``FontFace.forces_bold``.
+    bold: bool = False
 
     def __getitem__(self, glyph: int) -> int:
         chosen = self._chosen(glyph)
@@ -363,7 +365,15 @@ class StandardStems:
             )
             for private in dictionaries
         )
-        return cls(tuple(min(max(widths), 2 * widths[-1]) for widths in stated), chosen, given, overlapping)
+        bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
+        return cls(tuple(min(max(widths), 2 * widths[-1]) for widths in stated), chosen, given, overlapping, bold)
+
+
+def _number(private, name):
+    """A number of a private dictionary, of the default instance in a variable font; 0 where it has none."""
+    value = getattr(private, name, 0)
+    value = value[0] if isinstance(value, list) and value else value
+    return value if isinstance(value, int | float) else 0
 
 
 def _stems(private, name) -> tuple[int | None, int | None]:

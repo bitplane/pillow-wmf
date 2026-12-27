@@ -1823,6 +1823,27 @@ def postscript_flex(d):
     _hinted_cells(d, "Pillow WMF Hinted", cells)
 
 
+def postscript_forced_bold(d):
+    """Letters of a font that asks for bold small letters: at both sides of the size up to which it gets them, smoothed
+    or not, turned, sheared, slanted, and with simulated bold."""
+    every, level = "omEsgd", (1.0, 0.0, 0.0, 1.0)
+    cells = (
+        *((x, 0, em, 3, every, level, {}) for x, em in ((0, 8), (33, 11), (79, 12))),
+        *((x, 14, em, 3, "omEsg", level, {}) for x, em in ((0, 16), (54, 17))),
+        *((x, 33, em, 4, "omEsg", level, {}) for x, em in ((0, 13), (44, 15))),
+        (0, 50, 18, 4, "omEsg", level, {}),
+        (0, 69, 14, 3, "omEgd", level, {"italic": 1}),
+        (50, 69, 10, 4, "omEsgd", level, {"italic": 1}),
+        (0, 85, 9, 3, every, level, {"weight": 700}),
+        (40, 85, 19, 3, "omE", level, {"weight": 700}),
+        (0, 106, 14.5, 4, "omEs", level, {"weight": 700}),
+        (44, 106, 15.5, 3, "omE", (1.0, 0.0, 0.3, 1.0), {}),
+        (128, 34, 13.5, 3, "omEsg", (0.0, 1.0, -1.0, 0.0), {}),
+        (84, 110, 12.5, 3, "omEs", (0.8, -0.6, 0.6, 0.8), {}),
+    )
+    _hinted_cells(d, "Pillow WMF Forced", cells)
+
+
 def _hinted_cells(d, family, cells):
     """Texts of a font, each as (left, top, em, quality, text, matrix, style)."""
     d.add(fixed.SetBkMode(1))
@@ -4736,6 +4757,7 @@ FEATURES = (
     ("postscript-hints", postscript_hints, (128,)),
     ("postscript-strokes", postscript_strokes, (128,)),
     ("postscript-flex", postscript_flex, (128,)),
+    ("postscript-forced-bold", postscript_forced_bold, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

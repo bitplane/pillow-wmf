@@ -171,6 +171,7 @@ STRING_FONTS = [
         "letters.otf",
         "hinted.otf",
         "strokes.otf",
+        "forced.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

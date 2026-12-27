@@ -14,6 +14,8 @@ LETTERS_FAMILY = "Pillow WMF Hinted"
 LETTERS_PATH = FONT_PATH.with_name("hinted.otf")
 STROKES_FAMILY = "Pillow WMF Strokes"
 STROKES_PATH = FONT_PATH.with_name("strokes.otf")
+FORCED_FAMILY = "Pillow WMF Forced"
+FORCED_PATH = FONT_PATH.with_name("forced.otf")
 ADVANCE = 700
 # Where the letters are once more in a font for Japanese.
 IDEOGRAPHS = 0x4E00
@@ -80,6 +82,8 @@ TOPS = _CLOSE[2:]
 LETTERS = {"BlueValues": [-12, 0, 500, 512, 700, 712], "OtherBlues": [-212, -200], "BlueScale": 0.0375}
 LETTERS |= {"FamilyBlues": [-14, 0, 489, 503, 700, 714], "FamilyOtherBlues": [-217, -203]}
 LETTERS |= {"StemSnapH": [60, 72, 90], "StdVW": 90, "StemSnapV": [78, 90, 101, 140]}
+# The same letters in a font that asks for bold ones where they are small.
+FORCED = LETTERS | {"ForceBold": 1}
 # What a font for Japanese says, whose strokes are placed together. The zones don't count for that.
 STROKES = {"BlueValues": [-15, 0, 640, 655], "StdHW": 40, "StdVW": 72, "StemSnapH": [40, 58], "StemSnapV": [60, 72]}
 STROKES |= {"LanguageGroup": 1, "ExpansionFactor": 0.09}
@@ -464,4 +468,5 @@ if __name__ == "__main__":
     FONT_PATH.write_bytes(font_bytes())
     LETTERS_PATH.write_bytes(font_bytes(LETTERS_FAMILY, LETTERS, letters_programs))
     STROKES_PATH.write_bytes(font_bytes(STROKES_FAMILY, STROKES, strokes_programs))
-    print(FONT_PATH, LETTERS_PATH, STROKES_PATH)
+    FORCED_PATH.write_bytes(font_bytes(FORCED_FAMILY, FORCED, letters_programs))
+    print(FONT_PATH, LETTERS_PATH, STROKES_PATH, FORCED_PATH)
