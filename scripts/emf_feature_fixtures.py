@@ -1602,6 +1602,72 @@ def lines_after_arcs(d):
         d.add(fixed.LineTo(*end), fixed.RestoreDC(-1))
 
 
+def deleted_while_selected(d):
+    """Brushes, pens and fonts that are deleted while they are selected, before any use of them and after one.
+
+    The rows are of brushes, pens, brushes in paths and pens in paths, twice, and of fonts and a restored state.
+    """
+    none = (0, 0, -1, -1)
+
+    def pts(x, y, *places):
+        return tuple((d.u(x + across), d.u(y + down)) for across, down in places)
+
+    def box(x, y):
+        return d.rect(x, y, x + 11, y + 11)
+
+    def path(*records):
+        return lambda x, y: (fixed.BeginPath(), fixed.Rectangle(*box(x, y)), fixed.EndPath(), *records)
+
+    corners = (0, 0), (10, 0), (10, 10), (0, 10)
+    blit = dict.fromkeys(bitmaps.BitBlt.fields, 0) | {"src_m11": 1.0, "src_m22": 1.0, "data": b""}
+    blit |= {"width": d.u(11), "height": d.u(11), "rop": PATCOPY}
+    fills = (
+        lambda x, y: (variable.PaintRgn(none, region_data((box(x, y),))),),
+        lambda x, y: (fixed.Rectangle(*box(x, y)),),
+        lambda x, y: (fixed.Ellipse(*box(x, y)),),
+        lambda x, y: (fixed.RoundRect(*box(x, y), d.u(5), d.u(5)),),
+        lambda x, y: (variable.Polygon(none, pts(x, y, *corners)),),
+        lambda x, y: (variable.PolyPolygon(none, (pts(x, y, *corners[:3]), pts(x, y, *corners[1:]))),),
+        lambda x, y: (bitmaps.BitBlt(**blit | {"x": d.u(x), "y": d.u(y)}),),
+    )
+    lines = (
+        lambda x, y: (fixed.MoveToEx(d.u(x), d.u(y)), fixed.LineTo(d.u(x + 10), d.u(y + 10))),
+        lambda x, y: (variable.Polyline(none, pts(x, y, *corners)),),
+        lambda x, y: (variable.PolyBezier(none, pts(x, y, *corners)),),
+        lambda x, y: (fixed.Arc(*box(x, y), d.u(x), d.u(y), d.u(x + 10), d.u(y)),),
+        lambda x, y: (fixed.Rectangle(*box(x, y)),),
+        lambda x, y: (variable.PolyDraw(none, pts(x, y, *corners), bytes((6, 2, 2, 3))),),
+        path(fixed.StrokePath(*none)),
+        path(fixed.StrokeAndFillPath(*none)),
+    )
+    filled = (path(fixed.FillPath(*none)), path(fixed.StrokeAndFillPath(*none)))
+    stock = fixed.SelectObject(STOCK | 8), fixed.SelectObject(STOCK | 5)
+    for used in (False, True):
+        for row, (kind, drawings) in enumerate((("brush", (*fills, *filled)), ("pen", lines))):
+            for column, draw in enumerate(drawings):
+                x, y = 2 + 14 * column, 2 + 14 * (row + 2 * used)
+                d.add(*stock)
+                slot = d.brush(BS_SOLID, 0x2060E0) if kind == "brush" else d.pen(PS_SOLID, 0, 0xC04000)
+                if used:
+                    d.add(fixed.Rectangle(*d.rect(x + 11, y, x + 14, y + 3)))
+                d.add(fixed.DeleteObject(slot), *draw(x, y))
+    # A state that has the deleted brush, or the one before it.
+    for column, (outer, draw) in enumerate(itertools.product((False, True), fills[:2])):
+        d.add(*stock)
+        slot = d.brush(BS_SOLID, 0x2060E0)
+        d.add(fixed.SaveDC())
+        if outer:
+            d.brush(BS_SOLID, 0x40A040)
+        d.add(fixed.DeleteObject(slot), fixed.RestoreDC(-1), *draw(2 + 14 * column, 60))
+    d.add(*stock)
+    for column, used in enumerate((False, True)):
+        text_font(d, -d.u(12))
+        x = 60 + 28 * column
+        if used:
+            d.add(ext_text_w(d, d.u(x), d.u(74), "A"))
+        d.add(fixed.DeleteObject(d.slot), ext_text_w(d, d.u(x), d.u(58), "AB"))
+
+
 def turned_figures(d):
     """Arcs both ways in turned worlds, dashes both ways on a page its layout mirrors, and lines that text decides.
 
@@ -4404,6 +4470,7 @@ FEATURES = (
     ("lines-from-the-start", lines_from_the_start, (128,)),
     ("lines-after-arcs", lines_after_arcs, (128, 171)),
     ("turned-figures", turned_figures, (128,)),
+    ("deleted-while-selected", deleted_while_selected, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
