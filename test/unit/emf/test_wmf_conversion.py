@@ -537,10 +537,7 @@ def test_what_windows_loses_is_in_the_picture(sheet, limit):
 
 
 SHEETS = sorted((ROOT / "test/compatibility/wmf").rglob("*.wmf"))
-APART = (
-    "emfplus-wmf-fixed-modes",  # Millimetres of a WMF without a size have no pixels to compare.
-    "state-review-lines-after-text",  # https://github.com/bitplane/pillow-wmf/issues/870
-)
+UNSIZED = "emfplus-wmf-fixed-modes"  # Millimetres of a WMF without a size have no pixels to compare.
 
 
 @pytest.mark.parametrize("part", range(8))
@@ -549,7 +546,7 @@ def test_a_sheet_looks_the_same_as_an_emf(part):
     for path in SHEETS[part::8]:
         source = WindowsMetafile.from_bytes(path.read_bytes(), stop_at_invalid_size=True)
         sized = any(isinstance(record, SetWindowExt) for record in source.records)
-        if not path.stem.startswith(APART):
+        if not path.stem.startswith(UNSIZED):
             apart[path.stem] = share_that_differs(source, **{} if sized else {"extents": (3387, 3387)})
     assert {name: share for name, share in apart.items() if share > 0.016} == {}
 
