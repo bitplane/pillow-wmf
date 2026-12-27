@@ -5,21 +5,23 @@ smoothing makes up for stems thinner than a pixel.
 """
 
 from fractions import Fraction
+from functools import partial
 from itertools import pairwise
 from math import ceil, floor
 from typing import NamedTuple
 
 from .font_scaler import fix
-from .font_tables import STANDARD_STEM
 from .freetype_face import fine_points
 from .mapping import rounded
 from .outline_scan import cubic_lines
 from .smoothing import GRAY_SAMPLES
 
-# Halved as often, points still are exact in a float.
-MOST_HALVINGS = 8
-# In letters of fewer samples an em the lines of curves are longer; see ``_strayed``.
-SMALL = 50
+# Samples an em up to which lines follow curves the most closely, and from which they don't follow them any less.
+SMALL, MIDDLE = 8, 50
+# How much further they stray for each sample an em between: a 42nd, in 2.30.
+STEEPNESS = (1 << 30) // 42
+# Parts of an arc that wait to be halved at most, and the extent of an arc that is halved first, in 65536ths.
+MOST_HALVES, WIDEST_ARC = 6, 0x7F0000
 # From this many samples an em, outlines paint every sample that they touch, and their curves have fewer lines.
 LARGE = 400
 # Thousandths of a pixel that a stem is wide, and the part of a pixel that DirectWrite's gray text adds. Found by
@@ -27,57 +29,91 @@ LARGE = 400
 DARKENING = (0, Fraction(1, 2)), (500, Fraction(1, 2)), (1000, Fraction(5, 16)), (1750, Fraction(5, 16)), (2250, 0)
 
 
-def _middle(a, b):
-    return (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+def _strayed(size) -> int:
+    """How far curves may stray from the lines that they are drawn with, in letters of ``size`` samples an em: in
+    256ths of a sample, see ``_arc_lines``."""
+    over = (max(0, round(size * 65536) - 0x80000) * STEEPNESS + (1 << 29)) >> 30
+    if size >= LARGE:
+        flatness = min(0x9000 + over, 0xC0000)
+    elif size <= SMALL:
+        flatness = 0x9000
+    else:
+        flatness = 0x19000 + over if size < MIDDLE else 0x19000
+    flatness >>= 8
+    return max((flatness >> 2) + (flatness >> 3), 8)
 
 
-def _lower_middle(a, b):
-    """The middle of two points in 64ths of a sample, y down, to the left and down on a grid of 256ths."""
-    return Fraction(floor(2 * (a[0] + b[0])), 4), Fraction(ceil(2 * (a[1] + b[1])), 4)
-
-
-def _strayed(size) -> float:
-    """How far curves may stray from the lines that they are drawn with, in letters of ``size`` samples an em: see
-    ``_halved``. Windows' pictures of free fonts put it here at every size from 8 to 200 pixels, for smoothed and
-    unsmoothed letters alike."""
-    if size < SMALL:
-        return 0.52 + 0.00875 * float(size)
-    return min(0.22 + 0.00875 * float(size), 4.5) if size >= LARGE else 0.588
-
-
-def _halved(arc, stray, middle_of=_middle, depth=0):
-    """The ends of the lines that a cubic arc is drawn with.
-
-    It is halved until both control points of each part are close to the thirds of its line, taken along the axes: at
-    most a third of ``stray`` away.
-    """
-    p0, p1, p2, p3 = arc
-    if depth == MOST_HALVINGS or all(
-        abs(3 * b - 2 * a - d) <= stray and abs(3 * c - a - 2 * d) <= stray
-        for a, b, c, d in zip(p0, p1, p2, p3, strict=True)
-    ):
-        return [p3]
-    return [end for part in _halves(*arc, middle_of) for end in _halved(part, stray, middle_of, depth + 1)]
-
-
-def _halves(p0, p1, p2, p3, middle_of):
-    p01, p12, p23 = middle_of(p0, p1), middle_of(p1, p2), middle_of(p2, p3)
-    before, after = middle_of(p01, p12), middle_of(p12, p23)
-    middle = middle_of(before, after)
+def _halves(ends):
+    """The parts of a cubic arc along one axis, whose places are integers and rounded down."""
+    p0, p1, p2, p3 = ends
+    p01, p12, p23 = p0 + p1 >> 1, p1 + p2 >> 1, p2 + p3 >> 1
+    before, after = p01 + p12 >> 1, p12 + p23 >> 1
+    middle = before + after >> 1
     return (p0, p01, before, middle), (middle, after, p23, p3)
+
+
+def _is_line(ends, stray):
+    """Whether an arc goes one way along an axis, with its control points near the thirds of the way."""
+    p0, p1, p2, p3 = ends
+    if not (p0 <= p1 <= p2 <= p3 or p0 >= p1 >= p2 >= p3):
+        return False
+    whole = abs(p3 - p0)
+    return abs(whole - 3 * abs(p1 - p0)) <= stray and abs(2 * whole - 3 * abs(p2 - p0)) <= stray
+
+
+def _arc_lines(stray, p0, p1, p2, p3):
+    """The ends of the lines that a cubic arc is drawn with, of points in 65536ths of a sample, y up.
+
+    It is halved, on a grid of 256ths from its least coordinates on, until its parts are nearly lines or
+    ``MOST_HALVES`` of them wait for their turn.
+    """
+    axes = list(zip(p0, p1, p2, p3, strict=True))
+    least = [min(axis) for axis in axes]
+    if any(max(axis) - low >= WIDEST_ARC for axis, low in zip(axes, least, strict=True)):
+        parts = zip(*map(_halves, axes), strict=True)
+        return [end for part in parts for end in _arc_lines(stray, *zip(*part, strict=True))]
+    waiting, ends = [[[value - low >> 8 for value in axis] for axis, low in zip(axes, least, strict=True)]], []
+    while waiting:
+        part = waiting.pop()
+        if len(waiting) + 1 < MOST_HALVES and not all(_is_line(axis, stray) for axis in part):
+            first, second = zip(*map(_halves, part), strict=True)
+            waiting += second, first
+        else:
+            ends.append(tuple((axis[3] << 8) + low for axis, low in zip(part, least, strict=True)) if waiting else p3)
+    return ends
+
+
+def _with_lines(raw, size, matrix):
+    """A contour of (point, tag) in 64ths of a sample, y down, with lines for its cubic arcs, on a grid of 65536ths,
+    in letters ``size`` samples an em.
+
+    The arcs are halved as the letter stands upright, before the ``matrix`` turns it by quarters or mirrors it, but
+    those of large letters as they are in the end.
+    """
+    turned, right, up = False, 1, 1
+    if size < LARGE:
+        a, b, c, d = matrix
+        turned = not a or not d
+        if turned:
+            a, d = c, b
+        right, up = -1 if a < 0 else 1, -1 if d < 0 else 1
+
+    def upright(point):
+        x, y = (round(value * 1024) for value in point)
+        return (right * y, up * x) if turned else (right * x, up * y)
+
+    def placed(point):
+        x, y = Fraction(right * point[0], 1024), Fraction(up * point[1], 1024)
+        return (y, x) if turned else (x, y)
+
+    lines = cubic_lines([(upright(point), tag) for point, tag in raw], partial(_arc_lines, _strayed(size)))
+    return [(placed(point), tag) for point, tag in lines]
 
 
 def paints_touched(pixels_per_em, samples) -> bool:
     """Whether a glyph covers the samples that its outline touches, ``samples`` a pixel, and not those whose centres
     are in it."""
     return pixels_per_em * samples >= LARGE
-
-
-def loses_edges(stem, across) -> bool:
-    """Whether unsmoothed letters are drawn without the pixels just inside their edges, by the wider of the font's
-    standard stems, ``stem``, at ``across`` pixels per font unit. In fonts that state none they never are. Windows'
-    pictures put the border between 1.44 and 1.6 pixels."""
-    return stem != STANDARD_STEM and stem * across < 1.5
 
 
 def whole_advance(units, em: int, units_per_em: int) -> int:
@@ -95,34 +131,32 @@ def reaches_a_row(heights, scale) -> bool:
     return ceil(min(heights) * scale - 0.5) < ceil(max(heights) * scale - 0.5)
 
 
-def bent_lines(contour, size):
+def bent_lines(contour, size, matrix):
     """A contour of (point, on-curve) pairs in 64ths of a sample, y down, whose cubic arcs GDI+ draws as lines, in
-    letters ``size`` samples high.
+    letters ``size`` samples high that a ``matrix`` as in ``OutlineFont`` turns.
 
-    It does so as GDI does, but rounds the middles down, y up, and takes no longer lines in the largest letters.
+    It does so as GDI does, but takes no longer lines in the largest letters.
     """
-    stray = 64 * _strayed(min(size, LARGE - 1))
-    return cubic_lines(
-        [(point, 1 if on else 2) for point, on in contour], lambda *arc: _halved(arc, stray, _lower_middle)
-    )
+    if size >= LARGE:
+        size, matrix = LARGE - 1, (1, 0, 0, -1)
+    return _with_lines([(point, 1 if on else 2) for point, on in contour], size, matrix)
 
 
 def postscript_contours(outline, matrix, ppem, samples=1, *, shift=(0, 0)):
     """The contours of an outline in font units as ``scan_outline`` takes them, through a ``matrix`` as in
     ``OutlineFont`` and moved by ``shift`` pixels, for that many ``samples`` a pixel across and down.
     """
-    a, b, c, d = (fix(value) / 1024 for value in matrix)
-    right, down = (64 * float(pixels) for pixels in shift)
+    a, b, c, d = (Fraction(samples * fix(value), 1024) for value in matrix)
+    right, down = (64 * samples * pixels for pixels in shift)
     points = [(a * u + b * v + right, c * u + d * v + down) for u, v in outline.points]
     touched = paints_touched(ppem, samples)
-    stray = 64 / samples * _strayed(ppem * samples)
     contours, start = [], 0
     for end in outline.contours:
         raw = [(points[i], outline.tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
-        lines = cubic_lines(raw, lambda *arc: _halved(arc, stray))
-        if lines and (touched or reaches_a_row([y for (_, y), _ in lines], samples / 64)):
-            contours.append([(Fraction(x), Fraction(y)) for (x, y), _ in lines])
+        lines = _with_lines(raw, ppem * samples, (a, b, c, d))
+        if lines and (touched or reaches_a_row([y for (_, y), _ in lines], Fraction(1, 64))):
+            contours.append([(x / samples, y / samples) for (x, y), _ in lines])
     return contours
 
 

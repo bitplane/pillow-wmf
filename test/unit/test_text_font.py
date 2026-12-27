@@ -229,6 +229,8 @@ def test_committed_postscript_font_is_reproducible(load_script):
     factory = load_script("cff_font.py")
     assert factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
     assert factory["stems_font_bytes"]() == factory["FONT_PATH"].with_name("cff-stems.otf").read_bytes()
+    factory = load_script("letters_font.py")
+    assert factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
 
 
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):

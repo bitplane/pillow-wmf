@@ -10,12 +10,8 @@ from math import ceil, floor, lcm, sqrt
 from .budget import charge_painting
 from .font_scaler import fix_mul
 from .geometry import flatten_cubic
+from .postscript_scan import scan_letters
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels, smeared_samples
-
-# Parts of a pixel; see ``_without_edges``.
-EDGE_UPRIGHT, EDGE_MOST = Fraction(9, 100), Fraction(35, 100)
-# In pixels, what is higher than strokes are thick where they lie or lean.
-UPRIGHT = 3
 
 
 def bold_strength(em) -> int:
@@ -50,7 +46,7 @@ def raw_contours(outline, pieces=8):
     """Contours of notional (point, on-curve) pairs as the font stores them.
 
     CFF outlines' cubic arcs become ``pieces`` on-curve lines each, so that every
-    later stage sees TrueType's quadratic contours. With 0 they stay arcs, for ``arc_lines``.
+    later stage sees TrueType's quadratic contours. With 0 they stay arcs, for ``bent_lines``.
     """
     points, tags, ends = outline.points, outline.tags, outline.contours
     start = 0
@@ -69,11 +65,6 @@ def _even_steps(pieces, p0, p1, p2, p3):
         t = Fraction(step, pieces)
         s = 1 - t
         yield tuple(s**3 * p0[k] + 3 * s * s * t * p1[k] + 3 * s * t * t * p2[k] + t**3 * p3[k] for k in (0, 1))
-
-
-def arc_lines(contour, pieces: int):
-    """A contour of (point, on-curve) pairs whose other points are those of cubic arcs, each arc in that many lines."""
-    return cubic_lines([(point, 1 if on else 2) for point, on in contour], partial(_even_steps, pieces))
 
 
 def cubic_lines(raw, divided):
@@ -555,11 +546,11 @@ def _touches(vertices, axis):
         yield corners[0], corners[-1], greater, clockwise
 
 
-def _spans(crossings, alternate=False):
+def _spans(crossings):
     out, winding, start = [], 0, None
     for position, direction in sorted(crossings):
         before = winding
-        winding = 1 - winding if alternate else winding + direction
+        winding += direction
         if not before and winding:
             start = position
         elif before and not winding:
@@ -613,7 +604,7 @@ def _by_orientation(contours, closed):
     return [([contours[number] for number in sorted(numbers)], way) for way, numbers in parts.items() if numbers]
 
 
-def _centres(segments, crossed, unit, *, closed, alternate=False):
+def _centres(segments, crossed, unit, *, closed):
     """The pixels whose centres are inside ``segments``, or on them if they are ``closed``: the columns by row.
     ``crossed`` is where the segments cross the rows' centres, from ``_crossings_by_line``."""
     half, whole = 32 * unit, 64 * unit
@@ -622,7 +613,7 @@ def _centres(segments, crossed, unit, *, closed, alternate=False):
     # inside another contour. Record them independently of the winding spans.
     mark = set.update if closed else set.difference_update
     for row, crossings in crossed.items():
-        for start, end in _spans(crossings, alternate):
+        for start, end in _spans(crossings):
             first = (start - half) // whole + 1
             stop = -((half - end) // whole)
             covered[row].update(range(first, stop))
@@ -641,53 +632,6 @@ def _centres(segments, crossed, unit, *, closed, alternate=False):
     return covered
 
 
-def _without_edges(covered, segments, unit):
-    """The ``covered`` pixels without those whose centres are only just inside lines, as unsmoothed text in thin
-    PostScript outlines has it. A stretch of a row that would lose all of them keeps the one at its middle, and so does
-    one of a column unless it runs along an upright edge. The pixels along level edges all stay.
-
-    An edge takes more the further it leans. What it takes is fitted to Windows' pictures of circles and slanted
-    strokes of 8 to 48 pixels; round letters come out a pixel or two off.
-    """
-    half, whole = 32 * unit, 64 * unit
-    rows = _crossings_by_line(segments, 1, unit)
-    takes = {}
-    for segment in segments:
-        (x, y, *_), *_, (next_x, next_y, *_) = segment
-        if y != next_y:
-            take = min(EDGE_UPRIGHT + Fraction(abs(next_x - x), abs(next_y - y)), EDGE_MOST)
-            for row, ((position, _),) in _crossings_by_line([segment], 1, unit).items():
-                takes[row, position] = max(take, takes.get((row, position), 0))
-    before = {(column, row) for row, columns in covered.items() for column in columns}
-    covered = set(before)
-    for row, crossings in rows.items():
-        for start, end in _spans(crossings):
-            first, stop = (start - half) // whole + 1, -((half - end) // whole)
-            held = {(column, row) for column in range(first - 1, stop + 1)} & covered
-            left, right = start + takes[row, start] * whole, end - takes[row, end] * whole
-            kept = {(column, row) for column, _ in held if left <= column * whole + half < right}
-            if held and not kept:
-                kept = {(floor((left + right) / (2 * whole)), row)}
-            covered -= held
-            covered |= kept
-    for column, crossings in _crossings_by_line(segments, 0, unit).items():
-        for start, end in _spans(crossings):
-            first, stop = (start - half) // whole + 1, -((half - end) // whole)
-            held = {(column, row) for row in range(first - 1, stop + 1)} & before
-            if end - start < UPRIGHT * whole and held and not held & covered:
-                covered.add((column, floor((start + end) / (2 * whole))))
-    for (x, y, *_), *_, (next_x, next_y, *_) in segments:
-        if y == next_y:
-            left, right, below = min(x, next_x), max(x, next_x), -((half - y) // whole)
-            for column in range(-((half - left) // whole), (right - half) // whole + 1):
-                sides = {(column, below - 1), (column, below)} & before
-                covered |= sides if len(sides) == 1 else set()
-    result = defaultdict(set)
-    for column, row in covered:
-        result[row].add(column)
-    return result
-
-
 def scan_outline(contours, **control):
     """The pixels of ``scan_rows``, as pairs of a column and a row."""
     return {(column, row) for row, columns in scan_rows(contours, **control).items() for column in columns}
@@ -701,10 +645,8 @@ def scan_rows(
     dropout=True,
     stubs=True,
     smart=False,
-    postscript=False,
+    postscript=None,
     touched=False,
-    thin=False,
-    alternate=False,
     scale=(1, 1),
     points=(),
     halved=True,
@@ -728,11 +670,9 @@ def scan_rows(
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
     pixel is the one whose centre is nearer to the middle of the stretch; "rows"
-    leaves the columns' stretches as they are without it. ``postscript``
-    is the dropout control of the driver for such outlines, which is smart with exact
-    middles, in a glyph bitmap of all pixels that the outline's extent reaches.
+    leaves the columns' stretches as they are without it. PostScript outlines have none of this: with the rules in
+    ``postscript`` they are scanned by ``scan_letters``.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
-    ``thin`` leaves out what ``_without_edges`` does. ``alternate`` goes by the even-odd rule instead.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
     ``halved`` is whether ``smart`` finds the ends of stretches as ``_halved_crossing`` and ``_stepped_crossing`` do.
@@ -745,6 +685,8 @@ def scan_rows(
         for row, start, stop in touched_runs(contours, scale):
             covered[row].update(range(start, stop))
         return covered
+    if postscript:
+        return scan_letters(contours, scale, postscript)
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
     segments = _segments(contours)
@@ -759,14 +701,12 @@ def scan_rows(
     crossed_rows = _crossings_by_line(segments, 1, unit)
     for part, way in _by_orientation(contours, closed) if oriented else [(contours, closed)]:
         if part is contours:
-            inside = _centres(segments, crossed_rows, unit, closed=way, alternate=alternate)
+            inside = _centres(segments, crossed_rows, unit, closed=way)
         else:
             turned = _segments(part)
-            inside = _centres(turned, _crossings_by_line(turned, 1, unit), unit, closed=way, alternate=alternate)
+            inside = _centres(turned, _crossings_by_line(turned, 1, unit), unit, closed=way)
         for row, found in inside.items():
             covered[row] |= found
-    if thin:
-        covered = _without_edges(covered, segments, unit)
     if not dropout:
         return covered
     # Dropout pixels stay inside the glyph bitmap, whose pixels have centres
@@ -778,10 +718,6 @@ def scan_rows(
     right, top = (max(xs) + half) // whole - 1, (min(ys) + 31 * unit) // whole
     stubs = stubs or right < left or bottom < top
     right, top = max(left, right), min(bottom, top)
-    if postscript:
-        smart = True
-        left, top = min(xs) // whole, min(ys) // whole
-        right, bottom = max(left, (max(xs) - 1) // whole), max(top, (max(ys) - 1) // whole)
     corners = [[point for point in contour if len(point) == 2] for contour in contours]
     lines = {
         axis: (
@@ -852,15 +788,11 @@ def scan_rows(
     def beyond(axis, line, start, end, pixel):
         """Twice how far the middle of a stretch on ``line`` is beyond the border of a pixel and the one before it, in
         64ths. The ends are whole ones, as ``whole_crossings`` has them."""
-        if postscript:
-            return start + end - 2 * whole * pixel
         ends = whole_crossings(axis)
         return sum(ends.get((line, end), (end + unit // 2) // unit) for end in (start, end)) - 128 * pixel
 
     for row in rows:
-        for start, end in sorted(
-            _dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed, alternate=alternate)
-        ):
+        for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
             first = after(start, end)
             if first is None or not stubs and stub(1, row, first):
                 continue
@@ -873,9 +805,7 @@ def scan_rows(
                 if chosen is not None:
                     covered[row].add(chosen)
     for column in columns:
-        for start, end in sorted(
-            _dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed, alternate=alternate)
-        ):
+        for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
             first = after(start, end)
             if first is None or not stubs and stub(0, column, first):
                 continue
@@ -1082,16 +1012,16 @@ def device_contours(outline, slant=0, *, rows=None, gray=False):
     return scan_contours(raw, rows, gray=gray)
 
 
-def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed, alternate=False):
+def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed):
     """Interior stretches along the centre line ``value`` of ``axis``, pixel ``line``, with vertices and ``closed``
     edges that only touch it, from the line's crossings (``_crossings_by_line``) and vertices (``_vertices_by_line``).
 
     A vertex's stretch is empty.
     """
-    found = _spans(crossings.get(line, []), alternate)
+    found = _spans(crossings.get(line, []))
     if not closed:
         # What is on one side of the line only has an edge on it.
-        others = _spans(crossings_below.get(line, []), alternate)
+        others = _spans(crossings_below.get(line, []))
         if others != found:
             found = [
                 (max(start, first), min(end, last))

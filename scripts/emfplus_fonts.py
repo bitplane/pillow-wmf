@@ -168,6 +168,7 @@ STRING_FONTS = [
         "cff.otf",
         "cff-stems.otf",
         "direction-curves.otf",
+        "letters.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

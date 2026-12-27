@@ -19,6 +19,7 @@ from .outline_scan import (
     sign,
     spread,
 )
+from .postscript_scan import ScanRules
 
 
 def _mirror(stage, parts, scale, offsets) -> None:
@@ -85,7 +86,7 @@ class OutlineFont:
     def _dropout_control(self, index) -> dict[str, bool]:
         """What the font's programs ask for one glyph; PostScript outlines always have dropout control."""
         if self.postscript:
-            return {"postscript": True, "touched": self._touched()}
+            return {"postscript": self._scan_rules(index), "touched": self._touched()}
         a, b, c, d = self._glyph_matrix(index)
         scale = self._glyph_scaler(index)
         # A simulated italic counts as both.
@@ -100,6 +101,10 @@ class OutlineFont:
             stretched=self.oblique or not (a == -d > 0 and not b and not c),
             sized=self._grid_fitted(),
         )
+
+    def _scan_rules(self, index) -> ScanRules:
+        """How a glyph with PostScript outlines is scanned."""
+        raise NotImplementedError
 
     def _touched(self) -> bool:
         """Whether glyphs cover all that their outlines touch."""

@@ -319,18 +319,21 @@ class StandardStems:
     widths: tuple[int, ...] = (STANDARD_STEM,)
     # The font dictionary that each glyph takes its width from, where there are several.
     chosen: bytes | tuple[int, ...] = ()
-    # The wider of the standard widths of upright and of level stems.
-    wider: tuple[int, ...] = (STANDARD_STEM,)
+    # The widths of upright and of level stems that each dictionary states, or else its least usual one, or None.
+    given: tuple[tuple[int | None, int | None], ...] = ()
+    # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
+    overlapping: bool = False
 
     def __getitem__(self, glyph: int) -> int:
-        return self._of(self.widths, glyph)
+        chosen = self._chosen(glyph)
+        return self.widths[chosen] if chosen < len(self.widths) else STANDARD_STEM
 
-    def widest(self, glyph: int) -> int:
-        return self._of(self.wider, glyph)
+    def stated(self, glyph: int) -> tuple[int | None, int | None]:
+        chosen = self._chosen(glyph)
+        return self.given[chosen] if chosen < len(self.given) else (None, None)
 
-    def _of(self, widths, glyph):
-        chosen = self.chosen[glyph] if glyph < len(self.chosen) else 0
-        return widths[chosen] if chosen < len(widths) else STANDARD_STEM
+    def _chosen(self, glyph):
+        return self.chosen[glyph] if glyph < len(self.chosen) else 0
 
     @classmethod
     def read(cls, font: TTFont, tag: str) -> "StandardStems":
@@ -340,28 +343,42 @@ class StandardStems:
             with reading_font():
                 top = _outline_table(font, tag).cff.topDictIndex[0]
                 if not hasattr(top, "FDArray"):
-                    return cls._stated([top.Private])
+                    return cls._stated([top.Private], (), tag == "CFF2")
                 chosen = tuple(top.FDSelect.gidArray) if getattr(top, "FDSelect", None) is not None else ()
-                return cls._stated([member.Private for member in top.FDArray], chosen)
+                return cls._stated([member.Private for member in top.FDArray], chosen, tag == "CFF2")
         except FormatError:
-            return cls()
+            return cls(overlapping=tag == "CFF2")
 
     @classmethod
-    def _stated(cls, dictionaries, chosen=()):
-        stated = [_stated_stems(private) or (STANDARD_STEM,) for private in dictionaries]
-        return cls(tuple(min(max(widths), 2 * widths[-1]) for widths in stated), chosen, tuple(map(max, stated)))
+    def _stated(cls, dictionaries, chosen=(), overlapping=False):
+        dictionaries = list(dictionaries)
+        stated = [[*filter(None, _stems(private, "Std{}W"))] or [STANDARD_STEM] for private in dictionaries]
+        given = tuple(
+            tuple(
+                width or usual
+                for width, usual in zip(_stems(private, "Std{}W"), _stems(private, "StemSnap{}"), strict=True)
+            )
+            for private in dictionaries
+        )
+        return cls(tuple(min(max(widths), 2 * widths[-1]) for widths in stated), chosen, given, overlapping)
 
 
-def _stated_stems(private) -> tuple[int, ...]:
-    """A private dictionary's StdVW and StdHW, as far as it has them."""
-    stated = []
-    for name in ("StdVW", "StdHW"):
-        width = getattr(private, name, None)
-        if isinstance(width, list):
-            width = width[0] if width else 0  # The default instance's, of a variable font.
-        if width and width > 0:
-            stated.append(min(width, 0x7FFF))  # A damaged one can be infinite.
-    return tuple(stated)
+def _stems(private, name) -> tuple[int | None, int | None]:
+    """The least widths that a private dictionary names for upright and for level stems, None where it has none."""
+    found = []
+    for way in "VH":
+        stated = getattr(private, name.format(way), None)
+        if isinstance(stated, list) and name.startswith("Std"):
+            stated = stated[:1]  # The default instance's, of a variable font.
+        widths = [
+            width[0] if isinstance(width, list) else width
+            for width in (stated if isinstance(stated, list) else [stated])
+            if width
+        ]
+        found.append(
+            min((min(width, 0x7FFF) for width in widths if width > 0), default=None)
+        )  # A damaged one can be infinite.
+    return tuple(found)
 
 
 def has_symbol_map(font: TTFont | ListedFont) -> bool:
