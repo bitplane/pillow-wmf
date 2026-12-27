@@ -8,6 +8,7 @@ import struct
 from collections.abc import Iterator
 from io import BytesIO
 
+from .binary import ResourceLimitError
 from .compress_exe import SZ_START, WINDOW, lzss
 from .compressed import Source
 
@@ -26,11 +27,11 @@ _OLD_COUNTS = {0x1D: 30, 0x4E: 30, 0x1E: 54, _TRAILER: 130}
 
 
 def streams(data: bytes, most: int) -> Iterator[bytes]:
-    """All that can be read of a drawing, each up to so many bytes once it is unpacked."""
+    """All that can be read of a drawing. Raises ``ResourceLimitError`` if one takes more than so many bytes."""
     old = data[_VERSION : _VERSION + 2] < b"\6"
     waiting, seen = [[_pointer(data, _FIRST, old)]], set()
     while waiting:
-        whole = []
+        whole, size = [], 0
         for pointer in waiting.pop():
             kind, offset, length, format = pointer or (0, 0, 0, 0)
             if not offset or not length or (offset, length) in seen:
@@ -40,6 +41,9 @@ def streams(data: bytes, most: int) -> Iterator[bytes]:
             if format & _COMPRESSED:
                 content = _unpacked(content, most)[4:]  # After what is said to be its header.
             whole.append(content)
+            size += len(content)
+            if size > most:
+                raise ResourceLimitError(f"A stream of a drawing takes more than {most} bytes")
             if kind == _TRAILER or format in range(0x1D, 0x1F) or format in range(0x50, 0x60):
                 waiting += reversed(_groups(_pointers(content, kind, old)))
         if whole:
