@@ -23,6 +23,8 @@ LONG, LEAN, BESIDE = 15 * ONE, 2 * ONE, 3 * ONE
 MOST_STEMS, MOST_GAPS = 12, 11
 # Gaps are of one width that differ by no more than this many units, or places.
 ALIKE_UNITS, ALIKE = 12, 0x999A
+# So many gaps in a row are placed.
+MOST_NAMED = 300
 FARTHEST = 1 << 40
 
 
@@ -152,9 +154,9 @@ def _regroup(gaps):
 class _Side:
     """The stems of a letter along one axis."""
 
-    def __init__(self, way, upright, spare):
+    def __init__(self, way, upright, spare, bounds=(-FARTHEST, FARTHEST)):
         self.axis, self.widths, _ = way
-        self.upright, self._spare = upright, spare
+        self.upright, self._spare, self._bounds = upright, spare, bounds
         self.stems = []
         self._locks = Locks(*way)
 
@@ -301,6 +303,8 @@ class _Side:
             stems += low.taken >> 16
             gaps.append(low.gap)
             low = low.gap.below
+            if len(gaps) > MOST_NAMED:
+                raise NoWay  # They go round in a circle.
         if not gaps:
             raise NoWay
         stems += low.taken >> 16
@@ -446,7 +450,7 @@ class _Side:
         stem = _Stem(low, high, self, kind)
         self.stems.append(stem)
         self._centre(stem, hint)
-        lows, highs = [-FARTHEST, FARTHEST], [-FARTHEST, FARTHEST]
+        lows, highs = [*self._bounds], [*self._bounds]
 
         def least(bounds, to):
             bounds[0] = max(bounds[0], to)
@@ -531,11 +535,12 @@ def _product(wider, apart, both):
     return product if (wider < 0) == (share < 0) else -product
 
 
-def placed(path, ways, spare) -> dict | None:
+def placed(path, ways, spare, bounds) -> dict | None:
     """The stems that hold for each part of a letter's ``path``, as locks across and along, by its ``Hold``.
 
     ``ways`` are the axis, the usual widths and the zones across and along, and ``spare`` the part by which a letter may
-    get wider. None where each stem goes the usual way.
+    get wider. ``bounds`` are the least and the greatest place across, and those along, that a stem goes to which no mask
+    names. None where each stem goes the usual way.
     """
     # Masks that come after the first stems that hold don't count.
     masks = list(takewhile(lambda part: isinstance(part, Counters), path))
@@ -543,12 +548,12 @@ def placed(path, ways, spare) -> dict | None:
     if emf_plus and not any(map(any, masks)) and not _has_few_gaps(path, ways, spare):
         return None
     try:
-        across, along = _named(masks, ways, spare)
+        across, along = _named(masks, ways, spare, bounds)
     except NoWay:
         return None
     holds = {}
     for part in path:
-        if isinstance(part, Hold):
+        if isinstance(part, Hold) and part not in holds:
             locks = holds[part] = Locks(*ways[0]), Locks(*ways[1])
             for stem in part.level:
                 along.hold(locks[1], *stem)
@@ -564,18 +569,18 @@ def _has_few_gaps(path, ways, spare):
         if isinstance(part, Hold):
             along.enter(part.level)
             across.enter(part.upright)
+            if len(along.stems) + len(across.stems) > MOST_STEMS:
+                return False
         elif isinstance(part, Line):
             (x, y), (to_x, to_y) = part
             across.see((x, y), (to_x, to_y), to_y < y)
             along.see((y, x), (to_y, to_x), to_x >= x)
-    if sum(len(side.stems) for side in sides) > MOST_STEMS:
-        return False
     return 0 < sum(one.beside(other) for side in sides for one, other in combinations(side.stems, 2)) <= MOST_GAPS
 
 
-def _named(masks, ways, spare):
+def _named(masks, ways, spare, bounds):
     """The stems that ``masks`` name, across and along."""
-    across, along = _Side(ways[0], True, spare), _Side(ways[1], False, spare)
+    across, along = (_Side(way, not number, spare, bounds[number]) for number, way in enumerate(ways))
     for mask in masks:
         for side, stems in ((along, mask.level), (across, mask.upright)):
             if top := side.name(stems):

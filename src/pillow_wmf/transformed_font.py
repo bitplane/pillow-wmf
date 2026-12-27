@@ -360,6 +360,7 @@ class TransformedFont(OutlineFont):
                     corner=corner,
                     level=not c,
                     leaning=bool(b or c),
+                    slope=0 if self._sideways(index) else b if a > 0 else -b,
                 )
             contours = postscript_contours(outline, through, self._ppem(), samples, shift=shift)
             return index, contours, closed

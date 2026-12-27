@@ -15,10 +15,12 @@ from .font_tables import OpenedOutlines, OutlineExtractor, reading_font
 from .postscript_outline import PlainOutline
 from .smoothing import GRAY_SAMPLES
 from .stem_groups import Counters, Hold, Line, placed
-from .stem_locks import ONE, Axis, Locks, UsualWidths, ZoneRules, Zones
+from .stem_locks import HALF, ONE, Axis, Locks, UsualWidths, ZoneRules, Zones, times
 
 # Letters of fewer lines of samples have no hints. Up to so many more, stems that are close are spread.
 LEAST_LINES, SPREAD_LINES = 4 * ONE, (0x68000, 0x118000)
+# The box of a font counts as larger by no more than this.
+MOST_SPARE = 31 * ONE
 
 
 class Stems(NamedTuple):
@@ -35,16 +37,17 @@ class Stems(NamedTuple):
 class FontHints:
     """The usual widths of a font's stems, each listed ones and the standard one, and the heights that it aligns its
     letters to, in 65536ths of a unit. Then whether it says that its letters are Chinese, Japanese or Korean, whose stems
-    are placed ``together``, and the part by which those may get wider for that."""
+    are placed ``together``, the part by which those may get wider for that, and the ``box`` that all letters lie in."""
 
     upright: tuple = ((), 0)
     level: tuple = ((), 0)
     zones: ZoneRules = ZoneRules()
     together: bool = False
     spare: int = 0xF5C
+    box: tuple = (0, 0, 0, 0)
 
     @classmethod
-    def read(cls, private) -> "FontHints":
+    def read(cls, private, box=(0, 0, 0, 0)) -> "FontHints":
         """Those of a private dictionary; in a variable font, of the default instance."""
 
         def number(name, usual):
@@ -84,7 +87,18 @@ class FontHints:
             ),
             number("LanguageGroup", 0) == ONE,
             number("ExpansionFactor", cls.spare),
+            tuple(map(_fixed, box)) if len(box) == 4 and all(map(usable, box)) else cls.box,
         )
+
+    def bounds(self, units_per_em) -> tuple:
+        """Where stems may go: the lower left and the upper right corner of the box and a little more, in 65536ths of a
+        unit."""
+        left, low, right, high = self.box
+        if not any(self.box):
+            right = high = units_per_em * 5 * ONE // 2
+            left = low = -right
+        more, higher = (min(times(size, self.spare) + HALF & -ONE, MOST_SPARE) for size in (right - left, high - low))
+        return (left - more, low - higher), (right + more, high + higher)
 
 
 def _fixed(value) -> int:
@@ -260,10 +274,10 @@ def _hints(stems, shift):
     return tuple((_fixed(low) - shift, _fixed(high) - _fixed(low)) for low, high in stems)
 
 
-def _placed(path, ways, shifts, spare, level, upright):
+def _placed(path, ways, shifts, font, bounds, level, upright):
     """The stems of a letter placed together, as locks across and along by what holds; None where each goes its own way.
 
-    Those along an axis without hints are left out.
+    ``bounds`` are the corners that ``FontHints.bounds`` has, in places. Those along an axis without hints are left out.
     """
     if ways[1][0].shortest:
         return None
@@ -275,7 +289,7 @@ def _placed(path, ways, shifts, spare, level, upright):
         else:
             stems = _hints(part.level, along) if level else (), _hints(part.upright, across) if upright else ()
             parts.append(type(part)(*stems))
-    return placed(parts, ways, spare)
+    return placed(parts, ways, font.spare, tuple(zip(*bounds, strict=True)))
 
 
 def _held(way, stems, group, shift, spread, scale):
@@ -316,7 +330,7 @@ class StemHints:
                 return outline.private
 
             pen = _Points(draw)
-            return pen, FontHints.read(draw(names[index], pen))
+            return pen, FontHints.read(draw(names[index], pen), self._outlines.box())
 
     def fitted(
         self,
@@ -330,6 +344,7 @@ class StemHints:
         level=True,
         upright=True,
         leaning=False,
+        slope=0,
         emf_plus=False,
         large_bold=False,
     ) -> PlainOutline:
@@ -337,7 +352,8 @@ class StemHints:
         pixels a unit. One without hints, or with ones that cannot be read, is as it was.
 
         ``corner`` is the point of a glyph on its side that lies where the glyph starts. Without ``level`` or
-        ``upright`` stems, those stay. Points of ``leaning`` letters go to whole 16.16 units, before the slant. In GDI+'s
+        ``upright`` stems, those stay. Points of ``leaning`` letters go to whole 16.16 units, before the slant, which is
+        ``slope`` pixels across for each unit up. In GDI+'s
         text, a unit takes ``across`` samples, and ``large_bold`` letters are
         those that it emboldens by a way of their own.
         """
@@ -363,7 +379,16 @@ class StemHints:
         spread = SPREAD_LINES[0] < lines <= SPREAD_LINES[1] and not pen.masked
         ways = _ways(font, *scales, tuple((count, emf_plus, smoothed, large_bold) for count in (sideways, samples)))
         shifts = tuple(map(_fixed, corner))
-        together = _placed(pen.path, ways, shifts, font.spare, level, upright) if font.together else None
+        together = None
+        if font.together:
+            (across_way, *_), (along_way, *_) = ways
+            lean = _fixed(slope) * sideways
+            # Of the box of a font that leans Windows takes two corners, so that it is narrow in letters that lean left.
+            bounds = tuple(
+                (across_way.place(x - shifts[0]) + times(y - shifts[1], lean), along_way.place(y - shifts[1]))
+                for x, y in font.bounds(self._units_per_em)
+            )
+            together = _placed(pen.path, ways, shifts, font, bounds, level, upright)
         if leaning:
             scales = ONE, ONE
         held = {}
