@@ -21,6 +21,8 @@ DPI = 96
 OBLIQUE = 0x5700
 # What the smaller part of a side of the em adds to its larger one, in 65536ths, for PostScript outlines.
 SMALLER_PART = 0x561E
+# The samples that an em of them needs for hints to move its stems.
+LEAST_LINES = 4
 
 
 def postscript_slant(italic_angle: float) -> int:
@@ -58,12 +60,40 @@ def fix(value):
     return half_away(value * 65536)
 
 
+def leaned(matrix, slant) -> tuple:
+    """A ``matrix`` as in ``OutlineFont`` for letters that simulated italic shears first, by a 16.16 share."""
+    a, b, c, d = map(Fraction, matrix)
+    lean = Fraction(slant, 0x10000)
+    return a, b + a * lean, c, d + c * lean
+
+
+def _length(x, y):
+    """The length of a vector as the driver for PostScript outlines has it, which needs no square root."""
+    x, y = abs(x), abs(y)
+    return max(x, y) + min(x, y) * Fraction(SMALLER_PART, 65536)
+
+
+def _sampled(matrix, samples):
+    return tuple(Fraction(samples * fix(value), 65536) for value in matrix)
+
+
 def lines_per_em(matrix, units_per_em, samples=1, *, plus=False) -> Fraction:
     """The samples that an em takes by a ``matrix`` as in ``OutlineFont``, so many a pixel, as Windows measures them:
     along its longer side, or in GDI+ (``plus``) its shorter one."""
-    a, b, c, d = (abs(Fraction(samples * fix(value), 65536)) for value in matrix)
-    sides = (max(side) + min(side) * Fraction(SMALLER_PART, 65536) for side in ((a, c), (b, d)))
-    return (min if plus else max)(sides) * units_per_em
+    a, b, c, d = _sampled(matrix, samples)
+    return (min if plus else max)(_length(a, c), _length(b, d)) * units_per_em
+
+
+def stem_scales(matrix, units_per_em, *, plus=False, fitted=True) -> tuple[Fraction, Fraction]:
+    """The samples that a font unit of an upright stem's width takes, and of a level stem's.
+
+    Those of letters that turn, that are no ``fitted`` ones or tiny, are both measured along the line."""
+    a, b, c, d = _sampled(matrix, 1)
+    if not a or not d:
+        a, b, c, d = c, d, a, b  # On its side.
+    if fitted and not (b and c) and lines_per_em(matrix, units_per_em, plus=plus) >= LEAST_LINES:
+        return abs(a), abs(d)
+    return (_length(a, c),) * 2
 
 
 def hypotenuse(a, b):

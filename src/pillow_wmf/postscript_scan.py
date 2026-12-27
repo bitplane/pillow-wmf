@@ -11,11 +11,11 @@ over upside down and GDI+ doesn't, and which row comes first matters.
 """
 
 from itertools import pairwise
-from math import floor, hypot, pi, tan
+from math import floor, pi, tan
 from typing import NamedTuple
 
 from .budget import charge_painting
-from .font_scaler import lines_per_em
+from .font_scaler import lines_per_em, stem_scales
 
 FORWARD, BACK = 1, 2
 HALF, ONE = 0x8000, 0x10000
@@ -901,7 +901,8 @@ def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:
     a, b, c, d = map(float, rules.matrix)
     sampled = a * across, b * across, c * down, d * down
     em = lines_per_em(sampled, rules.units_per_em, plus=rules.plus)
-    stems = [w * hypot(*side) for w, side in zip(rules.stems, (sampled[::2], sampled[1::2]), strict=True) if w]
+    scales = stem_scales(sampled, rules.units_per_em, plus=rules.plus, fitted=rules.fitted)
+    stems = [w * scale for w, scale in zip(rules.stems, scales, strict=True) if w]
     # Where standard stems are a pixel wide, lines go by more than the centres of pixels.
     thin = stems and sum(max(1, floor(width + 0.5)) for width in stems) <= len(stems)
     up = -1 if rules.plus else 1

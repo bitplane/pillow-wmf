@@ -11,6 +11,7 @@ from math import ceil, floor
 from typing import NamedTuple
 
 from .binary import FormatError
+from .font_scaler import LEAST_LINES
 from .font_tables import OpenedOutlines, OutlineExtractor, reading_font
 from .postscript_outline import PlainOutline
 from .smoothing import GRAY_SAMPLES
@@ -18,7 +19,7 @@ from .stem_groups import Counters, Hold, Line, placed
 from .stem_locks import HALF, ONE, Axis, Locks, UsualWidths, ZoneRules, Zones, times
 
 # Letters of fewer lines of samples have no hints. Up to so many more, stems that are close are spread.
-LEAST_LINES, SPREAD_LINES = 4, (6.5, 17.5)
+SPREAD_LINES = 6.5, 17.5
 # In hundredths of a pixel, how deep a pair of curves is at most that is drawn straight, where they don't say.
 FLEX_DEPTH = 50
 # The middle of such a pair stays where it is unless it is more units than this away.

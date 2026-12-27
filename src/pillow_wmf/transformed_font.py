@@ -23,6 +23,7 @@ from .font_scaler import (
     fix,
     fix_mul,
     hypotenuse,
+    leaned,
     lines_per_em,
     postscript_cell,
     scaler,
@@ -330,9 +331,7 @@ class TransformedFont(OutlineFont):
         """The matrix of a glyph with a PostScript outline, simulated italic included, before it is turned on its
         side."""
         # A glyph on its side is turned in a level run too, so its em keeps its fraction.
-        a, b, c, d = map(Fraction, self.matrix if self._sideways(index) else self._device_matrix())
-        lean = Fraction(self.slant, 0x10000)
-        return a, b + a * lean, c, d + c * lean
+        return leaned(self.matrix if self._sideways(index) else self._device_matrix(), self.slant)
 
     def _touched(self) -> bool:
         if not self.postscript:

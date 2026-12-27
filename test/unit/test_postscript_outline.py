@@ -13,6 +13,7 @@ from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
+from pillow_wmf.font_scaler import lines_per_em, stem_scales
 from pillow_wmf.font_tables import STANDARD_STEM, StandardStems
 from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
@@ -148,6 +149,40 @@ def test_the_outlines_of_a_style_lie_between_whole_units():
     outline = PlainOutline.load(Face.outlines(style.data, index=style.index), 2)
     assert sorted({float(x) for x, _ in outline.points}) == [50, pytest.approx(190, abs=0.01)]
     assert {y for _, y in outline.points} == {0, 700}
+
+
+@pytest.mark.parametrize(
+    ("matrix", "gdi", "plus"),
+    [
+        ((0.01, 0, 0, -0.01), 10, 10),
+        ((0.03, 0, 0, -0.01), 30, 10),
+        ((0, 0.03, 0.01, 0), 30, 10),
+        # The smaller part of a side counts a third, a little more than the square root gives.
+        ((0.01, 0.005, 0, -0.01), 11.68, 10),
+        ((0.008, 0.006, 0.006, -0.008), 10.02, 10.02),
+    ],
+)
+def test_an_em_is_measured_along_its_longer_side(matrix, gdi, plus):
+    """In GDI. GDI+ takes the shorter one."""
+    assert float(lines_per_em(matrix, 1000)) == pytest.approx(gdi, abs=0.02)
+    assert float(lines_per_em(matrix, 1000, plus=True)) == pytest.approx(plus, abs=0.02)
+    assert float(lines_per_em(matrix, 1000, 4)) == pytest.approx(4 * gdi, abs=0.04)
+
+
+@pytest.mark.parametrize(
+    ("matrix", "fitted", "scales"),
+    [
+        ((0.03, 0, 0, -0.01), True, (0.03, 0.01)),
+        ((0, 0.03, 0.01, 0), True, (0.01, 0.03)),
+        ((0.02, 0.01, 0, -0.01), True, (0.02, 0.01)),
+        # Letters that turn, that aren't fitted, and that are tiny.
+        ((0.008, 0.006, 0.006, -0.02), True, (0.01, 0.01)),
+        ((0.03, 0, 0, -0.01), False, (0.03, 0.03)),
+        ((0.003, 0, 0, -0.002), True, (0.003, 0.003)),
+    ],
+)
+def test_stems_are_measured_along_their_own_width_in_fitted_letters(matrix, fitted, scales):
+    assert tuple(map(float, stem_scales(matrix, 1000, fitted=fitted))) == pytest.approx(scales, abs=3e-5)
 
 
 def test_small_contours_between_two_rows_of_centres_are_dropped():
