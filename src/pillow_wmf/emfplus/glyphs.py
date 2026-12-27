@@ -917,7 +917,7 @@ class Realization:
 
 def grayscale(face: FontFace, pixels: int, *, bold: bool) -> bool:
     """Whether a face wants smoothing at a size, by its ``gasp`` table or DirectWrite's default."""
-    return (not face.grayscale_ranges and (bold or face.weight >= 600)) or face.smoothed_in_gray(pixels)
+    return face.smoothed_in_gray(pixels, bold=bold or face.weight >= 600)
 
 
 def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int] | None:

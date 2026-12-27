@@ -7,7 +7,6 @@ PostScript outlines every glyph lies on its side: the font has others for the ch
 
 import re
 from copy import copy
-from fractions import Fraction
 from functools import cache, cached_property
 from struct import unpack_from
 
@@ -105,8 +104,8 @@ class TurnedGlyphs:
         self.ascent, self.descent = level.upright_metrics.ascent, level.upright_metrics.descent
         self._all = not level.truetype
         if self._all:
-            # The em is centred on the typographic cell.
-            self.descent = Fraction(level.units_per_em - self.ascent + self.descent, 2)
+            # The em is centred on the typographic cell, in whole font units.
+            self.descent = int((level.units_per_em - self.ascent + self.descent) / 2)
         # The font's box as it lies: a cell begins where it does, and is as high as the box and the em at least.
         left, _, right, _ = level.bounds
         below = self.descent - left

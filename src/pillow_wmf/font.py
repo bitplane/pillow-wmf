@@ -28,6 +28,7 @@ from .font_scaler import (
     driver_matrix,
     equal_scales,
     fix,
+    postscript_cell,
     postscript_slant,
     strike_em,
     whole_em,
@@ -174,7 +175,7 @@ class FontFace:
             if outlines is None:
                 raise FormatError("Windows loads no font without TrueType or CFF outlines")
             self.weight = font["OS/2"].usWeightClass
-            self.italic = bool(font["OS/2"].fsSelection & 1)
+            self.italic, self.bold = (bool(font["OS/2"].fsSelection & bit) for bit in (1, 32))
             self.styles = named_styles(font) if style is None else ()
             self.family = family_name(font, styled=bool(style or self.styles))
             if not self.family:
@@ -187,7 +188,7 @@ class FontFace:
             self.bold_from = font_bold_from(font)
             if style is not None:
                 self.family, self.weight, self.italic = style.family(self.family), style.weight, style.italic
-                self.bold_from = style.bold_from(self.truetype)
+                self.bold, self.bold_from = style.weight > 400, style.bold_from(self.truetype)
             self.outline_cell = font["head"].yMax, -font["head"].yMin
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
@@ -409,11 +410,12 @@ class FontFace:
             code in self.cmap or (self.symbol and code | 0xF000 in self.cmap) for code in WHOLE_ADVANCE_CHARACTERS
         )
 
-    def smoothed_in_gray(self, pixels: int) -> bool:
-        """Whether ANTIALIASED_QUALITY smooths the face at a size in pixels per em. Without a say it does not at 9 to 17."""
+    def smoothed_in_gray(self, pixels: int, *, bold: bool) -> bool:
+        """Whether the ``gasp`` table asks to smooth the face in gray at a size in pixels per em. A font without one is
+        smoothed at any size if it is ``bold``, else not at 9 to 17."""
         ranges = self.grayscale_ranges
         if not ranges:
-            return not 9 <= pixels <= 17
+            return bold or not 9 <= pixels <= 17
         return next((bool(flags & 2) for limit, flags in sorted(ranges.items()) if pixels <= limit), False)
 
     def ink(self, quality: int, pixels: int) -> tuple[str | None, bool]:
@@ -424,7 +426,9 @@ class FontFace:
         NONANTIALIASED_QUALITY smooths them in gray, at any size and whatever
         the gasp table says. Undefined qualities render as DEFAULT_QUALITY.
         """
-        if quality == 3 or quality == 4 and self.truetype and not self.smoothed_in_gray(pixels):
+        if quality == 3:
+            return None, False
+        if quality == 4 and self.truetype and not self.smoothed_in_gray(pixels, bold=self.bold and not self.italic):
             return None, False
         if quality == 4 or not self.truetype:
             return "gray", False
@@ -1030,13 +1034,7 @@ class FontFace:
         vertical = self._per_unit(size.height)
         cell = rounded(self.ascent * vertical), -rounded(self.descent * vertical)
         if not self.truetype:
-            # The height is rounded as a whole, at an em of whole pixels. What is below the baseline is rounded on its
-            # own and leaves the ascent the rest.
-            scale = Fraction(size.whole, self.units_per_em)
-            height = rounded((self.ascent + self.descent) * scale)
-            # Below the baseline halves go up, but only those that single precision leaves exact.
-            descent = -rounded(Fraction(float32(-self.descent * float32(scale))))
-            return height - descent, descent
+            return postscript_cell(self.ascent, self.descent, self.units_per_em, 0, size.height)
         ascent, bottom = cell if size.proportional else self.device_metrics.get(size.whole, cell)
         return ascent, -bottom
 

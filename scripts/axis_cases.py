@@ -136,6 +136,8 @@ def cases():
     yield "emf-text-bent-axes", bent_axes()
     yield "emf-text-static-weights", static_weights()
     yield "emf-text-separate-files", separate_files()
+    yield "emf-text-gray-styles", gray_styles()
+    yield "emf-text-broken-ems", broken_ems()
 
 
 def named_styles():
@@ -236,6 +238,27 @@ def static_weights():
         for weight in asked[font.weight]
     )
     return sheet(cells, 24, (32, 31), (128, 128))
+
+
+def gray_styles():
+    """Gray text at sizes where Windows smooths only the bold ones of fonts that don't say, by weight and by flag."""
+    fonts = [(font.family, {"weight": font.weight}) for font in WEIGHTS.values() if not font.axes]
+    fonts += [(font.family, {"weight": font.weight}) for font in SEPARATE.values()]
+    fonts += [(DRAWN, {"weight": weight}) for weight in (400, 500, 600, 700)]
+    fonts += [(DRAWN, {"weight": 700, "italic": 1}), (fonts[0][0], {"weight": 700})]
+    fonts += [(DRAWN, {"weight": 700, "height": height}) for height in (-9, -17)]
+    return sheet(((family, {"quality": 4} | fields, "AB") for family, fields in fonts), 12, (32, 21), (128, 128))
+
+
+def broken_ems():
+    """Fonts with PostScript outlines whose ems are between whole pixels, or that are stretched."""
+    cells = (
+        (face, {"height": height, "width": width, "quality": quality}, "AB")
+        for quality in (NONANTIALIASED, 4)
+        for face in ("Pillow WMF CFF", "Pillow WMF Curved")
+        for height, width in ((17, 0), (22, 0), (25, 0), (29, 0), (-19, 13), (-21, 7), (23, 8), (27, 17))
+    )
+    return sheet(cells, 24, (48, 32), (192, 256))
 
 
 def sheet(cells, height, step, size):
