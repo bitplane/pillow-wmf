@@ -998,10 +998,19 @@ class TransformedFont(OutlineFont):
         return self._frame
 
     def unit_matrix_entries(self):
-        """The float32 matrix the driver takes the glyphs' unit vectors from."""
-        if self.unit_matrix is not None:
-            return self.unit_matrix
-        return tuple(float32(value) for value in self._device_matrix())
+        """The float32 matrix the driver takes the glyphs' unit vectors from: in 16.16, that of PostScript outlines."""
+        matrix = self._device_matrix() if self.unit_matrix is None else self.unit_matrix
+        return tuple(float32(_fixed(value) if self.postscript else value) for value in matrix)
+
+    def unit(self, x, y) -> tuple[float, float]:
+        """The unit vector along a column of the font's matrix, as the font driver gives it: in 16.16 for PostScript
+        outlines, from the column in 16.16."""
+        if self.postscript:
+            x, y = _fixed(x), _fixed(y)
+        if not x or not y:
+            return tuple(float((value > 0) - (value < 0)) for value in (x, y))
+        _, unit = unit_vector(x, y)
+        return tuple(float32(_fixed(value)) for value in unit) if self.postscript else unit
 
     def _compute_frame(self):
         a, b, c, d = self.unit_matrix_entries()
@@ -1027,8 +1036,8 @@ class TransformedFont(OutlineFont):
         # the side vector.
         if self.advance_matrix is not None:
             a, c = float32(self.advance_matrix[0]), float32(self.advance_matrix[2])
-        base_length, base = unit_vector(a * 16, c * 16)
-        side_length, side = unit_vector(b * 16, d * 16)
+        base_length, side_length = (unit_vector(*(16 * value for value in column))[0] for column in ((a, c), (b, d)))
+        base, side = self.unit(a, c), self.unit(b, d)
         margin = self.units_per_em >> 6
         top = half_away(float32(float32(-(self.ascent + margin)) * side_length))
         bottom = half_away(float32(float32(self.descent + margin) * side_length))
