@@ -226,7 +226,7 @@ class FontFace:
                 opened = OpenedOutlines(self.data, self.index)
                 boxes = OutlineBoxes(opened, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
-                self.stem_hints = StemHints(opened)
+                self.stem_hints = StemHints(opened, self.units_per_em)
                 self.leaned_spans = Extents(LeanedBoxes(boxes), 0)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True

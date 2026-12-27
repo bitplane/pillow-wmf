@@ -41,6 +41,7 @@ type Linear = tuple[float, float, float, float]  # m11, m12, m21 and m22 of a ro
 
 SMALLEST = 2.0**-16  # DirectWrite takes a smaller number of pixels for none.
 LARGEST = 32768  # Pixels per em from which a font has no bitmaps.
+LARGE_BOLD = 50  # Pixels per em up to which DirectWrite makes PostScript letters bold in their bitmaps.
 WIDEST = 5000  # DirectWrite's bitmaps have 16-bit sizes, in samples. Wider ClearType is drawn as a path here.
 SIXTHS = 6  # DirectWrite measures the ink of glyphs in such parts of a pixel across, whatever the way of drawing.
 MASK_WORK = 3000  # Of a glyph that has to be drawn, besides its pixels.
@@ -578,17 +579,19 @@ class GlyphSource(OutlineFont):
         return plain._replace(points=self._placed(plain.points, width, height, turn, hinted=False))
 
     def _with_stems(self, index: int, plain: PlainOutline, width: int, height: int) -> PlainOutline:
-        """A PostScript outline in font units, its stems moved as in GDI's text, with samples across as pixels."""
+        """A PostScript outline in font units, its stems moved, but not those that lean."""
         across, down = self._sample_scales(width, height)
-        touched = self._touched() and not self.embolden
-        gray = self.smoothing is Smoothing.GRAY
-        moved = self.stem_hints.fitted(
-            index, plain, across, down, smoothed=gray, emf_plus=True, touched=touched, centred=self._touched()
+        samples = self.smoothing.across
+        return self.stem_hints.fitted(
+            index,
+            plain,
+            across,
+            down,
+            smoothed=self.smoothing is Smoothing.GRAY,
+            upright=not self.oblique,
+            emf_plus=True,
+            large_bold=self.embolden and floor(across * self.units_per_em + Fraction(1, 2)) > LARGE_BOLD * samples,
         )
-        if self.oblique:
-            # Stems that lean don't stand between samples.
-            return moved._replace(points=[(x, y) for (x, _), (_, y) in zip(plain.points, moved.points, strict=True)])
-        return moved
 
     def _sample_scales(self, width: int, height: int) -> tuple[Fraction, Fraction]:
         """The samples across and the pixels up that a font unit takes, in an em of so many pixels in 16.16."""

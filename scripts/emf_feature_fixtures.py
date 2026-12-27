@@ -1749,6 +1749,36 @@ def postscript_cells(d):
     d.add(fixed.SetTextAlign(0))
 
 
+def postscript_hints(d):
+    """Letters with PostScript outlines and hints of all kinds, smoothed or not, upright, sheared, slanted and bold."""
+    every, level = "omEsgdtzwx", (1.0, 0.0, 0.0, 1.0)
+    lean, climb = (1.0, 0.0, 0.3, 1.0), (1.0, 0.2, 0.0, 1.0)
+    cells = (
+        (0, 0, 9, 3, every, level, {}),
+        (65, 0, 8, 4, every, level, {}),
+        (0, 11, 11, 3, every, level, {}),
+        (79, 11, 10, 4, every[:6], level, {}),
+        (0, 24, 13, 3, every, level, {}),
+        (92, 24, 12, 4, every[6:], level, {}),
+        (0, 39, 15, 3, every, level, {}),
+        (106, 39, 14, 4, "sg", level, {}),
+        (0, 56, 17, 4, every, level, {}),
+        (0, 74, 21, 3, "omEsgdtz", level, {}),
+        (0, 96, 16, 3, "mEg", lean, {}),
+        (38, 96, 19, 4, "Es", lean, {}),
+        (68, 90, 18, 3, "omE", climb, {}),
+        (108, 94, 22, 4, "x", climb, {}),
+        (2, 112, 14, 3, "osgd", level, {"italic": 1}),
+        (44, 113, 13, 4, "mEtw", level, {"weight": 700}),
+        (84, 113, 12, 3, "mEtwx", level, {"weight": 700}),
+    )
+    d.add(fixed.SetBkMode(1))
+    for x, y, em, quality, letters, matrix, style in cells:
+        d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(y))))
+        text_font(d, -d.u(em), "Pillow WMF Hinted", quality=quality, **style)
+        d.add(ext_text_w(d, 0, 0, letters, mode=2))
+
+
 def region_frames(d):
     """Frames of regions with a hole, with parts that touch at a corner and with a gap that vanishes, on many pages."""
     shapes = (
@@ -4650,6 +4680,7 @@ FEATURES = (
     ("mirrored-letters", mirrored_letters, (128,)),
     ("deleted-while-selected", deleted_while_selected, (128,)),
     ("postscript-cells", postscript_cells, (128,)),
+    ("postscript-hints", postscript_hints, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
