@@ -19,6 +19,10 @@ from .numeric import efloat_sqrt, float32, half_away, int32
 DPI = 96
 # The 16.16 share of y that a simulated italic shears x by, of TrueType outlines.
 OBLIQUE = 0x5700
+# What the smaller part of a side of the em adds to its larger one, in 65536ths, for PostScript outlines.
+SMALLER_PART = 0x561E
+# The samples that an em of them needs for hints to move its stems.
+LEAST_LINES = 4
 
 
 def postscript_slant(italic_angle: float) -> int:
@@ -54,6 +58,39 @@ def fix(value):
     if abs(value) * 65536 < 1:
         return 0
     return half_away(value * 65536)
+
+
+def leaned(matrix, slant) -> tuple:
+    """A ``matrix`` as in ``OutlineFont`` for letters that simulated italic shears first, by a 16.16 share."""
+    a, b, c, d = map(Fraction, matrix)
+    lean = Fraction(slant, 0x10000)
+    return a, b + a * lean, c, d + c * lean
+
+
+def _length(x, y) -> int:
+    """The length of a 16.16 vector as the driver for PostScript outlines has it, which needs no square root."""
+    x, y = abs(x), abs(y)
+    return max(x, y) + (min(x, y) * SMALLER_PART + 0x8000 >> 16)
+
+
+def lines_per_em(matrix, units_per_em, samples=1, *, plus=False) -> float:
+    """The samples that an em takes by a ``matrix`` as in ``OutlineFont``, so many a pixel, as Windows measures them:
+    along its longer side, or in GDI+ (``plus``) its shorter one."""
+    a, b, c, d = (samples * fix(value) * units_per_em for value in matrix)
+    return (min if plus else max)(_length(a, c), _length(b, d)) / 0x10000
+
+
+def stem_scales(matrix, units_per_em, *, plus=False, fitted=True) -> tuple[float, float]:
+    """The samples that a font unit of an upright stem's width takes, and of a level stem's.
+
+    Those of letters that turn, that aren't ``fitted`` to the pixels, or that are tiny, are both measured along the
+    line."""
+    a, b, c, d = map(fix, matrix)
+    if not a or not d:
+        a, b, c, d = c, d, a, b  # On its side.
+    if fitted and not (b and c) and lines_per_em(matrix, units_per_em, plus=plus) >= LEAST_LINES:
+        return abs(a) / 0x10000, abs(d) / 0x10000
+    return (_length(a, c) / 0x10000,) * 2
 
 
 def hypotenuse(a, b):

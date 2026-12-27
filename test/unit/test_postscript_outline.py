@@ -13,6 +13,7 @@ from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
+from pillow_wmf.font_scaler import lines_per_em, stem_scales
 from pillow_wmf.font_tables import STANDARD_STEM, StandardStems
 from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
@@ -137,7 +138,7 @@ def test_what_edges_take_leaves_no_gaps():
 def test_points_are_not_rounded_to_a_64th_of_a_pixel():
     # Rounded, the edge would lie on the first pixel's centre and cover it.
     outline = PlainOutline([(517, 0), (517, 2048), (2048, 2048), (2048, 0)], [1] * 4, [3])
-    (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024), 1)
+    (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024), 1024)
     assert min(x for x, _ in contour) == Fraction(517, 16)
     assert min(x for x, _ in scan_outline([contour], closed=True, dropout=False)) == 1
 
@@ -150,13 +151,47 @@ def test_the_outlines_of_a_style_lie_between_whole_units():
     assert {y for _, y in outline.points} == {0, 700}
 
 
+@pytest.mark.parametrize(
+    ("matrix", "gdi", "plus"),
+    [
+        ((0.01, 0, 0, -0.01), 10, 10),
+        ((0.03, 0, 0, -0.01), 30, 10),
+        ((0, 0.03, 0.01, 0), 30, 10),
+        # The smaller part of a side counts a third, a little more than the square root gives.
+        ((0.01, 0.005, 0, -0.01), 11.68, 10),
+        ((0.008, 0.006, 0.006, -0.008), 10.02, 10.02),
+    ],
+)
+def test_an_em_is_measured_along_its_longer_side(matrix, gdi, plus):
+    """In GDI. GDI+ takes the shorter one."""
+    assert float(lines_per_em(matrix, 1000)) == pytest.approx(gdi, abs=0.02)
+    assert float(lines_per_em(matrix, 1000, plus=True)) == pytest.approx(plus, abs=0.02)
+    assert float(lines_per_em(matrix, 1000, 4)) == pytest.approx(4 * gdi, abs=0.04)
+
+
+@pytest.mark.parametrize(
+    ("matrix", "fitted", "scales"),
+    [
+        ((0.03, 0, 0, -0.01), True, (0.03, 0.01)),
+        ((0, 0.03, 0.01, 0), True, (0.01, 0.03)),
+        ((0.02, 0.01, 0, -0.01), True, (0.02, 0.01)),
+        # Letters that turn, that aren't fitted, and that are tiny.
+        ((0.008, 0.006, 0.006, -0.02), True, (0.01, 0.01)),
+        ((0.03, 0, 0, -0.01), False, (0.03, 0.03)),
+        ((0.003, 0, 0, -0.002), True, (0.003, 0.003)),
+    ],
+)
+def test_stems_are_measured_along_their_own_width_in_fitted_letters(matrix, fitted, scales):
+    assert tuple(map(float, stem_scales(matrix, 1000, fitted=fitted))) == pytest.approx(scales, abs=3e-5)
+
+
 def test_small_contours_between_two_rows_of_centres_are_dropped():
     scale = 1 / 1000
     level = PlainOutline([(0, 600), (0, 1400), (5000, 1400), (5000, 600)], [1] * 4, [3])
     slanted = PlainOutline([(0, 600), (0, 1400), (5000, 1600), (5000, 800)], [1] * 4, [3])
-    assert postscript_contours(level, (scale, 0, 0, -scale), 100) == []
-    assert len(postscript_contours(slanted, (scale, 0, 0, -scale), 100)) == 1
-    assert len(postscript_contours(level, (scale, 0, 0, -scale), 400)) == 1
+    assert postscript_contours(level, (scale, 0, 0, -scale), 100_000) == []
+    assert len(postscript_contours(slanted, (scale, 0, 0, -scale), 100_000)) == 1
+    assert len(postscript_contours(level, (scale, 0, 0, -scale), 400_000)) == 1
 
 
 # A quarter of a circle, whose radius is so many samples, in letters of so many samples an em.
@@ -167,10 +202,11 @@ def test_small_contours_between_two_rows_of_centres_are_dropped():
 def test_the_lines_of_curves_go_by_the_size_of_the_letters(radius, size, lines):
     handle = 552 * radius
     points = [(0, 0), (1000 * radius, 0), (1000 * radius, handle), (handle, 1000 * radius), (0, 1000 * radius)]
+    scale = 1 / 1024
+    points = [(x * 1.024, y * 1.024) for x, y in points]
     outline = PlainOutline(points, [1, 1, 2, 2, 1], [4])
-    scale = 1 / 1000
-    (contour,) = postscript_contours(outline, (scale, 0, 0, -scale), size)
-    (smoothed,) = postscript_contours(outline, (scale / 4, 0, 0, -scale / 4), Fraction(size, 4), 4)
+    (contour,) = postscript_contours(outline, (scale, 0, 0, -scale), size * 1024)
+    (smoothed,) = postscript_contours(outline, (scale / 4, 0, 0, -scale / 4), size * 1024, 4)
     assert (len(contour) - 2, len(smoothed) - 2) == (lines, lines)
 
 
@@ -206,7 +242,7 @@ def test_touched_pixels(contours, expected):
 
 
 @pytest.mark.parametrize(
-    ("quality", "em", "expected"), [(3, 399, (10, 20)), (3, 400, (9, 21)), (4, 99, (10, 20)), (4, 100, (9, 21))]
+    ("quality", "em", "expected"), [(3, 400, (10, 20)), (3, 401, (9, 21)), (4, 99, (10, 20)), (4, 100, (9, 21))]
 )
 def test_large_letters_cover_all_that_they_touch(quality, em, expected):
     # A stem that reaches into two pixels or samples beside those whose centres it covers.

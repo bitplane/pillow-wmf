@@ -37,8 +37,7 @@ class ThinnestLines:
     def for_gdi(self, face: FontFace, matrix: Sequence[float], smoothing) -> FontFace:
         """The same as ``at`` for text of GDI, which gives large letters all samples that their outlines touch."""
         samples = GRAY_SAMPLES if smoothing else 1
-        em = pixels_per_em(matrix[1], matrix[3], face.units_per_em)
-        if paints_touched(em, samples) and not face.fills_outlines(matrix, smoothing):
+        if paints_touched(matrix, face.units_per_em, samples) and not face.fills_outlines(matrix, smoothing):
             found = self.touching(face, matrix, samples)
             # Its lines may make the font's box large enough yet for letters that are filled like any other figure.
             if not found.fills_outlines(matrix, smoothing):

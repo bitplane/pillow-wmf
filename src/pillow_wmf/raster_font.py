@@ -13,7 +13,7 @@ from .binary import ResourceLimitError
 from .components import offset_grids, scaled_offsets
 from .embolden import postscript_repeats
 from .face_metrics import ScaledWidths, character_glyph
-from .font_scaler import OBLIQUE, scaler
+from .font_scaler import OBLIQUE, lines_per_em, scaler
 from .freetype_face import (
     FREETYPE,
     Face,
@@ -339,7 +339,7 @@ class RasterFont(RealizedFont):
             self._load_placed(index, self._target)
             halves_up(slot.outline, design, self.font.size)
         if plain is not None:
-            samples = self._postscript_samples(plain, index, ppem), (0, 0)
+            samples = self._postscript_samples(plain, index), (0, 0)
         # The pixels that the glyph touches before bold is simulated.
         slope = slant / 0x10000 * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
@@ -464,10 +464,9 @@ class RasterFont(RealizedFont):
         across, italic = self.font.size.x_ppem, self.synthetic_italic
         stretched = italic or not self.square_em
         if self.postscript:
-            matrix = self.advance_fixed, 0, 0, -Fraction(self.font.size.y_scale, 0x400000)
             stems = self.standard_stems.stated(index)
-            rules = ScanRules.through(matrix, self.font.units_per_EM, stems)
-            return {"postscript": rules, "touched": self._touched(ppem)}
+            rules = ScanRules(self._driver_matrix(), self.font.units_per_EM, stems)
+            return {"postscript": rules, "touched": self._touched()}
         return dropout_control(source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched)
 
     def _smoothed(self, index, samples, ppem, max_pixels, repeats):
@@ -490,20 +489,32 @@ class RasterFont(RealizedFont):
             repeats=repeats,
         )
 
-    def _postscript_samples(self, plain, index, ppem):
-        """The contours that a glyph with a PostScript outline is scanned from, its stems moved as hints ask for."""
-        across, down = Fraction(self.advance_fixed), Fraction(self.font.size.y_scale, 0x400000)
-        lean = Fraction(self.slant * self.synthetic_italic, 0x10000)
-        samples = GRAY_SAMPLES if self.smoothing else 1
-        if not self._touched(ppem):
-            plain = self.stem_hints.fitted(
-                index, plain, across, down, smoothed=self.smoothing is not None, leaning=bool(lean)
-            )
-        return postscript_contours(plain, (across, down * lean, 0, -down), ppem, samples)
+    def _driver_matrix(self):
+        """The matrix from font units to pixels, as in ``OutlineFont``, of a face with PostScript outlines."""
+        down = Fraction(self.font.size.y_scale, 0x400000)
+        return Fraction(self.advance_fixed), down * Fraction(self.slant * self.synthetic_italic, 0x10000), 0, -down
 
-    def _touched(self, ppem) -> bool:
+    def _postscript_samples(self, plain, index):
+        """The contours that a glyph with a PostScript outline is scanned from, its stems moved as hints ask for."""
+        matrix, units = self._driver_matrix(), self.font.units_per_EM
+        across, slope, _, up = matrix
+        samples = GRAY_SAMPLES if self.smoothing else 1
+        if not self._touched():
+            plain = self.stem_hints.fitted(
+                index,
+                plain,
+                across,
+                -up,
+                lines=lines_per_em(matrix, units, samples),
+                smoothed=self.smoothing is not None,
+                leaning=bool(slope),
+                slope=slope,
+            )
+        return postscript_contours(plain, matrix, units, samples)
+
+    def _touched(self) -> bool:
         """Whether glyphs with PostScript outlines cover all that they touch."""
-        return paints_touched(ppem, GRAY_SAMPLES if self.smoothing else 1)
+        return paints_touched(self._driver_matrix(), self.font.units_per_EM, GRAY_SAMPLES if self.smoothing else 1)
 
     def _smoothed_window(self):
         """The columns that smoothed glyphs are cut to before they become levels."""

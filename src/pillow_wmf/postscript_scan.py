@@ -11,10 +11,11 @@ over upside down and GDI+ doesn't, and which row comes first matters.
 """
 
 from itertools import pairwise
-from math import floor, hypot, pi, tan
+from math import floor, pi, tan
 from typing import NamedTuple
 
 from .budget import charge_painting
+from .font_scaler import lines_per_em, stem_scales
 
 FORWARD, BACK = 1, 2
 HALF, ONE = 0x8000, 0x10000
@@ -867,42 +868,41 @@ def _remedies(black, towards):
 
 
 class ScanRules(NamedTuple):
-    """What the driver goes by besides the outline: the pixels that a font unit is wide and high, the units an em, the
-    widths in units of the font's standard upright and level stems, or None, and whether upright or level lines of the
-    letters still are such lines.
+    """What the driver goes by besides the outline: the matrix from font units to pixels, as in ``OutlineFont``, the
+    units an em, and the widths in units of the font's standard upright and level stems, or None.
 
-    GDI+ (``plus``) scans letters from their other end, and goes by the smaller side of an em where GDI does by the
-    larger one. With ``holes`` letters are empty where their parts overlap. Windows does that to all fonts but those
-    with a CFF2 table, in GDI too, where we fill them on purpose. White gaps are opened in letters that are ``fitted``
-    to the pixels."""
+    GDI+ (``plus``) scans letters from their other end. With ``holes`` letters are empty where their parts overlap.
+    Windows does that to all fonts but those with a CFF2 table, in GDI too, where we fill them on purpose. White gaps
+    are opened in letters that are ``fitted`` to the pixels."""
 
-    size: tuple[float, float]
+    matrix: tuple
     units_per_em: int
     stems: tuple[float | None, float | None]
-    aligned: bool
-    # By which a pixel's column and row, counted downwards, become places along the line and up in the letter.
-    turn: tuple[float, float, float, float] = (1, 0, 0, -1)
     plus: bool = False
     holes: bool = False
     fitted: bool = True
 
-    @classmethod
-    def through(cls, matrix, units_per_em, stems, *, plus=False, holes=False, fitted=True) -> "ScanRules":
-        """Those for a notional-to-device matrix, as in ``OutlineFont``."""
-        a, b, c, d = map(float, matrix)
-        aligned, turn = not (a and b and c and d), (d, -c, -b, a)
-        if a * d < b * c:
-            turn = tuple(-value for value in turn)
-        return cls((hypot(a, c), hypot(b, d)), units_per_em, stems, aligned, turn, plus, holes, fitted)
+    @property
+    def aligned(self) -> bool:
+        """Whether upright or level lines of the letters still are such lines."""
+        return not all(self.matrix)
+
+    @property
+    def turn(self) -> tuple[float, float, float, float]:
+        """By which a pixel's column and row, counted downwards, become places along the line and up in the letter."""
+        a, b, c, d = map(float, self.matrix)
+        return (-d, c, b, -a) if a * d < b * c else (d, -c, -b, a)
 
 
 def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:
     """The columns of the pixels in each row, of contours of 64ths of a pixel, y down. ``scale`` is how many samples
     a pixel are scanned across and down instead of pixels."""
     across, down = scale
-    size = [length * samples for length, samples in zip(rules.size, scale, strict=True)]
-    em = (min if rules.plus else max)(size) * rules.units_per_em
-    stems = [w * length for w, length in zip(rules.stems, size, strict=True) if w]
+    a, b, c, d = map(float, rules.matrix)
+    sampled = a * across, b * across, c * down, d * down
+    em = lines_per_em(sampled, rules.units_per_em, plus=rules.plus)
+    scales = stem_scales(sampled, rules.units_per_em, plus=rules.plus, fitted=rules.fitted)
+    stems = [w * scale for w, scale in zip(rules.stems, scales, strict=True) if w]
     # Where standard stems are a pixel wide, lines go by more than the centres of pixels.
     thin = stems and sum(max(1, floor(width + 0.5)) for width in stems) <= len(stems)
     up = -1 if rules.plus else 1

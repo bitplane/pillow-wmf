@@ -8,7 +8,7 @@ from fractions import Fraction
 from functools import cached_property
 from importlib.resources import files
 from io import BytesIO
-from math import ceil, hypot, inf
+from math import ceil, inf
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -29,8 +29,10 @@ from .font_scaler import (
     driver_matrix,
     equal_scales,
     fix,
+    leaned,
     postscript_cell,
     postscript_slant,
+    stem_scales,
     strike_em,
     whole_em,
 )
@@ -341,10 +343,7 @@ class FontFace:
         if self.truetype or not self.standard_stems.bold:
             return False
         upright, level = (width or 0 for width in self.standard_stems.given[0])
-        a, b, c, d = matrix
-        across, up = hypot(a, c), hypot(b, d)
-        if (a or d) and (b or c):
-            up = across  # Stems of turned letters are all measured across.
+        across, up = stem_scales(matrix, self.units_per_em)
         return 0 < max(upright * across, level * up) < 1.5
 
     @property
@@ -889,7 +888,7 @@ class FontFace:
 
         def realized():
             face = self._drawn_by_gdi(matrix, smoothing)
-            forced = face.forces_bold(matrix)
+            forced = face.forces_bold(leaned(matrix, face.simulated_slant * synthetic_italic))
             turned, ink_spans, advances = face.turned, face.ink_spans, face.advances(bold=synthetic_bold and not forced)
             if turned is not None and face.truetype and not (upright or quarter):
                 turned = turned.slanted
