@@ -177,8 +177,26 @@ def _lines(*points):
     return [[point] for point in points]
 
 
+def _flex(start, points, depth=None):
+    """The operator for two shallow curves from a ``start`` on, the shortest that there is, or the one that says how deep
+    in hundredths of a pixel they may be to be drawn straight."""
+    steps = [(to_x - x, to_y - y) for (x, y), (to_x, to_y) in pairwise([start, *points])]
+    (_, first), _, (_, third), (_, fourth), (_, fifth), (last_x, last_y) = steps
+    values = [value for step in steps for value in step]
+    level = points[5][1] == start[1]
+    if depth is not None or not level and points[5][0] != start[0]:
+        return [*values, depth or 50, "flex"]
+    if not level:
+        return [*values[:10], last_y, "flex1"]
+    if third or fourth:
+        return [*values[:10], last_x, "flex1"]
+    if first or last_y:
+        return [*values[:5], values[6], values[8], fifth, last_x, "hflex1"]
+    return [*values[:1], *values[2:5], values[6], values[8], last_x, "hflex"]
+
+
 def _drawn(contours, level=(), upright=(), counters=(), masks=None):
-    """A charstring of lines and curves. ``masks`` has the numbers of the stems that hold from a part of a contour on, and
+    """A charstring of lines, curves and shallow pairs of curves, which may say how deep they are. ``masks`` has the numbers of the stems that hold from a part of a contour on, and
     ``counters`` those of stems that are spaced."""
 
     def mask(name, numbers):
@@ -197,6 +215,10 @@ def _drawn(contours, level=(), upright=(), counters=(), masks=None):
         for part, points in enumerate(contour):
             if masks and (number, part) in masks:
                 out += mask("hintmask", masks[number, part])
+            if len(points) > 3:
+                out += _flex((x, y), points[:6], *points[6:])
+                x, y = points[5]
+                continue
             for to_x, to_y in points:
                 out += [to_x - x, to_y - y]
                 x, y = to_x, to_y
@@ -252,6 +274,28 @@ def letters_programs():
     yield "w", _drawn(level, [(0, 500)], combs, counters=[(1, 2, 3, 4, 5)])
     lying = [_lines((60, low), (60, high), (540, high), (540, low)) for low, high in combs]
     yield "x", _drawn(lying, combs, [(60, 540)], counters=[(0, 1, 2, 3, 4)])
+    # Hollow serifs, with stems and without.
+    serifs = [[(60, 0)], [(180, 0), (240, 30), (300, 30), (360, 30), (420, 0), (540, 0)]]
+    serifs += _lines((540, 72), (345, 72), (345, 628), (540, 628), (540, 700))
+    serifs += [[(420, 698), (360, 655), (300, 655), (240, 655), (180, 695), (60, 700)]]
+    serifs += _lines((60, 628), (255, 628), (255, 72), (60, 72))
+    yield "I", _drawn([serifs], [(0, 72), (628, 700)], [(255, 345)])
+    yield "u", _drawn([serifs])
+    # A stem with a waist, whose left side may be a pixel deep.
+    waist = [
+        [(230, 0)],
+        [(380, 0)],
+        [(380, 120), (340, 230), (340, 350), (340, 470), (380, 580), (380, 700)],
+        [(230, 700)],
+    ]
+    waist.append([(230, 580), (265, 470), (265, 350), (265, 230), (230, 120), (230, 0), 100])
+    yield "l", _drawn([waist], [(21, 0), (700, 680)], [(230, 380)])
+    # A foot that ends higher than it starts, and a head that bulges.
+    slab = [[(60, 0)], [(150, 10), (240, 50), (300, 50), (360, 50), (450, 40), (540, 20)]]
+    slab += _lines((540, 110), (345, 110), (345, 580), (540, 580), (540, 660))
+    slab += [[(420, 665), (380, 690), (300, 700), (220, 690), (180, 665), (60, 660)]]
+    slab += _lines((60, 580), (255, 580), (255, 110), (60, 110))
+    yield "H", _drawn([slab], [(0, 110), (580, 660)], [(255, 345)])
 
 
 def _stroke(left, low, right, high):

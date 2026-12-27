@@ -1802,10 +1802,33 @@ def postscript_strokes(d):
         (52, 110, 15, 4, "acdgh", level, {"weight": 700}),
         (110, 110, 8, 3, "ab", level, {}),
     )
+    _hinted_cells(d, "Pillow WMF Strokes", cells)
+
+
+def postscript_flex(d):
+    """Letters with pairs of shallow curves, which are drawn straight in small letters, smoothed or not, on their side,
+    sheared and slanted."""
+    every, level = "IluH", (1.0, 0.0, 0.0, 1.0)
+    cells = (
+        *((x, 0, em, 3, every, level, {}) for x, em in ((0, 9), (25, 10), (52, 11), (82, 12))),
+        *((x, 13, em, 3, every, level, {}) for x, em in ((0, 13), (35, 14), (73, 15))),
+        *((x, 29, em, 3, every, level, {}) for x, em in ((0, 16), (44, 18))),
+        *((x, 48, em, 3, "IlH", level, {}) for x, em in ((0, 21), (45, 24))),
+        *((x, 73, em, 4, every, level, {}) for x, em in ((0, 17), (47, 19))),
+        *((x, 93, em, 4, "IlH", level, {}) for x, em in ((0, 23), (48, 27))),
+        (128, 30, 20, 3, "Il", (0.0, 1.0, -1.0, 0.0), {}),
+        (104, 93, 22, 3, "I", (1.0, 0.0, -0.3, 1.0), {}),
+        (106, 66, 25, 3, "H", level, {"italic": 1}),
+    )
+    _hinted_cells(d, "Pillow WMF Hinted", cells)
+
+
+def _hinted_cells(d, family, cells):
+    """Texts of a font, each as (left, top, em, quality, text, matrix, style)."""
     d.add(fixed.SetBkMode(1))
     for x, y, em, quality, letters, matrix, style in cells:
         d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(y))))
-        text_font(d, -d.u(em), "Pillow WMF Strokes", quality=quality, **style)
+        text_font(d, -d.u(em), family, quality=quality, **style)
         d.add(ext_text_w(d, 0, 0, letters, mode=2))
 
 
@@ -4712,6 +4735,7 @@ FEATURES = (
     ("postscript-cells", postscript_cells, (128,)),
     ("postscript-hints", postscript_hints, (128,)),
     ("postscript-strokes", postscript_strokes, (128,)),
+    ("postscript-flex", postscript_flex, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

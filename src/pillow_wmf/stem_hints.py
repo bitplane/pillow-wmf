@@ -7,7 +7,7 @@ stems go.
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
-from math import floor
+from math import ceil, floor
 from typing import NamedTuple
 
 from .binary import FormatError
@@ -19,6 +19,10 @@ from .stem_locks import HALF, ONE, Axis, Locks, UsualWidths, ZoneRules, Zones, t
 
 # Letters of fewer lines of samples have no hints. Up to so many more, stems that are close are spread.
 LEAST_LINES, SPREAD_LINES = 4 * ONE, (0x68000, 0x118000)
+# In hundredths of a pixel, how deep a pair of curves is at most that is drawn straight, where they don't say.
+FLEX_DEPTH = 50
+# The middle of such a pair stays where it is unless it is more units than this away.
+FLEX_MOVES = Fraction(0x42, ONE)
 # The box of a font counts as larger by no more than this.
 MOST_SPARE = 31 * ONE
 
@@ -190,6 +194,22 @@ class _Hints(OutlineExtractor):
         self.pen.hold()
         return mask, index
 
+    def op_flex(self, index):
+        self.pen.flex = self.operandStack[-1]
+        super().op_flex(index)
+
+    def op_hflex(self, index):
+        self.pen.flex = FLEX_DEPTH
+        super().op_hflex(index)
+
+    def op_hflex1(self, index):
+        self.pen.flex = FLEX_DEPTH
+        super().op_hflex1(index)
+
+    def op_flex1(self, index):
+        self.pen.flex = FLEX_DEPTH
+        super().op_flex1(index)
+
     def op_cntrmask(self, index):
         mask, index = self._mask(index)
         self._groups = self._named(mask)
@@ -200,16 +220,22 @@ class _Hints(OutlineExtractor):
 
 class _Points:
     """A pen that has the points of an outline, each with its stems, and whether masks choose among those. Its ``path`` is
-    its lines and the stems that hold for them, and those that counter masks name."""
+    its lines and the stems that hold for them, and those that counter masks name.
+
+    The first of the six points of two shallow curves has their ``flex`` as well: how deep they are at most that they
+    are drawn straight, in hundredths of a pixel. Other points have None."""
 
     def __init__(self, draw):
         self._draw, self._nested, self._moved, self._own = draw, False, (0, 0), None
         self.points, self.stems, self.masked = [], Stems(), False
         self.path, self._holding, self._at = [], False, (0, 0)
+        self.flex = None
 
     def _add(self, *points):
         right, up = self._moved
-        self.points += (((x + right, y + up), self.stems) for x, y in points)
+        for x, y in points:
+            self.points.append(((x + right, y + up), self.stems, self.flex))
+            self.flex = None
         self._at = points[-1]
 
     def _line(self, start, end):
@@ -257,8 +283,8 @@ class _Points:
         if self._own is None:
             self._own = start
         added = [
-            (point, Stems(*(_shifted(some, by) for some, by in zip(stems, (up, right, up, right), strict=True))))
-            for point, stems in self.points[start:]
+            (point, Stems(*(_shifted(some, by) for some, by in zip(stems, (up, right, up, right), strict=True))), flex)
+            for point, stems, flex in self.points[start:]
         ]
         del self.points[start:]
         self.points[self._own : self._own] = added  # FreeType draws the accent, which comes last, first.
@@ -418,29 +444,73 @@ class StemHints:
                 for value, line, scale, shift in zip(point, lines, scales, shifts, strict=True)
             )
 
-        return _matched(outline, pen.points, moved)
+        def flexed(place):
+            pixels = None if leaning else tuple(Fraction(axis.scale, ONE) for axis, *_ in ways)
+            return _flexed(pen.points[place - 1 : place + 6], moved, pixels, 0 if emf_plus else Fraction(1, 2))
+
+        return _matched(outline, pen.points, moved, flexed)
 
 
-def _matched(outline, drawn, moved) -> PlainOutline:
-    """An outline whose points went to where ``moved`` says for each of them and its stems, which ``drawn`` lists.
+def _flexed(drawn, moved, pixels, inside):
+    """Where the six points of two shallow curves go, the seams of a hollow serif or stem, by the point before them and
+    them; None for the first five where they are drawn as a line.
+
+    ``pixels`` are those a unit, or samples, across and up; None in letters that lean, whose curves stay as deep as they
+    are. In GDI stems lie half a pixel ``inside`` the lines that they are rounded to.
+    """
+    (start, stems, _), (_, _, depth), *_ = drawn
+    points = [point for point, *_ in drawn[1:]]
+    middle, end = points[2], points[5]
+    # The point beside the middle that is as high as the curves start.
+    level = abs(end[0] - start[0]) >= abs(end[1] - start[1])
+    flat = (middle[0], start[1]) if level else (start[0], middle[1])
+    places = [list(moved(point, drawn[1][1])) for point in points]
+    to, last = moved(flat, drawn[1][1]), places[5]
+    way = int(abs(to[0] - places[2][0]) < abs(to[1] - places[2][1]))
+    if pixels and places[2][way] != last[way]:
+        pixel = pixels[way]
+        deep = floor(middle[way] - flat[way] + Fraction(1, 2)) * pixel
+        if abs(deep) < Fraction(abs(depth), 100):
+            part = abs((to[way] - last[way]) / (places[2][way] - last[way]))
+            for place in (places[0], places[1], places[3], places[4]):
+                place[way] = (place[way] - last[way]) * part + last[way]
+            places[2] = [*to]
+        gap = places[2][way] - to[way]
+        if abs(gap) > FLEX_MOVES:
+            by = floor(gap + Fraction(1, 2)) * pixel
+            at = to[way] * pixel - inside + (floor(by + Fraction(1, 2)) or (1 if by >= 0 else -1))
+            by = (floor(at) + ceil(at) - at + inside) / pixel - places[2][way]
+            for place in places[1:4]:
+                place[way] += by
+    straight = places[2][0] == last[0] or places[2][1] == last[1]
+    return [None] * 5 + [tuple(last)] if straight else [tuple(place) for place in places]
+
+
+def _matched(outline, drawn, moved, flexed) -> PlainOutline:
+    """An outline whose points went to where ``moved`` says for each of them and its stems, which ``drawn`` lists, and
+    ``flexed`` for those of two shallow curves from a place on.
 
     FreeType leaves out the points of lines without a length, and parts of units.
     """
 
     def same(place, x, y):
-        (u, v), _ = drawn[place]
+        (u, v), *_ = drawn[place]
         return abs(u - x) < 1 and abs(v - y) < 1
 
     points, tags, ends, at, begin = [], [], [], 0, 0
     for end in outline.contours:
-        first = len(points)
+        first, bent = len(points), []
         for number in range(begin, end + 1):
             x, y = outline.points[number]
             at = next((place + 1 for place in range(at, len(drawn)) if same(place, x, y)), None)
             if at is None:
                 return outline  # Not the outline that the hints were written for, as with a matrix of the font's own.
-            points.append(moved((x, y), drawn[at - 1][1]))
-            tags.append(outline.tags[number])
+            if drawn[at - 1][2] is not None:
+                bent = flexed(at - 1)
+            point = bent.pop(0) if bent else moved((x, y), drawn[at - 1][1])
+            if point is not None:
+                points.append(point)
+                tags.append(outline.tags[number])
         # A contour ends where it begins, but by then other stems may hold, which move that point elsewhere.
         stems = None
         while begin <= end and at < len(drawn) and same(at, *outline.points[begin]):
