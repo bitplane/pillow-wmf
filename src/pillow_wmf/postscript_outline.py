@@ -163,8 +163,8 @@ def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0
 
 def covering_samples(stem, across) -> int:
     """How many of a pixel's samples make it as good as covered: as many as the font's standard ``stem`` covers, at
-    ``across`` pixels per font unit. See ``gray_levels``."""
-    return max(1, min(GRAY_SAMPLES**2, floor(GRAY_SAMPLES**2 * stem * Fraction(fix(across), 65536))))
+    ``across`` pixels per font unit, but at least two. See ``gray_levels``."""
+    return max(2, min(GRAY_SAMPLES**2, floor(GRAY_SAMPLES**2 * stem * Fraction(fix(across), 65536))))
 
 
 def stem_darkening(stem, units_per_em: int, pixels: int) -> Fraction:

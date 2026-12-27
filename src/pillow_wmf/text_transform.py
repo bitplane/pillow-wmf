@@ -359,10 +359,9 @@ def _drawn_reach(font, run, letters, explicit):
             -16 if own.blank_begins_before(i) else start for (own, i), (start, _) in zip(letters, reaches, strict=True)
         ]
     else:
-        inks = [own.slanted_ink(i) for own, i in letters]
         ends = [
-            max(16, own.drawn_end(i)) if ink is None else (ink[1] + 15) & ~15
-            for (own, i), ink in zip(letters, inks, strict=True)
+            max(16, exact[1] if exact else (ink[1] + 15) & ~15)
+            for ink, exact in ((own.slanted_ink(i) or own.ink(i), own.outline_ink(i)) for own, i in letters)
         ]
     right = max(_run_reach(run), *map(add, lengths, ends))
     if not explicit and not sampled:

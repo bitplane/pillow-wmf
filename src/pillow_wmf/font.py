@@ -1099,14 +1099,15 @@ class FontFace:
         return start, end, max(10, ((end - start + bold + 7) & ~7) >> 2)
 
     def _gray_window(self, across, size):
-        """The columns that glyphs of upright PostScript outlines keep: whole pixels nearest to head's box,
-        which simulated italic slants, and those that simulated bold repeats."""
+        """The columns that glyphs of upright PostScript outlines keep: whole pixels nearest to head's box, as high as
+        the cell where simulated italic slants it, and those that simulated bold repeats."""
         if self.truetype:
             return None
         lean = Fraction(self.simulated_slant * bool(size.italic), 0x10000)
         bold = postscript_repeats(size.whole) if size.bold else 0
-        left, bottom, right, top = self.bounds
-        return rounded((left + lean * bottom) * across), rounded((right + lean * top) * across) + bold, inf
+        left, right = (rounded(units * across) for units in self.bounds[::2])
+        ascent, descent = self._cell(size)
+        return rounded(left - lean * descent), rounded(right + lean * ascent) + bold, inf
 
     def _rules(self, size, underline, strikeout):
         """The position and thickness, in pixels, of each rule text is drawn with."""

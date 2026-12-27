@@ -63,8 +63,9 @@ def fix(value):
 def leaned(matrix, slant) -> tuple:
     """A ``matrix`` as in ``OutlineFont`` for letters that simulated italic shears first, by a 16.16 share."""
     a, b, c, d = map(Fraction, matrix)
-    lean = Fraction(slant, 0x10000)
-    return a, b + a * lean, c, d + c * lean
+    if slant:
+        b, d = (Fraction(fix(value) + fix_mul(fix(along), slant), 0x10000) for value, along in ((b, a), (d, c)))
+    return a, b, c, d
 
 
 def _length(x, y) -> int:

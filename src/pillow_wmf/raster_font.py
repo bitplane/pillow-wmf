@@ -370,7 +370,7 @@ class RasterFont(RealizedFont):
         if (max(1, bounds.xMax - bounds.xMin) + padding) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         channels = 3 if cleartype else 1
-        cell = channels, self.ascent, self.descent, ppem
+        cell = channels, self.ascent, self.descent, inf if self.postscript else max(10, ppem)
         window = pending = None
         if cleartype and not self.postscript and not self.blank:
             # Nothing that follows needs the mask itself.
@@ -667,13 +667,12 @@ def _windowed(size, bearing, pixels, start, end, reach):
     return _columns(size, bearing, pixels, start, end)
 
 
-def _within_cell(size, bearing, pixels, channels, ascent, descent, ppem):
+def _within_cell(size, bearing, pixels, channels, ascent, descent, reach):
     """An upright glyph's mask without its rows above the cell's ascent or from its descent down, as the font
-    driver cuts them: unless more rows than ``ppem``, or 10, lie beyond either, when it keeps them all."""
+    driver cuts them: unless more rows than its ``reach`` lie beyond either, when it keeps them all."""
     (width, height), (left, top) = size, bearing
     above, below = max(-ascent - top, 0), max(top + height - descent, 0)
-    limit = max(10, ppem)
-    if not (above or below) or above > limit or below > limit:
+    if not (above or below) or above > reach or below > reach:
         return size, bearing, pixels
     height = max(height - above - below, 0)
     stride = width * channels

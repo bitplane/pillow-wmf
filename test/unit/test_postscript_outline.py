@@ -253,7 +253,7 @@ def test_large_letters_cover_all_that_they_touch(quality, em, expected):
     assert columns(levels(face, em=em, quality=quality)) == expected
 
 
-@pytest.mark.parametrize(("stem", "em", "samples"), [(50, 40, 16), (50, 20, 16), (50, 10, 7), (50, 4, 3), (1, 10, 1)])
+@pytest.mark.parametrize(("stem", "em", "samples"), [(50, 40, 16), (50, 20, 16), (50, 10, 7), (50, 4, 3), (1, 10, 2)])
 def test_a_pixel_is_covered_by_as_many_samples_as_the_standard_stem(stem, em, samples):
     assert covering_samples(stem, em / 1000) == samples
 

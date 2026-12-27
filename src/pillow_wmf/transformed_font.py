@@ -5,7 +5,6 @@ world-to-device transform together.
 """
 
 from collections.abc import Callable
-from ctypes import byref
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import ceil, floor, hypot, inf, isfinite, sqrt
@@ -454,8 +453,7 @@ class TransformedFont(OutlineFont):
         A glyph is cut at the font's box, as long as it is along the text and as high as the cell in whole pixels, turned
         and widened to the whole pixels nearest to its bounds. Off the axes it is cut at the same box of its own ink too.
         """
-        a, _, c, _ = self.matrix
-        frame, scale = self.frame(), hypot(a, c)
+        frame, scale = self.frame(), hypot(*map(_fixed, self.matrix[::2]))
         left, bottom, right, top = self.bounds
         if self._sideways(index):
             left, right = self.turned.ascent - top, self.turned.ascent - bottom
@@ -476,16 +474,14 @@ class TransformedFont(OutlineFont):
 
     def _ink_along(self, index) -> tuple[float, float]:
         """Where the ink of PostScript outlines starts and ends along the text, in pixels from the glyph's origin."""
-        a, b, c, d = self.matrix
+        a, b, c, d = map(_fixed, self.matrix)
         across, down = Fraction(hypot(a, c)), Fraction(hypot(b, d))
         through, shift = (across, across * Fraction(self.slant, 0x10000), 0, -down), (0, 0)
         if self._sideways(index):
             through, shift = self.turned.matrix(through), self._corner((across, 0, 0, -down))
         with self._lock:
             _, outline = self._loaded_outline(index)
-            contours = postscript_contours(
-                outline, through, self.units_per_em, GRAY_SAMPLES if self.smoothing else 1, shift=shift, thin=True
-            )
+            contours = postscript_contours(outline, through, self.units_per_em, shift=shift, thin=True)
         ends = [x for contour in contours for x, _ in contour] or [0]
         return min(ends) / 64, max(ends) / 64
 
@@ -1138,19 +1134,13 @@ class TransformedFont(OutlineFont):
         length = self.frame().base_length
         return half_away(float32(left * length)), half_away(float32(right * length))
 
-    def drawn_end(self, index: int) -> int:
-        """Where along the baseline the glyph's ink ends for the cell behind it, 28.4: that of PostScript outlines turned
-        off the axes exactly there, with their simulated italic, other ink at the next whole pixel."""
-        _, end = self.ink(index)
+    def outline_ink(self, index: int) -> tuple[int, int] | None:
+        """Where along a baseline off the axes PostScript outlines start and end, both rounded down in 28.4: with their
+        simulated italic, but without the columns that simulated bold adds. None for other glyphs."""
         if not self.postscript or self.turned is not None or not all(self.frame().base):
-            return (end + 15) & ~15
-        if not self.oblique or index not in self.ink_spans:
-            return end
-        with self._lock:
-            _, outline = self._loaded_outline(index)
-            ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(ft.Matrix(65536, self.slant, 0, 65536)))
-            box = outline.get_bbox()
-        return half_away(float32(box.xMax * self.frame().base_length))
+            return None
+        start, end = self._ink_along(index)
+        return floor(16 * start), floor(16 * end)
 
 
 def _fixed(value) -> Fraction:

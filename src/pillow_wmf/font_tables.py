@@ -312,8 +312,8 @@ def italic_angle(font: TTFont) -> float:
 
 @dataclass(frozen=True)
 class StandardStems:
-    """The widths in font units that a font with PostScript outlines gives its upright stems, by glyph: no less than
-    that of its level stems, and no more than twice that.
+    """The widths in font units that a font with PostScript outlines gives its stems, by glyph: that of its upright or
+    its level ones, whichever is wider, and no more than twice the other.
 
     In a font of several dictionaries, Windows keeps to the widths of the third one that it draws from for all letters
     after that, so that the same text gets lighter or darker by what was drawn before it. Here each glyph has those of
@@ -366,7 +366,7 @@ class StandardStems:
             for private in dictionaries
         )
         bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
-        return cls(tuple(min(max(widths), 2 * widths[-1]) for widths in stated), chosen, given, overlapping, bold)
+        return cls(tuple(min(max(widths), 2 * min(widths)) for widths in stated), chosen, given, overlapping, bold)
 
 
 def _number(private, name):
