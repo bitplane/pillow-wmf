@@ -2,7 +2,7 @@
 
 from fractions import Fraction
 from io import BytesIO
-from math import ceil, floor, inf, nan
+from math import ceil, floor, inf, nan, radians, tan
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +13,7 @@ from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
-from pillow_wmf.font_scaler import lines_per_em, stem_scales
+from pillow_wmf.font_scaler import lines_per_em, postscript_slant, stem_scales
 from pillow_wmf.font_tables import STANDARD_STEM, StandardStems
 from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
@@ -253,7 +253,7 @@ def test_large_letters_cover_all_that_they_touch(quality, em, expected):
     assert columns(levels(face, em=em, quality=quality)) == expected
 
 
-@pytest.mark.parametrize(("stem", "em", "samples"), [(50, 40, 16), (50, 20, 16), (50, 10, 7), (50, 4, 3), (1, 10, 1)])
+@pytest.mark.parametrize(("stem", "em", "samples"), [(50, 40, 16), (50, 20, 16), (50, 10, 7), (50, 4, 3), (1, 10, 2)])
 def test_a_pixel_is_covered_by_as_many_samples_as_the_standard_stem(stem, em, samples):
     assert covering_samples(stem, em / 1000) == samples
 
@@ -402,3 +402,22 @@ def test_smoothing_ends_with_a_cell_of_400_pixels(em, smoothed):
     # The font's box is only 0.7 em high.
     face = font(letters={"A": [box(24, 0, 51, 100)]}, box_=(0, 0, 700, 700))
     assert (set(levels(face, em=em).values()) != {255}) is smoothed
+
+
+@pytest.mark.parametrize(
+    ("angle", "taken"), [(0, 10), (0.04, 10), (-0.05, 10), (-12.34, 12.3), (-12.25, 12.2), (8, -8), (-50, 50), (90, 10)]
+)
+def test_simulated_italic_leans_by_the_angle_of_the_font_in_tenths_of_a_degree(angle, taken):
+    assert postscript_slant(angle) == round(tan(radians(taken)) * 0x10000)
+
+
+@pytest.mark.parametrize("angle", [0, 300])
+@pytest.mark.parametrize("quality", [3, 4])
+def test_letters_can_lean_to_the_left(angle, quality):
+    """All of a letter shows, whichever way its font's angle leans it."""
+    seen = []
+    for italic_angle in (-20, 20):
+        face = font(box_=(-300, 0, 700, 700))
+        face.simulated_slant = postscript_slant(italic_angle)
+        seen.append(sum(levels(face, em=40, quality=quality, italic=1, escapement=angle).values()))
+    assert seen[1] == pytest.approx(seen[0], rel=0.03)

@@ -435,14 +435,14 @@ class TextRuns(TextRealization):
         matrix, upem = font.matrix, face.units_per_em
         # The device baseline is the realized font's x axis.
         along = (font.advance_matrix or matrix)[::2]
-        unit, logical_length = logical_unit(along, linear, upem)
+        unit, logical_length = logical_unit(along, linear, font.unit(*along))
         baseline = baseline_vector(along, unit)
         if font.advance_matrix is not None and not self._compatible_text():
             # GDI turns the escapement's own unit vector into the device.
             turned = escapement_unit(request.escapement, self._linear_transform())
             if turned is not None:
                 baseline = turned[:2] + baseline[2:]
-        side = baseline_vector(matrix[1::2], logical_unit(matrix[1::2], linear, upem)[0])
+        side = baseline_vector(matrix[1::2], logical_unit(matrix[1::2], linear, font.unit(*matrix[1::2]))[0])
         scale = baseline[2]
         extra = round_half_away(float32(self.character_extra(face, run.advances) * scale))
         spaces = self._letter_spaces(run, font, letters, stand_ins, extra, scale)
@@ -452,7 +452,9 @@ class TextRuns(TextRealization):
             # Glyph indexes and faces that go by whole pixels when level go by the letters' own device advances, not
             # whole logical units.
             whole = face.whole_advances or run.glyph_indices is not None
-            placing |= own_advances(font, letters, spaces, baseline, unit, rotating=rotating, extra=extra, whole=whole)
+            placing |= own_advances(
+                font, letters, spaces, baseline, unit, logical_length, rotating=rotating, extra=extra, whole=whole
+            )
         placed = place_run(
             font,
             letters,

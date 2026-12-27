@@ -15,7 +15,9 @@ LETTERS_PATH = FONT_PATH.with_name("hinted.otf")
 STROKES_FAMILY = "Pillow WMF Strokes"
 STROKES_PATH = FONT_PATH.with_name("strokes.otf")
 FORCED_FAMILY = "Pillow WMF Forced"
+SIDEWAYS_FAMILY = "Pillow WMF Sideways"
 FORCED_PATH = FONT_PATH.with_name("forced.otf")
+SIDEWAYS_PATH = FONT_PATH.with_name("sideways.otf")
 ADVANCE = 700
 # Where the letters are once more in a font for Japanese.
 IDEOGRAPHS = 0x4E00
@@ -469,4 +471,5 @@ if __name__ == "__main__":
     LETTERS_PATH.write_bytes(font_bytes(LETTERS_FAMILY, LETTERS, letters_programs))
     STROKES_PATH.write_bytes(font_bytes(STROKES_FAMILY, STROKES, strokes_programs))
     FORCED_PATH.write_bytes(font_bytes(FORCED_FAMILY, FORCED, letters_programs))
-    print(FONT_PATH, LETTERS_PATH, STROKES_PATH, FORCED_PATH)
+    SIDEWAYS_PATH.write_bytes(font_bytes(SIDEWAYS_FAMILY, ZONES, sideways=True))
+    print(FONT_PATH, LETTERS_PATH, STROKES_PATH, FORCED_PATH, SIDEWAYS_PATH)

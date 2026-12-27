@@ -359,10 +359,9 @@ def _drawn_reach(font, run, letters, explicit):
             -16 if own.blank_begins_before(i) else start for (own, i), (start, _) in zip(letters, reaches, strict=True)
         ]
     else:
-        inks = [own.slanted_ink(i) for own, i in letters]
         ends = [
-            max(16, own.drawn_end(i)) if ink is None else (ink[1] + 15) & ~15
-            for (own, i), ink in zip(letters, inks, strict=True)
+            max(16, exact[1] if exact else (ink[1] + 15) & ~15)
+            for ink, exact in ((own.slanted_ink(i) or own.ink(i), own.outline_ink(i)) for own, i in letters)
         ]
     right = max(_run_reach(run), *map(add, lengths, ends))
     if not explicit and not sampled:
@@ -497,20 +496,26 @@ def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, who
     return tuple(areas)
 
 
-def logical_unit(column, linear, units_per_em):
+def logical_unit(column, linear, unit):
     """The device image of a logical unit along a column of a font's matrix, and the unit's inverse length, None if it has none.
 
     A logical unit there spans 1 / |W^-1 d| device units, for the column's
-    unit vector d and the ``linear`` world-to-device transform W.
+    ``unit`` vector d and the ``linear`` world-to-device transform W. Where
+    the font driver's vector is not quite a unit long, nor is d. A W that
+    scales both axes alike needs no vector.
     """
-    x, y = map(float, column)
     m11, m12, m21, m22 = map(float, linear)
     determinant = float(linear[0] * linear[3] - linear[1] * linear[2])
-    device_em = hypot(x, y) * units_per_em
-    if not device_em or not determinant:
+    if not any(column) or not determinant:
         return (1.0, 0.0), None
-    dx, dy = x * units_per_em / device_em, y * units_per_em / device_em
-    length = hypot((m22 * dx - m21 * dy) / determinant, (m11 * dy - m12 * dx) / determinant)
+    dx, dy = unit
+    if not m12 and not m21 and abs(m11) == abs(m22):
+        scale = abs(m11) / hypot(dx, dy)
+        return (dx * scale, dy * scale), 1 / abs(m11)
+    x, y = (float32(value / determinant) for value in (m22 * dx - m21 * dy, m11 * dy - m12 * dx))
+    length = efloat_sqrt(float32(float32(x * x) + float32(y * y)))
+    if not length:
+        return (1.0, 0.0), None
     return (dx / length, dy / length), length
 
 
@@ -524,18 +529,19 @@ def baseline_vector(column, world_baseline):
     return ux, uy, scale
 
 
-def turned_advances(letters, spaces, scale):
+def turned_advances(letters, spaces, logical_length):
     """The logical advances of a rotated or sheared run that is given none.
 
     The 28.4 device advances and the ``spaces`` after them accumulate, are
     converted to logical units and rounded half up; simulated bold adds a
-    pixel to each glyph.
+    pixel to each glyph. A device unit is ``logical_length`` of those long.
     """
     logical, previous, bold, device = [], 0, 0, 0
+    scale = float32(float32(logical_length or 0) / 16)
     for (font, index), space in zip(letters, spaces, strict=True):
         bold += 1 if font.widened and font.design_advances.get(index, 0) else 0
         device += font.glyph_advance(index, bold=False)[0] + space
-        position = half_away(Fraction(device + 16 * bold) / Fraction(scale))
+        position = half_away(float32(float32(device + 16 * bold) * scale))
         logical.append(position - previous)
         previous = position
     return tuple(logical)
@@ -558,10 +564,10 @@ def mirrored_advances(letters, spaces, unit, whole):
     return tuple(end - start for start, end in pairwise([0, *logical])), None
 
 
-def own_advances(font, letters, spaces, baseline, unit, *, rotating, extra, whole):
+def own_advances(font, letters, spaces, baseline, unit, logical_length, *, rotating, extra, whole):
     """What ``place_run`` takes for a run that is given no advances: its letters' own and the ``spaces`` after them.
 
-    ``unit`` is the device image of a logical unit along the baseline.
+    ``unit`` is the device image of a logical unit along the baseline, and ``logical_length`` its inverse length.
     Runs with character ``extra`` or ``whole`` advances go by 28.4 device
     lengths, others by whole logical units.
     """
@@ -577,7 +583,7 @@ def own_advances(font, letters, spaces, baseline, unit, *, rotating, extra, whol
     if placing:
         lengths = [drawn.advance_length(index) + space for (drawn, index), space in zip(letters, spaces, strict=True)]
         return placing | {"advances": (0,) * len(letters), "spaces": lengths}
-    return {"advances": turned_advances(letters, spaces, baseline[2]), "spaces": None}
+    return {"advances": turned_advances(letters, spaces, logical_length), "spaces": None}
 
 
 def logical_extents(letters, spacings, scale, *, em, rotating):

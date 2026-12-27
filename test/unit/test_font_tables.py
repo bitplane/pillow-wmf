@@ -144,7 +144,8 @@ def test_black_boxes_by_glyph(path):
                 assert face.ink_spans.get(index) is None and face.ink_heights.get(index, "none") == "none"
                 continue
             left, bottom, right, top = box
-            bearing = font["hmtx"][name][1]
+            # Of PostScript outlines Windows measures the ink itself.
+            bearing = font["hmtx"][name][1] if "glyf" in font else left
             assert face.ink_spans[index] == (bearing, bearing + right - left)
             assert face.ink_heights[index] == (bottom, top)
     assert face.ink_spans.get(1 << 20) is None and face.ink_spans.get(-1) is None

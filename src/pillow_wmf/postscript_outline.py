@@ -142,9 +142,10 @@ def bent_lines(contour, size, matrix):
     return _with_lines([(point, 1 if on else 2) for point, on in contour], size, matrix)
 
 
-def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0)):
+def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0), thin=False):
     """The contours of an outline in font units as ``scan_outline`` takes them, through a ``matrix`` as in
     ``OutlineFont`` and moved by ``shift`` pixels, for that many ``samples`` a pixel across and down.
+    Small ones that lie between two rows of samples are left out, unless ``thin`` ones count.
     """
     a, b, c, d = (Fraction(samples * fix(value), 1024) for value in matrix)
     right, down = (64 * samples * pixels for pixels in shift)
@@ -155,15 +156,15 @@ def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0
         raw = [(points[i], outline.tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
         lines = _with_lines(raw, size, (a, b, c, d))
-        if lines and (size >= LARGE or reaches_a_row([y for (_, y), _ in lines], Fraction(1, 64))):
+        if lines and (thin or size >= LARGE or reaches_a_row([y for (_, y), _ in lines], Fraction(1, 64))):
             contours.append([(x / samples, y / samples) for (x, y), _ in lines])
     return contours
 
 
 def covering_samples(stem, across) -> int:
     """How many of a pixel's samples make it as good as covered: as many as the font's standard ``stem`` covers, at
-    ``across`` pixels per font unit. See ``gray_levels``."""
-    return max(1, min(GRAY_SAMPLES**2, floor(GRAY_SAMPLES**2 * stem * Fraction(fix(across), 65536))))
+    ``across`` pixels per font unit, but at least two. See ``gray_levels``."""
+    return max(2, min(GRAY_SAMPLES**2, floor(GRAY_SAMPLES**2 * stem * Fraction(fix(across), 65536))))
 
 
 def stem_darkening(stem, units_per_em: int, pixels: int) -> Fraction:
