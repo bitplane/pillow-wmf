@@ -1965,7 +1965,7 @@ def postscript_forced_bold(sheet):
     every = "omEsgd"
     lines = (
         (FITTED, ((8, every, 0), (11, every, 0)), 13),
-        (FITTED, ((14, every, 0), (16, "omE", 0)), 20),
+        (FITTED, ((14, every, 0), (16, "oEs", 0)), 20),
         (CLEAR, ((9, every, 0), (12, every, 0)), 15),
         (CLEAR, ((15, every, 0), (10, "omEs", FontStyle.BOLD)), 19),
         (SMOOTH, ((13, every, 0), (17, "omE", 0)), 20),

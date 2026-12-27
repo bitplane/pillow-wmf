@@ -1832,7 +1832,7 @@ def postscript_forced_bold(d):
         *((x, 14, em, 3, "omEsg", level, {}) for x, em in ((0, 16), (54, 17))),
         *((x, 33, em, 4, "omEsg", level, {}) for x, em in ((0, 13), (44, 15))),
         (0, 50, 18, 4, "omEsg", level, {}),
-        (0, 69, 14, 3, "omEsg", level, {"italic": 1}),
+        (0, 69, 14, 3, "omEgd", level, {"italic": 1}),
         (50, 69, 10, 4, "omEsgd", level, {"italic": 1}),
         (0, 85, 9, 3, every, level, {"weight": 700}),
         (40, 85, 19, 3, "omE", level, {"weight": 700}),

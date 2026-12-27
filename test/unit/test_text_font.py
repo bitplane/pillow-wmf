@@ -1,6 +1,8 @@
 """The oracle and local experiments must use the same controlled font."""
 
+from fractions import Fraction
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from fontTools.pens.areaPen import AreaPen
@@ -8,7 +10,7 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 from PIL import ImageFont
 
-from pillow_wmf import Metafile, TraceContext, play
+from pillow_wmf import FontFace, Metafile, TraceContext, play
 
 
 def test_committed_font_is_reproducible_and_loadable(load_script):
@@ -236,6 +238,24 @@ def test_committed_postscript_font_is_reproducible(load_script):
     for font in ("LETTERS", "STROKES", "FORCED"):
         family, private, drawn = factory[f"{font}_FAMILY"], factory[font], factory[f"{font.lower()}_programs"]
         assert factory["font_bytes"](family, private, drawn) == factory[f"{font}_PATH"].read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("matrix", "bold"),
+    [
+        # The standard stem is 90 units wide, one and a half pixels at an em of 16.67.
+        ((Fraction(16, 1000), 0, 0, Fraction(-16, 1000)), True),
+        ((Fraction(17, 1000), 0, 0, Fraction(-17, 1000)), False),
+        # Level ones are 60 units high.
+        ((Fraction(10, 1000), 0, 0, Fraction(-24, 1000)), True),
+        ((Fraction(10, 1000), 0, 0, Fraction(-26, 1000)), False),
+        ((0, Fraction(16, 1000), Fraction(16, 1000), 0), True),
+    ],
+)
+def test_postscript_fonts_can_force_small_letters_to_be_bold(matrix, bold):
+    fonts = Path(__file__).resolve().parents[1] / "fonts"
+    assert FontFace.from_path(fonts / "forced.otf").forces_bold(matrix) is bold
+    assert not FontFace.from_path(fonts / "hinted.otf").forces_bold(matrix)
 
 
 def test_font_metrics_distinguish_layout_from_ink_bounds(load_script):
