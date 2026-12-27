@@ -9,14 +9,13 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import groupby, pairwise
-from math import ceil, floor
 from operator import and_, gt, itemgetter, or_, xor
 
 from .binary import ResourceLimitError
 from .budget import charge_painting
 from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
 from .geometry import Polygon, coverage_box, coverage_spans
-from .limits import MAX_OUTLINE_CELLS, MAX_REGION_ROWS, MOVED_OUTLINE_ROWS
+from .limits import MAX_REGION_ROWS, MOVED_OUTLINE_ROWS
 from .numeric import int32
 
 # What making a band of a region, making an end of a span in one, moving one through a
@@ -373,49 +372,6 @@ class RegionMask:
         """Whether no row reaches beyond these columns."""
         return all(endpoints[0] >= left and endpoints[-1] <= right for _, _, endpoints in self.bands)
 
-    def frame(self, width, height, *, point=None):
-        """Inner rectangular border: subtract the rectangular erosion.
-
-        Dilating the complement includes holes and concave corners, without
-        exposing the artificial boundaries between a region's scan bands.
-        Half-integral device thickness represents an odd full footprint;
-        the extra pixel belongs to the left/top side of the inner border.
-        """
-        if not self.bands or not width or not height:
-            return RegionMask()
-        width, height = abs(width), abs(height)
-        x0, x1, y0, y1 = floor(width), ceil(width), floor(height), ceil(height)
-        left = min(e[0] for _, _, e in self.bands)
-        right = max(e[-1] for _, _, e in self.bands)
-        top, bottom = self.bands[0][0], self.bands[-1][1]
-        outside = RegionMask.from_rectangles(((left - 1, top - 1, right + 1, bottom + 1),))
-        complement = outside.difference(self)
-        rectangles = []
-        for left, top, right, bottom in complement.rectangles():
-            if point is not None:
-                charge_painting(2 * MAPPED_END_WORK)
-                left, top = point(left, top)
-                right, bottom = point(right, bottom)
-                left, right = sorted((left, right))
-                top, bottom = sorted((top, bottom))
-            # Widen even collapsed gaps: native framing transforms the source
-            # boundary path, retaining seams that disappear from a device union.
-            # A collapsed area is a retraced segment with flat ends, not an
-            # area to dilate beyond those ends. A collapsed point has no edge.
-            if left == right and top == bottom:
-                continue
-            rectangles.append(
-                (
-                    left - (x0 if top != bottom else 0),
-                    top - (y0 if left != right else 0),
-                    right + (x1 if top != bottom else 0),
-                    bottom + (y1 if left != right else 0),
-                )
-            )
-        expanded = RegionMask.from_rectangles(rectangles)
-        region = self.transformed(point) if point is not None else self
-        return region.intersection(expanded)
-
 
 @dataclass(frozen=True)
 class PolygonRegion:
@@ -738,54 +694,80 @@ class ClipRegion:
         return ClipRegion(meta=self.within(surface), meta_path=self._whole_path(surface))
 
 
-def region_outlines(rectangles) -> list[list[tuple[int, int]]]:
-    """The boundary loops of a union of rectangles, corner vertices only.
+def region_outlines(region: RegionMask) -> list[list[tuple[int, int]]]:
+    """The outlines of a region, and of its holes, in the order in which GDI walks along them.
 
-    Native GDI paints a region under a rotating transform by transforming
-    this outline and filling it, so collinear vertices must be dropped: each
-    vertex is mapped and rounded on its own.
+    Each starts at its top left corner and goes down first. Parts that only touch at a corner have outlines of their
+    own. The first and the last corner are the ends of the topmost side, and two others at a time those of each side
+    that follows.
     """
-    rectangles = [r for r in rectangles if r[0] < r[2] and r[1] < r[3]]
-    if not rectangles:
-        return []
-    xs = sorted({value for r in rectangles for value in (r[0], r[2])})
-    ys = sorted({value for r in rectangles for value in (r[1], r[3])})
-    column, row = {x: i for i, x in enumerate(xs)}, {y: i for i, y in enumerate(ys)}
-    if sum((column[r[2]] - column[r[0]]) * (row[r[3]] - row[r[1]]) for r in rectangles) > MAX_OUTLINE_CELLS:
-        raise ResourceLimitError("Region outline limit exceeded")
-    cells = set()
-    for left, top, right, bottom in rectangles:
-        for i in range(column[left], column[right]):
-            for j in range(row[top], row[bottom]):
-                cells.add((i, j))
-    edges = {}
-    for i, j in cells:
-        corners = ((i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j))
-        for a, b in zip(corners, corners[1:] + corners[:1], strict=True):
-            if (b, a) in edges:
-                del edges[(b, a)]
-            else:
-                edges[(a, b)] = True
-    following: dict = {}
-    for a, b in edges:
-        following.setdefault(a, []).append(b)
-    loops = []
-    while following:
-        start = next(iter(following))
-        loop, current = [start], start
-        while True:
-            nxt = following[current].pop()
-            if not following[current]:
-                del following[current]
-            if nxt == start:
+    bands = region.bands
+    passed = [bytearray(len(ends)) for _, _, ends in bands]
+    return [
+        _outline(bands, passed, row, first)
+        for row, (_, _, ends) in enumerate(bands)
+        for first in range(len(ends))
+        if not passed[row][first]
+    ]
+
+
+def _outline(bands, passed, row, first) -> list[tuple[int, int]]:
+    """The outline that starts at the top of an end in a band's row of ends, all of which it marks as passed.
+
+    An odd end is the left side of a hole. Its runs are those between the ends of the region's own.
+    """
+    hole = first & 1
+    band, index = row, first
+    top, bottom, ends = bands[band]
+    corners = [(ends[index], top)]
+    passed[band][index] = True
+    while True:
+        # Down along the left side of a run, as long as the next band goes on with it.
+        turn = 1
+        while band + 1 < len(bands) and bands[band + 1][0] == bottom:
+            x, others = ends[index], bands[band + 1][2]
+            last = len(others) - hole
+            other = bisect_right(others, x, hole, last)
+            if other == last:
                 break
-            loop.append(nxt)
-            current = nxt
-        corners = [
-            (xs[x], ys[y])
-            for k, (x, y) in enumerate(loop)
-            if (loop[k - 1][0] - x) * (loop[(k + 1) % len(loop)][1] - y)
-            != (loop[k - 1][1] - y) * (loop[(k + 1) % len(loop)][0] - x)
-        ]
-        loops.append(corners)
-    return loops
+            if other & 1 == hole:
+                if ends[index + 1] <= others[other]:
+                    break
+            else:
+                other -= 1
+                if index and others[other] < ends[index - 1]:
+                    turn = -1  # It also goes on with the run before, so this is the top of a gap.
+                    break
+            if others[other] != x:
+                corners += (x, bottom), (others[other], bottom)
+            band, index = band + 1, other
+            top, bottom, ends = bands[band]
+            passed[band][index] = True
+        corners += (ends[index], bottom), (ends[index + turn], bottom)
+        index += turn
+        passed[band][index] = True
+        # Up along the right side of a run.
+        turn = -1
+        while band and bands[band - 1][1] == top:
+            x, others = ends[index], bands[band - 1][2]
+            other = bisect_left(others, x, hole, len(others) - hole) - 1
+            if other < hole:
+                break
+            if other & 1 == hole:
+                other += 1
+                if index + 1 < len(ends) and ends[index + 1] < others[other]:
+                    turn = 1
+                    break
+            elif others[other] <= ends[index - 1]:
+                break
+            if others[other] != x:
+                corners += (x, top), (others[other], top)
+            band, index = band - 1, other
+            top, bottom, ends = bands[band]
+            passed[band][index] = True
+        corners.append((ends[index], top))
+        if (band, index - 1) == (row, first):
+            return corners
+        index += turn
+        corners.append((ends[index], top))
+        passed[band][index] = True

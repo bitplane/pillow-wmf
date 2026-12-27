@@ -28,7 +28,6 @@ from pillow_wmf import (
 from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
-from pillow_wmf.clip import region_outlines
 from pillow_wmf.embolden import postscript_repeats
 from pillow_wmf.emf import Header, Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.dib import Fails, complete_dib
@@ -947,12 +946,6 @@ def test_wide_gradients_step_in_40_fractional_bits():
     assert dc.image.getpixel((0, 0)) == (199, 79, 159)
     dc.gradient_fill(0, ((-(2**31), 0, *dark), (4, 8, *light)), ((0, 1),))
     assert dc.image.getpixel((0, 0)) == (199, 79, 159)  # The extent does not fit 32 bits.
-
-
-def test_outlines_of_regions_with_many_edges_are_bounded():
-    stairs = [(0, i, 4000 - i, i + 1) for i in range(2000)]
-    with pytest.raises(ResourceLimitError):
-        region_outlines(stairs)
 
 
 # Bitmaps

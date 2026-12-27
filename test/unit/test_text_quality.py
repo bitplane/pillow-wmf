@@ -143,14 +143,18 @@ def test_tables_decide_on_widths_before_instructions():
 
 def test_fonts_with_a_vdmx_table_make_nearly_equal_scales_equal():
     face = FontFace.from_path(ROOT / "test/fonts/state.ttf")
-    assert face.average_width == 640 and face._scales(13, 12.984)[0] != face._scales(13, 12.984)[1]
+
+    def scales(size, width):
+        return face._scales(face._sized(size, None, width, 3, 0, False, False))
+
+    assert face.average_width == 640 and scales(13, 12.984)[0] != scales(13, 12.984)[1]
     face.rounds_scales = True
-    whole = face._scales(13, None)
-    assert face._scales(13, 12.984) == whole and face._scales(13.2, 13.1) == whole
+    whole = scales(13, None)
+    assert scales(13, 12.984) == whole and scales(13.2, 13.1) == whole
     # From half a pixel for the average character, scales keep their proportion.
-    across, down = face._scales(13, 16)
+    across, down = scales(13, 16)
     assert down == whole[1] and across == face._per_unit(16)
-    across, down = face._scales(12.8, 16)
+    across, down = scales(12.8, 16)
     assert down == whole[1] and abs(across / down - 16 / 12.8) < 1e-2
 
 

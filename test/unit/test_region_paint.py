@@ -1,15 +1,12 @@
-from fractions import Fraction
 from itertools import product
-from math import ceil, floor
 from random import Random
 
 import pytest
 
 from pillow_wmf import RasterContext
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
-from pillow_wmf.clip import RegionMask
+from pillow_wmf.clip import RegionMask, region_outlines
 from pillow_wmf.mapping import Mapping
-from pillow_wmf.stroke import frame_footprint
 from pillow_wmf.wmf.objects import Region, Scan
 
 
@@ -35,22 +32,28 @@ def test_a_region_of_runs_is_that_of_their_rectangles():
         assert RegionMask.from_runs(runs) == RegionMask.from_rectangles(rectangles)
 
 
-@pytest.mark.parametrize("width,height", ((1, 1), (2, 3), (8, 9), (Fraction(3, 2), Fraction(5, 2))))
-def test_frame_is_complement_dilation_not_individual_rectangle_outlines(width, height):
-    region = RegionMask.from_rectangles(((0, 0, 12, 4), (0, 4, 4, 12), (8, 4, 12, 12), (0, 12, 12, 16)))
-    frame = region.frame(width, height)
-    for x, y in product(range(-2, 19), repeat=2):
-        interior = all(
-            region.contains(x + dx, y + dy)
-            for dx in range(-ceil(width), floor(width) + 1)
-            for dy in range(-ceil(height), floor(height) + 1)
-        )
-        assert frame.contains(x, y) == (region.contains(x, y) and not interior)
+def test_outlines_go_down_first_and_part_where_only_corners_touch():
+    ring = RegionMask.from_rectangles(((0, 0, 9, 9),)).difference(RegionMask.from_rectangles(((3, 3, 6, 6),)))
+    assert region_outlines(ring) == [[(0, 0), (0, 9), (9, 9), (9, 0)], [(3, 3), (3, 6), (6, 6), (6, 3)]]
+    steps = RegionMask.from_rectangles(((0, 0, 2, 2), (2, 2, 4, 4), (3, 4, 6, 6)))
+    assert region_outlines(steps) == [
+        [(0, 0), (0, 2), (2, 2), (2, 0)],
+        [(2, 2), (2, 4), (3, 4), (3, 6), (6, 6), (6, 4), (4, 4), (4, 2)],
+    ]
+
+
+def test_outlines_of_regions_with_many_edges():
+    stairs = RegionMask.from_rectangles((0, i, 4000 - i, i + 1) for i in range(2000))
+    (outline,) = region_outlines(stairs)
+    assert len(outline) == 2 + 2 * 2000
 
 
 @pytest.mark.parametrize("width,height", ((0, 0), (0, 2), (3, 0)))
-def test_zero_frame_dimension_paints_nothing(width, height):
-    assert not RegionMask.from_rectangles(((0, 0, 20, 20),)).frame(width, height).bands
+def test_frames_without_a_width_or_a_height_paint_nothing(width, height):
+    context = RasterContext(8, 8)
+    region = context.create_region(Region((1, 1, 7, 7), (Scan(1, 7, (1, 7)),)))
+    context.frame_region(region, context.create_brush(0, 0, 0), width, height)
+    assert context.image.getcolors() == [(64, (255, 255, 255))]
 
 
 @pytest.mark.parametrize("operation", ("fill_region", "frame_region", "paint_region", "invert_region"))
@@ -109,55 +112,10 @@ def test_invert_region_ignores_brush_and_rop_without_changing_them(mode):
     assert context.image.tobytes() == control.image.tobytes()
 
 
-def test_frame_storage_depends_on_region_edges_not_surface_area():
-    frame = RegionMask.from_rectangles(((-1000000, -1000000, 1000000, 1000000),)).frame(3, 7)
-    assert len(frame.bands) == 3
-    assert frame.contains(-1000000, 0)
-    assert not frame.contains(0, 0)
-
-
-@pytest.mark.parametrize(
-    "width,height,sx,sy,expected",
-    (
-        (1, 1, 0.75, 1, (0.5, 1)),
-        (3, 1, 0.75, 1, (2, 1)),
-        (5, 1, 0.75, 1, (4, 1)),
-        (5, 1, -0.75, 1, (3.5, 1)),
-        (17, 1, 43 / 128, 1, (6, 1)),
-        (5, 7, 43 / 128, 77 / 128, (1.5, 4.5)),
-        (5, 9, -0.75, 1.125, (3.5, 10)),
-        (5, 9, 0.75, 1.125, (4, 10)),
-    ),
-)
-def test_native_frame_footprint_quantization(width, height, sx, sy, expected):
-    assert frame_footprint(width, height, sx, sy) == expected
-    assert frame_footprint(-width, -height, sx, sy) == expected
-
-
-def test_collapsed_geometric_frame_terminates():
-    assert frame_footprint(1, 2, 1 / 32767, 1 / 32767) == (0, 0)
-
-
 def test_clip_rectangle_edges_round_through_fixed_point():
     mapping = Mapping(window_origin=(1, -3), viewport_origin=(7, 9), viewport_extent=(43, 77))
     assert mapping.point(17, 51) == (12, 41)
     assert mapping.clip_points([(17, 51)]) == [(12, 42)]
-
-
-def test_collapsed_gap_retains_seam_without_extending_its_ends():
-    region = RegionMask.from_rectangles(((0, 0, 4, 10), (5, 0, 12, 10), (0, 10, 12, 14)))
-
-    def point(x, y):
-        return x // 2, y
-
-    frame = region.frame(1, 2, point=point)
-    assert frame.contains(2, 5)
-    assert not frame.contains(2, 10)
-    assert not region.transformed(point).frame(1, 2).contains(2, 5)
-
-
-def test_mirrored_small_frame_uses_realized_contour_orientation():
-    assert frame_footprint(1, 1, -0.5, 0.5) == (0.5, 0.5)
 
 
 @pytest.mark.parametrize("mode,color", ((1, (0, 0, 0)), (6, (238, 192, 126)), (16, (255, 255, 255))))

@@ -299,6 +299,14 @@ class _Gathered:
         return cls(columns, samples, axis.destination, axis.destination + axis.length)
 
 
+def _colored(row: bytes, levels: list[bytes]) -> bytes:
+    """The colours of a row of indices, each of which it has three times."""
+    result, indices = bytearray(len(row)), row[::3]
+    for channel, table in enumerate(levels):
+        result[channel::3] = indices.translate(table)
+    return bytes(result)
+
+
 def _mirrored(row: bytes) -> bytes:
     """RGB pixels, the last one first."""
     result = bytearray(row[::-1])
@@ -321,7 +329,7 @@ class RasterPainter:
         """Apply a realized source."""
         bitmap, horizontal, vertical = transfer.bitmap, transfer.horizontal, transfer.vertical
         operation, mode, pad_bounds = transfer.operation, transfer.mode, transfer.pad_bounds
-        mask, blend = transfer.mask, transfer.blend
+        mask, blend, colors = transfer.mask, transfer.blend, transfer.colors
         coverage = bitmap.coverage
         table = (operation >> 16) & 255
         if (
@@ -360,8 +368,14 @@ class RasterPainter:
         marks = background = None
         if mask is not None:
             background = mask[1]
-            mask_horizontal, mask_vertical = horizontal.unlimited(), vertical.unlimited()
-            read_mask = mask[0].row_reader(next(iter(mask_horizontal.samples(x, mode)), None) for x in columns)
+            mask_horizontal, mask_vertical = (axis.unlimited() for axis in transfer.mask_axes or (horizontal, vertical))
+
+            def read_by(axis, position):
+                return tuple(axis.run(position) if transfer.mask_axes else axis.samples(position, mode))
+
+            read_mask = mask[0].row_reader(
+                (read_by(mask_horizontal, x) for x in columns), or_ if transfer.mask_axes else combine
+            )
         # A picture in strips reads the same columns for each of them.
         gathered = recall(
             ("gathered", horizontal, mode, width, columns),
@@ -371,20 +385,23 @@ class RasterPainter:
         column_samples = gathered.samples
         cost = len(columns) * (1 if bitmap.direct else FILTERED_PAINT)
         rows = None
+        levels = colors and [bytes(level).ljust(256, b"\0") for level in zip(*colors, strict=True)]
         if reducer is not None and blend is None:
             rows = self._source_rows(reducer, columns, gathered, pad_bounds is not None)
         for y in range(max(0, top), min(self._height, bottom)):
             charge_painting(cost)
             if mask is not None:
-                marks = read_mask(next(iter(mask_vertical.samples(y, mode)), None))
+                marks = read_mask(read_by(mask_vertical, y))
             row_samples = clipped_samples(vertical.samples(y, mode), height)
             in_rows = source_top <= y < source_bottom
             if rows is not None and (coverage is None or len(row_samples) < 2):
                 line = rows(row_samples if in_rows and row_samples else None)
                 if line is not None:
-                    first, colors, shown = line
+                    first, source, shown = line
                     part = marks and marks[first - columns.start :]
-                    self._combine_row(y, first, colors, operation, part, background, shown)
+                    if levels:
+                        source = _colored(source, levels)
+                    self._combine_row(y, first, source, operation, part, background, shown)
                 continue
             shown = [coverage[sy * width : (sy + 1) * width] for sy in row_samples] if coverage is not None else ()
             for start, end in clip.spans(y, columns.start, columns.stop):
@@ -414,6 +431,8 @@ class RasterPainter:
                     if not in_source and pad_bounds is None:
                         continue
                     source = source if in_source else (0, 0, 0)
+                    if colors is not None:
+                        source = colors[source[0]]
                     if op_table == 0xCC:
                         # SRCCOPY's truth table selects the source in every channel.
                         r, g, b = source if blend is None else blend(source, pixels[x, y], x, y)
@@ -1120,8 +1139,7 @@ class RasterPainter:
 
     def stroke_region(self, paths: Iterable[DevicePath], *, miter=False) -> RegionMask:
         """The pixels that a stroke covers."""
-        spans = self._stroke_spans(tuple(paths), miter=miter)
-        return RegionMask.from_rectangles(tuple((start, y, end, y + 1) for y, start, end in spans))
+        return RegionMask.from_runs(self._stroke_spans(tuple(paths), miter=miter))
 
     def _stroke_spans(self, paths: tuple[DevicePath, ...], *, miter=False) -> list[tuple[int, int, int]]:
         """The row runs that a stroke covers, in the order of their rows and columns."""

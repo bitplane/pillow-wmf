@@ -347,7 +347,7 @@ class FontCollection:
     ) -> "FontRun":
         """Realize ``face``; ``compatible`` keeps a vector face's GM_COMPATIBLE aspect under a world transform.
 
-        ``reflect`` holds the signs ``(x, y)`` a vector face's strokes take on the device.
+        ``reflect`` holds the signs ``(x, y)`` a vector face's strokes and an outline face's glyphs take on the device.
         """
         if not face.outline:
             strike = face.realize(
@@ -365,13 +365,14 @@ class FontCollection:
             if shaping is not None or not links:
                 missing = self._language_pack_face(request, face, strike, scale, shaping)
             return FontRun(strike, links, control_fallback, missing)
-        primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
+        options = {"missing_glyph": self.missing_glyph, "advanced": advanced, "aspect": aspect, "reflect": reflect}
+        primary = face.realize(request, scale, **options)
         faces = self._linked_faces(request, face)
         em = Fraction(primary.pixels_per_em) / abs(scale[1])
         # A link has the em of the font, also where that was asked for by the height of its cell.
         same = replace(request, height=-em) if request.height > 0 else request
         linked = tuple(
-            f.realize(same, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
+            f.realize(same, scale, **options)
             if _shapes(f)
             else f.realize(replace(request, height=em, width=0), scale, missing_glyph=self.missing_glyph)
             for f in faces

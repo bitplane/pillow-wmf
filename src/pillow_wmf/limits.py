@@ -177,8 +177,6 @@ IMAGE_PLAYER_BYTES = 1 << 17
 IMAGE_COPIES = 2
 # How many times its own bytes a file may take for these besides.
 IMAGE_SHARE = 8 * IMAGE_COPIES
-# A region's outline is traced over the grid its edges form.
-MAX_OUTLINE_CELLS = 1 << 20
 # Pixel rows of polygons that become the rectangles of a region all at once.
 MAX_REGION_ROWS = 1 << 20
 # An outline in the clip that has no more rows than this becomes pixels, all of

@@ -94,6 +94,8 @@ class _Size:
     italic: bool
     # Too narrow a font has glyphs without ink.
     blank: bool
+    # Whether the face's device metrics (VDMX) are left out.
+    proportional: bool = False
 
     @cached_property
     def matrix(self) -> tuple:
@@ -567,24 +569,28 @@ class FontFace:
         missing_glyph: str = "notdef",
         advanced: bool = False,
         aspect: Number = 1,
+        reflect: tuple[int, int] | None = None,
     ) -> RasterFont:
         """Classic compatible-mode realization; natural width follows height.
 
         In GM_ADVANCED the world transform stretches the glyphs: a natural
         width follows the horizontal scale and the height the vertical one,
         the width also multiplied by ``aspect`` (a metafile text record's
-        font transform).
+        font transform). ``reflect`` holds the signs that the caller gives
+        the glyphs: those it turns upside down have no size from a VDMX table
+        where they are asked for by the height of their cell.
         """
-        key = "size", self, request, scale, advanced, aspect
-        size = recall(key, lambda: self._requested(request, scale, advanced, aspect), lambda size: 1)
+        proportional = bool(reflect) and reflect[1] < 0 and request.height > 0
+        key = "size", self, request, scale, advanced, aspect, proportional
+        size = recall(key, lambda: self._requested(request, scale, advanced, aspect, proportional), lambda size: 1)
         return self._of_size(size, missing_glyph, bool(request.underline), bool(request.strikeout))
 
-    def _requested(self, request, scale, advanced, aspect) -> _Size:
+    def _requested(self, request, scale, advanced, aspect, proportional) -> _Size:
         """The size and style that ``realize`` gives a request."""
         sx, sy = scale
         height = self.em_height(request.height, sy) if request.height else default_em_height(0, sy) * abs(sy)
         whole, device_scale = None, 1
-        if request.height > 0 and self.rounds_scales and not request.escapement % 3600:
+        if request.height > 0 and self.rounds_scales and not (proportional or request.escapement % 3600):
             whole, listed = self.em_for_cell(max(1, rounded(request.height * sy)))
             if listed:
                 device_scale = Fraction(whole * (self.ascent + self.descent), self.units_per_em) / (request.height * sy)
@@ -598,7 +604,7 @@ class FontFace:
         )
         if advanced and not request.width and (abs(sx) != abs(sy) or aspect != 1):
             width = height * Fraction(abs(sx)) / Fraction(abs(sy)) * Fraction(aspect)
-        return self._sized(
+        size = self._sized(
             height,
             whole,
             width,
@@ -607,6 +613,7 @@ class FontFace:
             self.emboldened(request.weight),
             bool(request.italic) and not self.italic,
         )
+        return replace(size, proportional=proportional)
 
     def ignores_width(self, request: "FontRequest", scale: Scale) -> bool:
         """Whether GM_COMPATIBLE drops the requested width and lets it follow the height.
@@ -735,18 +742,17 @@ class FontFace:
         """Pixels per design unit as the font driver holds them, in 16.16."""
         return Fraction(round(Fraction(pixels) * 65536 / self.units_per_em), 65536)
 
-    def _scales(self, size, width, whole=None) -> tuple[Fraction, Fraction]:
-        """Pixels per design unit across and down, for an em of ``width`` by ``size`` pixels.
+    def _scales(self, size) -> tuple[Fraction, Fraction]:
+        """Pixels per design unit across and down.
 
         For a font with a VDMX table the driver makes the em a whole number of
         pixels high and keeps the proportions. But scales so close that the
         average character is as wide with either become equal.
         """
-        down = self._per_unit(size)
-        across = down if width is None else self._per_unit(width)
-        if not self.rounds_scales:
+        across, down = self._per_unit(size.width), self._per_unit(size.height)
+        if not self.rounds_scales or size.proportional:
             return across, down
-        whole = self._per_unit(whole_em(size, self.units_per_em) if whole is None else whole)
+        whole = self._per_unit(size.whole)
         if not whole or equal_scales(across, down, whole, self.average_width, rounded):
             return whole, whole
         return Fraction(round(across * whole / down * 65536), 65536), whole
@@ -914,7 +920,7 @@ class FontFace:
 
     def _realized(self, size, missing_glyph, underline, strikeout):
         units, whole = self.units_per_em, size.whole
-        across, down = self._scales(size.height, size.width, size.whole)
+        across, down = self._scales(size)
         stretched = across != down
         slant = self.simulated_slant
         if stretched and not self.truetype:
@@ -954,7 +960,11 @@ class FontFace:
                 f"Cannot realize font {self.family!r} at {size.height} pixels: {error}"
             ) from error
         ascent, descent = self._cell(size)
-        fitted = (across, 0, 0, -down) if self.rounds_scales and not size.escapement else size.fitted_matrix
+        fitted = (
+            (across, 0, 0, -down)
+            if self.rounds_scales and not (size.escapement or size.proportional)
+            else size.fitted_matrix
+        )
         scan_masks = plain_masks = turned_masks = strike = None
         if not size.escapement:
             if not size.smoothing and not self.hinted:
@@ -1027,7 +1037,7 @@ class FontFace:
             # Below the baseline halves go up, but only those that single precision leaves exact.
             descent = -rounded(Fraction(float32(-self.descent * float32(scale))))
             return height - descent, descent
-        ascent, bottom = self.device_metrics.get(size.whole, cell)
+        ascent, bottom = cell if size.proportional else self.device_metrics.get(size.whole, cell)
         return ascent, -bottom
 
     def _background_cell(self, size, cell):
