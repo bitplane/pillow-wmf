@@ -9,6 +9,7 @@ from pillow_wmf import FontFace
 from pillow_wmf.font_queries import controls_scan, deciding
 from pillow_wmf.freetype_face import dropout_control
 from pillow_wmf.outline_scan import covered_runs, scan_contours, scan_outline, smoothed_mask
+from pillow_wmf.postscript_scan import ScanRules
 from pillow_wmf.smoothing import GRAY_SAMPLES
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -260,7 +261,9 @@ def test_the_nearest_pixel_of_a_postscript_stroke_can_be_beside_the_centres_it_r
     """A stem that ends before the centres of the next column, and is nearer to those of the one before."""
     stem = [(225, 20), (286, 20), (286, 300), (225, 300)]
     assert scan_outline([stem], closed=True, smart=True) == {(4, row) for row in range(5)}
-    assert scan_outline([stem], closed=True, postscript=True) == {(3, row) for row in range(5)}
+    assert scan_outline([stem], closed=True, postscript=ScanRules((0.02, 0.02), 1000, (None, None), True)) == {
+        (3, row) for row in range(5)
+    }
 
 
 def test_a_stroke_that_reaches_the_next_line_has_no_tip_there():
@@ -330,3 +333,12 @@ def test_control_points_off_an_outline_can_reach_a_column_that_its_curves_miss()
     assert scan_outline(list(contours), closed=True, stubs=False) == {(1, row) for row in range(6)}
     moved = scan_outline(contours.moved(64), closed=True, stubs=False)
     assert moved == {(1, row) for row in range(1, 5)}
+
+
+def test_postscript_parts_that_overlap_are_filled_where_windows_leaves_holes():
+    """Windows does so in GDI and in GDI+, unless the font is variable. We do in GDI+ only."""
+    bars = [[(0, 64), (192, 64), (192, 128), (0, 128)], [(64, 0), (128, 0), (128, 192), (64, 192)]]
+    rules = ScanRules((0.02, 0.02), 1000, (None, None), aligned=True)
+    cross = {(1, 0), (0, 1), (1, 1), (2, 1), (1, 2)}
+    assert scan_outline(bars, closed=True, postscript=rules) == cross
+    assert scan_outline(bars, closed=True, postscript=rules._replace(holes=True)) == cross - {(1, 1)}

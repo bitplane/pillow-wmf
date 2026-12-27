@@ -13,6 +13,8 @@ import struct
 
 from cff_font import FAMILY as PLAIN
 from emf_feature_fixtures import ext_text_w
+from letters_font import FAMILY as LETTERS
+from letters_font import LETTERS as ALL
 from style_font import CURVED, DRAWN, DRAWN_BENT, SEPARATE, WEIGHTS
 
 from pillow_wmf.emf import Metafile, fixed, variable
@@ -138,6 +140,8 @@ def cases():
     yield "emf-text-separate-files", separate_files()
     yield "emf-text-gray-styles", gray_styles()
     yield "emf-text-broken-ems", broken_ems()
+    yield "emf-text-letters", small_letters()
+    yield "emf-text-letters-turned", turned_letters()
 
 
 def named_styles():
@@ -248,6 +252,35 @@ def gray_styles():
     fonts += [(DRAWN, {"weight": 700, "italic": 1}), (fonts[0][0], {"weight": 700})]
     fonts += [(DRAWN, {"weight": 700, "height": height}) for height in (-9, -17)]
     return sheet(((family, {"quality": 4} | fields, "AB") for family, fields in fonts), 12, (32, 21), (128, 128))
+
+
+def small_letters():
+    """Letters without hints at sizes where Windows opens their gaps: 6.5 to 17.5 pixels an em, and just beyond."""
+    lines = [(em, 3, ALL) for em in (7, 8, 9, 10, 11)]
+    lines += (13, 3, ALL[:11]), (13, 3, ALL[11:]), (17, 3, ALL[4:14]), (9, 4, ALL), (18, 3, "K<neb2o5R%")
+    return texts((2, sum(em * 21 // 20 + 1 for em, *_ in lines[:i]), *line, 0) for i, line in enumerate(lines))
+
+
+def turned_letters():
+    """The same turned by quarters and by less, where gaps stay closed, and smoothed ones, whose curves are cut as if
+    they stood upright."""
+    cells = (
+        *((2, 126, 10, 3, ALL, 900), (15, 126, 12, 3, ALL[8:], 900), (30, 126, 19, 4, "AK<neb2o5R", 900)),
+        *((126, 13, 12, 3, ALL[:14], 1800), (126, 33, 18, 4, "neb2o5R%", 1800)),
+        *((68, 40, 11, 3, ALL[9:], 2700), (92, 40, 19, 4, "eb2o5R@", 2700)),
+        *((94, 98, 12, 3, "e2R%", 3150), (96, 126, 14, 3, "A5@", 450)),
+    )
+    return texts(cells)
+
+
+def texts(cells):
+    """An EMF of texts of letters: (x, y, em, quality, text, tenths of a degree)."""
+    records = [fixed.SetBkMode(1)]
+    for index, (x, y, em, quality, string, angle) in enumerate(cells, 1):
+        fields = {"face": LETTERS, "weight": 400, "quality": quality, "escapement": angle, "orientation": angle}
+        records += variable.ExtCreateFontIndirectW(index, logfont(fields, em), extension()), fixed.SelectObject(index)
+        records.append(ext_text_w(None, x, y, string))
+    return picture(records, (128, 128))
 
 
 def broken_ems():

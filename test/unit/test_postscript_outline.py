@@ -94,12 +94,13 @@ def test_unsmoothed_stems_are_scanned_where_they_lie(left, right, expected):
     assert columns(levels(face, em=10, quality=3)) == expected
 
 
-# A stem of 1.4 pixels loses the pixel whose centre is .05 inside its edge, one of 1.6 doesn't, nor does a font that
-# states none. What loses all keeps its middle, and what is along the level edges stays.
+# Where a font's stems are 1.4 pixels wide, upright edges take .11 of a pixel, and .07 where they are 1.1 wide. Those of
+# 1.6 take nothing, nor do those of a font that states none. What loses all keeps its middle, and what is along the level edges stays.
 @pytest.mark.parametrize(
     ("private", "left", "right", "expected"),
     [
-        ({"StdVW": 140}, 145, 460, (2, 5)),
+        ({"StdVW": 140}, 145, 460, (2, 4)),
+        ({"StdVW": 110}, 145, 460, (2, 5)),
         ({"StdVW": 160}, 145, 460, (1, 5)),
         ({}, 145, 460, (1, 5)),
         ({"StdHW": 140}, 100, 455, (1, 4)),
@@ -267,8 +268,11 @@ def test_standard_stem_of_a_private_dictionary(private, stem):
 def test_standard_stems_by_glyph():
     stems = StandardStems((80, 20), (0, 1, 7))
     assert [stems[glyph] for glyph in range(4)] == [80, 20, STANDARD_STEM, 80]
-    read = StandardStems._stated([SimpleNamespace(StdVW=80, StdHW=60), SimpleNamespace(StdVW=20, StdHW=60)], (0, 1))
-    assert [read.widest(glyph) for glyph in range(2)] == [80, 60]
+    # A dictionary without a standard width goes by its least usual one.
+    dictionaries = SimpleNamespace(StdVW=80, StdHW=60), SimpleNamespace(StemSnapV=[30, 20], StdHW=[60, 2])
+    read = StandardStems._stated(dictionaries, (0, 1))
+    assert [read.stated(glyph) for glyph in range(2)] == [(80, 60), (20, 60)]
+    assert [read[glyph] for glyph in range(2)] == [80, 60]
 
 
 def test_standard_stems_that_cannot_be_read_are_the_usual_ones():

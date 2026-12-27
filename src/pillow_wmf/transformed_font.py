@@ -43,7 +43,8 @@ from .outline_scan import (
     smoothed_mask,
     spread,
 )
-from .postscript_outline import covering_samples, loses_edges, paints_touched, postscript_contours, whole_advance
+from .postscript_outline import covering_samples, paints_touched, postscript_contours, whole_advance
+from .postscript_scan import ScanRules
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
 
@@ -493,12 +494,8 @@ class TransformedFont(OutlineFont):
         a, _, c, _ = self.matrix
         return covering_samples(self.standard_stems[index], hypot(a, c))
 
-    def _dropout_control(self, index):
-        control = super()._dropout_control(index)
-        if self.postscript and not self.smoothing:
-            a, _, c, _ = self.matrix
-            control["thin"] = loses_edges(self.standard_stems.widest(index), hypot(a, c))
-        return control
+    def _scan_rules(self, index):
+        return ScanRules.through(self.matrix, self.units_per_em, self.standard_stems.stated(index))
 
     def _smeared(self) -> bool:
         """The scaler emboldens the finished bitmap along the device axes, and that of PostScript outlines always."""
@@ -1010,8 +1007,9 @@ class TransformedFont(OutlineFont):
         a, b, c, d = self.unit_matrix_entries()
         if not b and not c:
             up, down = self.vertical(self.ascent), self.vertical(-self.descent)
-            if (cell := self._device_cell()) is not None:
-                # The device metrics give the cell at the whole pixel em.
+            cell = self._postscript_cell(b, d) if self.postscript else self._device_cell()
+            if cell is not None:
+                # In whole pixels, by the outlines' driver or by the device metrics at the whole pixel em.
                 sign = 1 if self.matrix[3] > 0 else -1
                 up, down = (0, 16 * sign * cell[0]), (0, -16 * sign * cell[1])
             side = (0.0, 1.0 if d > 0 else -1.0)
@@ -1037,10 +1035,7 @@ class TransformedFont(OutlineFont):
         ascent, descent = ((15 - top) >> 4) * 16, ((bottom + 15) >> 4) * 16
         if self.postscript:
             # These keep their upright cell.
-            sides = (value * self.units_per_em for value in (b, d))
-            ascent, descent = (
-                16 * pixels for pixels in postscript_cell(self.ascent, self.descent, self.units_per_em, *sides)
-            )
+            ascent, descent = (16 * pixels for pixels in self._postscript_cell(b, d))
         return Frame(
             base,
             side,
@@ -1050,6 +1045,11 @@ class TransformedFont(OutlineFont):
             tuple(half_away(float32(ascent * value)) for value in side),
             tuple(half_away(float32(-descent * value)) for value in side),
         )
+
+    def _postscript_cell(self, across, down):
+        """The whole pixel ascent and descent of a font with PostScript outlines, by its side vector a unit."""
+        sides = (value * self.units_per_em for value in (across, down))
+        return postscript_cell(self.ascent, self.descent, self.units_per_em, *sides)
 
     def offset(self, units: int) -> tuple[int, int]:
         """A notional vertical offset (y up) as whole device pixels, as the driver places decorations."""

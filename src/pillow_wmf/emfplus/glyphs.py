@@ -30,7 +30,8 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
-from ..postscript_outline import LARGE, PlainOutline, bent_lines, reaches_a_row, stem_darkening
+from ..postscript_outline import LARGE, PlainOutline, bent_lines, stem_darkening
+from ..postscript_scan import ScanRules
 from ..stem_hints import StemHints
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
@@ -175,8 +176,6 @@ def _extent(contours) -> tuple[tuple[int, int], tuple[int, int]]:
 
 # Parts of a 64th of a sample in which bold outlines are moved.
 FINER = 256
-# As many 64ths of a sample as decide about centres on edges, and nothing else.
-NUDGE = Fraction(1, 1024)
 
 # How much bolder PostScript letters get at an angle, and upwards if they are slanted, in thousandths of the em. Found by
 # measuring.
@@ -558,7 +557,8 @@ class GlyphSource(OutlineFont):
 
     def _lines(self, contour):
         """A contour in 64ths of samples, y down, with lines for its cubic arcs."""
-        return bent_lines(contour, self._pixels_up() * self.smoothing.down)
+        xx, xy, yx, yy = self._leaned()
+        return bent_lines(contour, self._pixels_up() * self.smoothing.down, (xx, yx, -xy, -yy))
 
     def _exact(self, index: int) -> PlainOutline | None:
         """The outline of a PostScript glyph, in 26.6 pixels that are not rounded, with its stems moved."""
@@ -651,6 +651,13 @@ class GlyphSource(OutlineFont):
         _, contours, _ = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 
+    def _scan_rules(self, index):
+        (xx, xy, yx, yy), (across, down) = self._leaned(), self.smoothing.samples
+        unit = self.units_per_em << 16
+        matrix = xx * across / unit, yx * across / unit, xy * down / unit, yy * down / unit
+        stems = self.standard_stems
+        return ScanRules.through(matrix, self.units_per_em, stems.stated(index), plus=True, holes=not stems.overlapping)
+
     def _covered(self, index: int, contours) -> set[tuple[int, int]]:
         """The samples that a glyph covers, from its ``_sample_contours``.
 
@@ -658,22 +665,15 @@ class GlyphSource(OutlineFont):
         in a bitmap with room for the points off the outline's curves.
         """
         points = [point for contour in contours for point, _ in contour]
-        by_centres = self.postscript and not self._touched()
-        if by_centres:
-            contours = [contour for contour in contours if reaches_a_row([y for (_, y), _ in contour], 1 / 64)]
         arcs = [contour for contour in map(turning_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        if by_centres and not self.embolden:
-            # A sample whose centre is on an edge is covered if the inside is to its left, or below a level edge.
-            arcs = [[(x + NUDGE, y - NUDGE / 2, *rest) for x, y, *rest in contour] for contour in arcs]
         # Two of GDI+'s own pictures have wide arcs whose crossings are not those that halving finds.
         return scan_outline(
             arcs,
             closed=self._closed(),
             points=points,
             halved=False,
-            alternate=by_centres,
             **self._dropout_control(index),
         )
 

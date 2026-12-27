@@ -98,6 +98,8 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
+from letters_font import FAMILY as LETTERS
+from letters_font import LETTERS as ALL
 from stem_font import FAMILY as BARS
 from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
@@ -1925,6 +1927,17 @@ def postscript_smooth(sheet):
         y += max(sizes) * 6 // 5 + 1
 
 
+def postscript_letters(sheet):
+    """Small letters with PostScript outlines, whose gaps Windows opens where they aren't smoothed."""
+    sheet.hint(UNFITTED)
+    y = 1
+    for size, text in ((7, ALL), (8, ALL), (9, ALL), (10, ALL), (12, ALL[:12]), (12, ALL[12:]), (15, ALL[4:14])):
+        sheet.string(text, (1, y, 0, 0), float(size), family=LETTERS, **TIGHT)
+        y += size * 5 // 4 + 1
+    sheet.hint(SMOOTH)
+    sheet.string(ALL, (1, y, 0, 0), 9.0, family=LETTERS, **TIGHT)
+
+
 def postscript_hints(sheet):
     """Letters with PostScript outlines whose stems have hints, and round ones, in each kind of smoothing."""
     lines = (
@@ -2992,6 +3005,7 @@ SHEETS = {
     "thai": thai,
     "lao": lao,
     "postscript-hints": postscript_hints,
+    "postscript-letters": postscript_letters,
     "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,
     "indic": indic,

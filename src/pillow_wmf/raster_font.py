@@ -44,11 +44,11 @@ from .outline_scan import (
 from .postscript_outline import (
     PlainOutline,
     covering_samples,
-    loses_edges,
     paints_touched,
     postscript_contours,
     whole_advance,
 )
+from .postscript_scan import ScanRules
 from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import most_pixels
@@ -446,8 +446,6 @@ class RasterFont(RealizedFont):
         if self.smoothing:
             return self._smoothed(index, samples, ppem, max_pixels, repeats)()
         control = self._scan_control(index, ppem, max_pixels)
-        if self.postscript:
-            control["thin"] = loses_edges(self.standard_stems.widest(index), self.advance_fixed)
         contours, (right, down) = samples or (device_contours(slot.outline), (0, 0))
         covered = scan_outline(
             contours, closed=True, oriented=not self.postscript, room=(sign(right), sign(down)), **control
@@ -470,7 +468,10 @@ class RasterFont(RealizedFont):
         across, italic = self.font.size.x_ppem, self.synthetic_italic
         stretched = italic or not self.square_em
         if self.postscript:
-            return {"postscript": True, "touched": self._touched(ppem)}
+            matrix = self.advance_fixed, 0, 0, -Fraction(self.font.size.y_scale, 0x400000)
+            stems = self.standard_stems.stated(index)
+            rules = ScanRules.through(matrix, self.font.units_per_EM, stems)
+            return {"postscript": rules, "touched": self._touched(ppem)}
         return dropout_control(source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched)
 
     def _smoothed(self, index, samples, ppem, max_pixels, repeats):

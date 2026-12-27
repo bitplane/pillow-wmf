@@ -11,6 +11,7 @@ FontTools is a development dependency; tests use the committed OTF.
 """
 
 from io import BytesIO
+from math import floor
 from pathlib import Path
 
 FAMILY = "Pillow WMF CFF"
@@ -52,39 +53,50 @@ def _ring(pen):
     pen.closePath()
 
 
+def _polygons(points):
+    def draw(pen):
+        for polygon in points:
+            pen.moveTo(polygon[0])
+            for point in polygon[1:]:
+                pen.lineTo(point)
+            pen.closePath()
+
+    return draw
+
+
 def font_bytes(family=FAMILY, private=None):
+    glyphs = {
+        ".notdef": _polygons([((0, 0), (400, 0), (400, 500), (0, 500))]),
+        "space": _polygons([]),
+        **{name: _ring if name == "C" else _polygons(POLYGONS[name]) for name in "ABCDEF"},
+    }
+    return built(family, glyphs, ADVANCES, private, gray=bool(private))
+
+
+def built(family, glyphs, advances, private=None, *, gray=False):
+    """A font of ``glyphs``, by functions that draw them with a pen, that can want ``gray`` text at all sizes."""
     from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.boundsPen import BoundsPen
     from fontTools.pens.t2CharStringPen import T2CharStringPen
     from fontTools.ttLib import newTable
 
-    order = [".notdef", "space", "A", "B", "C", "D", "E", "F"]
+    order = list(glyphs)
     builder = FontBuilder(1000, isTTF=False)
     builder.setupGlyphOrder(order)
     builder.setupCharacterMap({32: "space", **{ord(name): name for name in order[2:]}})
     charstrings, bearings = {}, {}
-    for name in order:
-        pen = T2CharStringPen(ADVANCES[name], None)
-        if name == ".notdef":
-            polygons = [((0, 0), (400, 0), (400, 500), (0, 500))]
-        else:
-            polygons = POLYGONS.get(name, [])
-        for points in polygons:
-            pen.moveTo(points[0])
-            for point in points[1:]:
-                pen.lineTo(point)
-            pen.closePath()
-        if name == "C":
-            _ring(pen)
-        charstrings[name] = pen.getCharString()
-        xs = [x for points in polygons for x, _ in points] or ([20] if name == "C" else [0])
-        bearings[name] = min(xs)
+    for name, draw in glyphs.items():
+        pen, bounds = T2CharStringPen(advances[name], None), BoundsPen(None)
+        draw(pen)
+        draw(bounds)
+        charstrings[name], bearings[name] = pen.getCharString(), floor((bounds.bounds or (0,))[0])
     builder.setupCFF(
         f"{family.replace(' ', '')}-Regular",
         {"FullName": family, "FamilyName": family, "Weight": "Regular"},
         charstrings,
         private or {},
     )
-    builder.setupHorizontalMetrics({name: (ADVANCES[name], bearings[name]) for name in order})
+    builder.setupHorizontalMetrics({name: (advances[name], bearings[name]) for name in order})
     builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=100)
     builder.setupNameTable(
         {
@@ -110,7 +122,7 @@ def font_bytes(family=FAMILY, private=None):
         ulCodePageRange2=0,
     )
     builder.setupPost()
-    if private:
+    if gray:
         builder.font["gasp"] = gasp = newTable("gasp")
         gasp.version, gasp.gaspRange = 1, {0xFFFF: 0xF}
     builder.font["head"].created = builder.font["head"].modified = 3786912000
