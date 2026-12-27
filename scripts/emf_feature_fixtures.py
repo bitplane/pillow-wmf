@@ -10,6 +10,7 @@ import math
 import runpy
 import struct
 from pathlib import Path
+from random import Random
 
 import far_box_fixtures
 import far_clip_fixtures
@@ -20,6 +21,7 @@ from emf_drawing import EXTENTS, Drawing
 from kerning_font import DELETED, VIRAMAS
 from verbatim_recorder import EagerRecorder as Recorder
 
+from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, system, text, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.mapping import ReferenceDevice
@@ -622,6 +624,126 @@ def top_down(dib):
     info, bits = dib
     height = struct.unpack_from("<i", info, 8)[0]
     return info[:8] + struct.pack("<i", -height) + info[12:], bits
+
+
+def combined_samples(d):
+    """Reductions that combine samples, of StretchDIBits, StretchBlt and MaskBlt records with sources of all depths."""
+    transfer_background(d)
+    d.brush(BS_SOLID, 0x3078F0)
+    mask = mono_dib(17, 13, lambda x, y: (x // 4 + y // 5) % 2, ((0, 0, 0), (255, 255, 255)))
+    for index, depth in enumerate((1, 1, 4, 8, 16)):
+        source = _noise_dib(depth, table=None if index else ((255, 255, 255), (0, 0, 0)))
+        for half, mode in enumerate((1, 2)):
+            d.add(fixed.SetStretchBltMode(mode))
+            for column, (cls, rop) in enumerate(
+                (
+                    *((bitmaps.StretchDIBits, rop) for rop in (SRCCOPY, SRCAND, SRCPAINT, SRCINVERT)),
+                    *((bitmaps.StretchBlt, rop) for rop in (SRCCOPY, SRCAND, SRCPAINT, SRCINVERT)),
+                    (bitmaps.MaskBlt, 0xAACC0020),
+                    (bitmaps.MaskBlt, 0x88EE0086),
+                )
+            ):
+                x, y = d.u(2 + 12 * column), d.u(2 + 25 * index + 12 * half)
+                area = {"x": x, "y": y, "width": d.u(10), "height": d.u(10), "src_x": 1, "src_y": 1, "rop": rop}
+                if cls is bitmaps.MaskBlt:
+                    fields, data = source_fields(cls, (*source, *mask))
+                    area |= {"x": 0, "y": 0, "width": 15, "height": 11}
+                    scale = d.u(10) / 15, 0.0, 0.0, d.u(10) / 11, float(x), float(y)
+                    d.add(fixed.SaveDC(), fixed.SetWorldTransform(*scale), cls(**fields | area, data=data))
+                    d.add(fixed.RestoreDC(-1))
+                elif cls is bitmaps.StretchBlt:
+                    fields, data = source_fields(cls, source)
+                    d.add(cls(**fields | area | {"src_width": 15, "src_height": 11}, data=data))
+                else:
+                    _stretch_dib_rop(
+                        d, (2 + 12 * column, 2 + 25 * index + 12 * half, 10, 10), source, rop, (1, 1, 15, 11)
+                    )
+
+
+def _noise_dib(depth, across=17, down=13, table=None):
+    """A bottom-up DIB of samples without any order, split into (BitmapInfo, bits)."""
+    random = Random(depth)
+    colors = [tuple(random.randrange(256) for _ in range(3)) for _ in range(1 << depth if depth < 16 else 0)]
+    samples = [random.randrange(1 << min(depth, 15)) for _ in range(across * down)]
+    dib = encode_dib(across, down, samples, depth=depth, colors=table or colors).data
+    return dib[: 40 + 4 * len(colors)], dib[40 + 4 * len(colors) :]
+
+
+def samples_outside(d):
+    """Sources of all depths that a stretch reads past the edges of, by StretchDIBits and StretchBlt records."""
+    transfer_background(d)
+    for index, (depth, cls) in enumerate(itertools.product((1, 4, 8, 16), (bitmaps.StretchDIBits, bitmaps.StretchBlt))):
+        source = _noise_dib(depth)
+        modes = (1, SRCCOPY), (1, SRCAND), (2, SRCPAINT), (3, SRCINVERT), (4, SRCCOPY), (4, SRCINVERT)
+        for half, crop in enumerate(((-4, -3, 25, 19), (-1, -2, 6, 5))):
+            for column, (mode, rop) in enumerate(modes):
+                place = 2 + 10 * (column + 6 * half), 2 + 15 * index, 9, 12
+                d.add(fixed.SetStretchBltMode(mode))
+                if cls is bitmaps.StretchDIBits:
+                    _stretch_dib_rop(d, place, source, rop, crop)
+                    continue
+                fields, data = source_fields(cls, source)
+                names = "x", "y", "width", "height", "src_x", "src_y", "src_width", "src_height"
+                area = dict(zip(names, (*map(d.u, place), *crop), strict=True))
+                d.add(cls(**fields | area | {"rop": rop}, data=data))
+
+
+def scaled_masks(d):
+    """MaskBlt and PlgBlt records smaller and larger than their source and mask, in every stretch mode."""
+    transfer_background(d)
+    mask = _noise_dib(1, 11, 9, ((0, 0, 0), (255, 255, 255)))
+    source = _noise_dib(16, 11, 9)
+    rops = 0xAACC0020, 0xCCAA0029, 0x88EE0086, 0x668800C6, 0xCC660046
+    for row, (mode, size) in enumerate(itertools.product((1, 2, 3, 4), (7, 17))):
+        d.add(fixed.SetStretchBltMode(mode))
+        for column, rop in enumerate(rops):
+            fields, data = source_fields(bitmaps.MaskBlt, (*source, *mask))
+            scale = d.u(size + 5) / 11, 0.0, 0.0, d.u(size - 3) / 9
+            place = float(d.u(2 + 24 * column)), float(d.u(2 + 11 * row + 5 * (row // 2)))
+            d.add(fixed.SaveDC(), fixed.SetWorldTransform(*scale, *place))
+            d.add(bitmaps.MaskBlt(**fields | {"width": 11, "height": 9, "rop": rop}, data=data), fixed.RestoreDC(-1))
+    left = 2
+    for mode, (width, height) in (
+        (1, (7, 5)),
+        (2, (7, 5)),
+        (3, (7, 5)),
+        (4, (7, 5)),
+        (1, (17, 14)),
+        (4, (17, 14)),
+        (2, (-7, 5)),
+    ):
+        fields, data = source_fields(bitmaps.PlgBlt, (*source, *mask))
+        x = left if width > 0 else left - width - 1
+        fields |= {
+            "x0": d.u(x),
+            "y0": d.u(111),
+            "x1": d.u(x + width),
+            "y1": d.u(111),
+            "x2": d.u(x),
+            "y2": d.u(111 + height),
+        }
+        d.add(fixed.SetStretchBltMode(mode))
+        d.add(bitmaps.PlgBlt(**fields | {"src_width": 11, "src_height": 9}, data=data))
+        left += abs(width) + 2
+
+
+def mirrored_letters(d):
+    """A letter for each way that a page and the scales of its record mirror text, on an uneven and a narrow page.
+
+    The font has a VDMX table, by which upright letters get a whole number of pixels per em.
+    """
+    signs = ((1, 1), (1, -1), (-1, 1), (-1, -1))
+    d.add(fixed.SetMapMode(8), fixed.SetWindowExtEx(128, 128), fixed.SetBkMode(TRANSPARENT))
+    for column, ((across, down), height) in enumerate((((124, 128), 27), ((92, 128), 21))):
+        for row, page in enumerate(signs):
+            d.add(fixed.SetViewportExtEx(across * page[0], down * page[1]))
+            text_font(d, height - row % 2, "Pillow WMF Device Metrics", weight=400)
+            for number, record in enumerate(signs):
+                left, up = (one * other < 0 for one, other in zip(page, record, strict=True))
+                x, y = 64 * column + 16 * number, 32 * row
+                d.add(fixed.SetViewportOrgEx(x + (15 if left else 1), y + (30 if up else 1)))
+                scales = tuple(scale * sign for scale, sign in zip(TEXT_SCALES, record, strict=True))
+                d.add(ext_text_w(d, 0, 0, "A", scales=scales))
 
 
 def partial_mask_blts(d):
@@ -1600,6 +1722,41 @@ def lines_after_arcs(d):
         d.add(fixed.SaveDC(), *before, fixed.SelectObject(STOCK | 8), leave, *change)
         d.pen(PS_SOLID, 1, (0x000080, 0x800000, 0x008000, 0x800080)[index % 4])
         d.add(fixed.LineTo(*end), fixed.RestoreDC(-1))
+
+
+def region_frames(d):
+    """Frames of regions with a hole, with parts that touch at a corner and with a gap that vanishes, on many pages."""
+    shapes = (
+        ((0, 0, 30, 9), (0, 9, 9, 21), (18, 9, 30, 21), (0, 21, 30, 30)),
+        ((0, 0, 12, 12), (12, 12, 24, 24), (20, 24, 30, 30)),
+        ((0, 0, 14, 18), (15, 0, 30, 18), (0, 18, 30, 30)),
+        ((0, 0, 8, 30), (12, 0, 30, 10), (12, 10, 20, 30), (24, 14, 30, 30)),
+    )
+    d.brush(BS_SOLID, 0xF0E0C0)
+    d.add(fixed.CreateBrushIndirect(2, BS_SOLID, 0xA04020, 0))
+    d.add(fixed.SetMapMode(8), fixed.SetWindowExtEx(30, 30))
+    turn = 0.8, 0.45, -0.45, 0.8
+    pages = (
+        ((24, 24), (1, 1), None),
+        ((-24, 24), (1, 1), None),
+        ((24, -24), (3, 2), None),
+        ((-24, -24), (2, 5), None),
+        ((15, 24), (5, 7), None),
+        ((-9, 24), (9, 3), None),
+        ((24, 9), (12, 1), None),
+        ((24, 24), (3, 5), turn),
+        ((24, 12), (2, 4), turn),
+        ((-24, 20), (4, 2), turn),
+    )
+    for index, ((across, down), (width, height), world) in enumerate(pages):
+        for row, shape in enumerate(shapes[:2] if index % 2 else shapes[2:]):
+            x, y = 2 + 25 * (index % 5), 2 + 25 * (row + 2 * (index // 5))
+            corner = x + (24 if across < 0 else 0), y + (24 if down < 0 else 0)
+            d.add(fixed.SetViewportOrgEx(*map(d.u, corner)), fixed.SetViewportExtEx(d.u(across), d.u(down)))
+            d.add(fixed.SetWorldTransform(*(world or (1.0, 0.0, 0.0, 1.0)), 9.0 if world else 0.0, 0.0))
+            region = region_data(shape)
+            d.add(variable.PaintRgn(bounds=(0, 0, 0, 0), region=region))
+            d.add(variable.FrameRgn(bounds=(0, 0, 0, 0), brush=2, width=width, height=height, region=region))
 
 
 def deleted_while_selected(d):
@@ -4461,6 +4618,11 @@ FEATURES = (
     ("lines-from-the-start", lines_from_the_start, (128,)),
     ("lines-after-arcs", lines_after_arcs, (128, 171)),
     ("turned-figures", turned_figures, (128,)),
+    ("region-frames", region_frames, (128, 51)),
+    ("combined-samples", combined_samples, (128, 51)),
+    ("samples-outside", samples_outside, (128, 51)),
+    ("scaled-masks", scaled_masks, (128, 51)),
+    ("mirrored-letters", mirrored_letters, (128,)),
     ("deleted-while-selected", deleted_while_selected, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),

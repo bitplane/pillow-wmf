@@ -6,14 +6,15 @@ same support-vertex sweep, independent of its slope or the mapping scale.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from fractions import Fraction
 from math import floor, hypot
 
 from .budget import charge_geometry_points
+from .constants import GM_ADVANCED
 from .gdi_math import circle_control
 from .geometry import Point, flatten_cubic
-from .mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, fixed, round_half_away
+from .mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping, fixed, round_half_away
 from .numeric import float32, int32
 
 # Native circular pen silhouettes, in half-pixel units. Only one half is
@@ -322,45 +323,8 @@ def frame_pen(mapping, width, height):
         m11, m12 = float32(ratio * m11), float32(ratio * m12)
     else:
         m21, m22 = float32(ratio * m21), float32(ratio * m22)
-    return 2 * max(width, height), replace(mapping, world=(m11, m12, m21, m22, dx, dy))
-
-
-def frame_footprint(width, height, scale_x, scale_y):
-    """Rectangular frame support realized through GDI's geometric pen."""
-    width, height = wrapped_frame(width, height)
-    if not width or not height:
-        return 0, 0
-
-    radius = max(width, height)
-    scale_x = float32(float32(width / radius) * float32(scale_x))
-    scale_y = float32(float32(height / radius) * float32(scale_y))
-    pen = realize_pen(2 * radius, scale_x, scale_y, geometric=True)
-    half = pen.vertices[: len(pen.vertices) // 2]
-    extreme = min if half[0][0] >= 0 else max
-    vertical_index = extreme(range(len(half)), key=lambda index: half[index][1])
-    indices = (0, vertical_index)
-    supports = []
-    for axis, index in enumerate(indices):
-        for step in range(1, len(pen.vertices)):
-            adjacent = (index + step) % len(pen.vertices)
-            if pen.vertices[adjacent] != pen.vertices[index]:
-                break
-        else:
-            return 0, 0
-        value = pen.vertices[index][axis]
-        delta = value - pen.vertices[adjacent][axis]
-        # The native normal/pen-edge intersection rounds its midpoint and
-        # interpolation separately. An odd positive edge delta consequently
-        # advances the endpoint by one fixed unit.
-        value = value - (delta >> 1) + (1 if delta >= 0 else -1) * ((abs(delta) + 1) // 2)
-        supports.append(Fraction(abs(_body(value, miter=axis == 0)), 16))
-    return tuple(supports)
-
-
-def _body(value, *, miter=False):
-    # Direct GDI mitered frames own horizontal half-step ties inward;
-    # other support coordinates own them outward on the half-pixel grid.
-    return (1 if value >= 0 else -1) * ((abs(value) + (3 if miter else 4)) // 8) * 8
+    pixels = Mapping.pixels(graphics_mode=GM_ADVANCED, world=(m11, m12, m21, m22, dx, dy))
+    return 2 * max(width, height), pixels
 
 
 def _inside_diamond(x: int, y: int, dx: int, dy: int, radius: int = 8) -> bool:

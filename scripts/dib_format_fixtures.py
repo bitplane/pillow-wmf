@@ -1,6 +1,7 @@
 """DIB format probes: shared transfers, colour tables, masks, bands and brushes."""
 
 from itertools import product
+from random import Random
 from struct import pack_into
 
 from verbatim_recorder import EagerRecorder as Recorder
@@ -29,6 +30,7 @@ def formats():
 
 
 def cases():
+    yield from combined_cases()
     yield from rle_clip_cases()
     yield from conversion_cases()
     for name, header, depth, masks, rle in formats():
@@ -166,6 +168,42 @@ def rle_transfer_cases():
                     recorder.set_dib_to_device(x, y, 12, 4, sx, sy, 0, 4, 0, source)
                 recorder.restore_dc(-1)
         yield f"dib-rle4-transfer-boundaries-{operation}", recorder
+
+
+def combined_cases():
+    """Reductions that combine samples: of a copy the colours, of other operations the indices."""
+    for depth, rle in ((1, False), (4, False), (8, False), (16, False), (8, True)):
+        random = Random(depth)
+        colors = tuple(tuple(random.randrange(256) for _ in range(3)) for _ in range(1 << depth if depth < 16 else 0))
+        samples = [random.randrange(1 << min(depth, 15)) for _ in range(17 * 13)]
+        # Black and white the other way round, where a mask loses other pixels than its colours would.
+        table = ((255, 255, 255), (0, 0, 0)) if depth == 1 else colors
+        source = encode_dib(17, 13, samples, depth=depth, colors=table, rle=rle)
+        r = Recorder()
+        r.select_object(r.create_pen(5, 0, 0))
+        r.select_object(r.create_brush(0, 0x5AC83C, 0))
+        r.rectangle(0, 0, 128, 128)
+        r.select_object(r.create_brush(0, 0x3078F0, 0))
+        operations = (
+            0xCC0020,
+            0x8800C6,
+            0xEE0086,
+            0x660046,
+            0x330008,
+            0x440328,
+            0xBB0226,
+            0xC000CA,
+            0xFB0A09,
+            0x5A0049,
+        )
+        for column, rop in enumerate(operations):
+            for row, (mode, name) in enumerate(product((1, 2), ("dib_stretch_blt", "stretch_dib"))):
+                r.set_stretch_mode(mode)
+                x, y = 2 + 12 * column, 2 + 30 * row
+                for place, size in (((x, y), (10, 9)), ((x + 9, y + 22), (-10, -9))):
+                    area = (*place, *size, 1, 1, 15, 11, rop)
+                    getattr(r, name)(*area, *((0,) if name == "stretch_dib" else ()), source)
+        yield f"dib-combined-{'rle' if rle else ''}{depth}", r
 
 
 def conversion_cases():
