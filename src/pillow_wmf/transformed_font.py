@@ -8,7 +8,6 @@ from collections.abc import Callable
 from ctypes import byref
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from itertools import batched
 from math import ceil, floor, hypot, inf, isfinite, sqrt
 
 import freetype as ft
@@ -49,11 +48,6 @@ from .postscript_outline import covering_samples, paints_touched, postscript_con
 from .postscript_scan import ScanRules
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
-
-
-def _ahead(edge, direction):
-    """The whole pixel nearest to an edge across text that runs that way: of two as near, the one further along."""
-    return rounded(edge) if direction > 0 else -rounded(-edge)
 
 
 @dataclass(frozen=True)
@@ -363,7 +357,8 @@ class TransformedFont(OutlineFont):
                     lines=lines_per_em(through, self.units_per_em, samples),
                     smoothed=bool(self.smoothing),
                     corner=corner,
-                    level=not c,
+                    # Simulated italic slants the level ones of a glyph on its side.
+                    level=not c and not (self.slant and self._sideways(index)),
                     leaning=bool(b or c or self.slant),
                     slope=0 if self._sideways(index) else slope if a > 0 else -slope,
                 )
@@ -453,34 +448,25 @@ class TransformedFont(OutlineFont):
             top += -(-extent // rows) - rounded_over(extent, rows)
         return (width, height), (left, top), pixels
 
-    def _upright_box(self, index):
-        """The pixels that PostScript outlines along the device axes keep, as ``bitmap_box`` gives them: across the text
-        the whole ones nearest to the font's box, along its height all."""
-        left, bottom, right, top = self.bounds
-        lean = Fraction(self.slant, 0x10000)
-        corners = [(x + lean * y, y) for x in (left, right) for y in (bottom, top)]
-        shift = self._corner(*map(Fraction, self.matrix)) if self._sideways(index) else (0, 0)
-        box = []
-        for (p, q), by in zip(batched(map(Fraction, self._glyph_matrix(index)), 2), shift, strict=True):
-            edges = [p * x + q * y + by for x, y in corners]
-            box.append((_ahead(min(edges), p), _ahead(max(edges), p), inf) if p else (-inf, inf, inf))
-        return box
+    def _outline_box(self, index, *, level):
+        """The pixels that PostScript outlines keep, as ``bitmap_box`` gives them.
 
-    def _slanted_box(self, index):
-        """The pixels that PostScript outlines keep off the axes, as ``bitmap_box`` gives them.
-
-        A glyph is cut at the box of its ink and at that of the font, each as
-        long as they are along the text and as high as the cell in whole
-        pixels, turned, and widened to the whole pixels nearest to its bounds.
+        A glyph is cut at the font's box, as long as it is along the text and as high as the cell in whole pixels, turned
+        and widened to the whole pixels nearest to its bounds. Off the axes it is cut at the same box of its own ink too.
         """
-        a, b, c, d = self.matrix
+        a, _, c, _ = self.matrix
         frame, scale = self.frame(), hypot(a, c)
         left, bottom, right, top = self.bounds
         if self._sideways(index):
             left, right = self.turned.ascent - top, self.turned.ascent - bottom
         boxes = []
-        for first, last in (self._ink_along(index), (left * scale, right * scale)):
-            corners = [(rounded(x), y / 16) for x in (first, last) for y in (-frame.descent, frame.ascent)]
+        for (first, last), lean in (
+            ((left * scale, right * scale), self.slant / 0x10000),
+            *(() if level else ((self._ink_along(index), 0),)),
+        ):
+            corners = [
+                (rounded(x) + lean * y, y) for x in (first, last) for y in (-frame.descent / 16, frame.ascent / 16)
+            ]
             edges = [[x * along + y * up for x, y in corners] for along, up in zip(frame.base, frame.side, strict=True)]
             boxes.append([(rounded(min(axis)), rounded(max(axis))) for axis in edges])
         return [
@@ -494,11 +480,11 @@ class TransformedFont(OutlineFont):
         across, down = Fraction(hypot(a, c)), Fraction(hypot(b, d))
         through, shift = (across, across * Fraction(self.slant, 0x10000), 0, -down), (0, 0)
         if self._sideways(index):
-            through, shift = self.turned.matrix(through), self._corner(across, 0, 0, -down)
+            through, shift = self.turned.matrix(through), self._corner((across, 0, 0, -down))
         with self._lock:
             _, outline = self._loaded_outline(index)
             contours = postscript_contours(
-                outline, through, self.units_per_em, GRAY_SAMPLES if self.smoothing else 1, shift=shift
+                outline, through, self.units_per_em, GRAY_SAMPLES if self.smoothing else 1, shift=shift, thin=True
             )
         ends = [x for contour in contours for x, _ in contour] or [0]
         return min(ends) / 64, max(ends) / 64
@@ -506,11 +492,15 @@ class TransformedFont(OutlineFont):
     def _covering(self, index) -> int | None:
         if not self.postscript:
             return None
-        a, _, c, _ = self.matrix
-        return covering_samples(self.standard_stems[index], hypot(a, c))
+        a, b, c, d = self._driver_matrix(index)
+        # The driver measures stems along the letter's own line, which goes across the text where it lies on its side.
+        return covering_samples(self.standard_stems[index], hypot(b, d) if self._sideways(index) else hypot(a, c))
 
     def _scan_rules(self, index):
-        return ScanRules(self._driver_matrix(index), self.units_per_em, self.standard_stems.stated(index))
+        matrix = self._driver_matrix(index)
+        if self._sideways(index):
+            matrix = self.turned.matrix(matrix)
+        return ScanRules(matrix, self.units_per_em, self.standard_stems.stated(index))
 
     def _smeared(self) -> bool:
         """The scaler emboldens the finished bitmap along the device axes, and that of PostScript outlines always."""
@@ -662,12 +652,12 @@ class TransformedFont(OutlineFont):
         Off the axes every glyph starts at the font's ascent, further on the narrower the angle between the axes is, and
         the sum is rounded instead of its parts. PostScript outlines are not moved by whole pixels.
         """
+        if self.postscript:
+            return self._corner(self.matrix)
         a, b, c, d = map(Fraction, self.matrix)
         level = not (b or c) or not (a or d)
         if level:
             a, b, c, d = map(_fixed, (a, b, c, d))
-        if self.postscript:
-            return self._corner(a, b, c, d)
         descent = self.turned.descent
         if level:
             _, top = self.turned.cell(index)
@@ -682,14 +672,13 @@ class TransformedFont(OutlineFont):
         em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
         return Fraction(em - bold_strength(em), em) if self.embolden and em > 50 else Fraction(1)
 
-    def _corner(self, a, b, c, d) -> tuple:
-        """Where the em of PostScript outlines on their side starts through a matrix.
+    def _corner(self, matrix) -> tuple:
+        """Where the em of PostScript outlines on their side starts through a ``matrix``, held in 16.16.
 
         Simulated italic shears them about the baseline, below which the descent lies.
         """
-        descent = self.turned.descent
-        top = self.turned.ascent - Fraction(self.slant, 0x10000) * descent
-        return a * top - b * descent, c * top - d * descent
+        a, b, c, d = map(_fixed, leaned(matrix, self.slant))
+        return a * self.turned.ascent - b * self.turned.descent, c * self.turned.ascent - d * self.turned.descent
 
     def _cleartype(self) -> bool:
         return self.smoothing == "cleartype"
@@ -789,7 +778,7 @@ class TransformedFont(OutlineFont):
         a, b, c, d = self.matrix
         level = not (b or c) or not (a or d)
         if self.postscript:
-            (low, high, most), rows = self._upright_box(index) if level else self._slanted_box(index)
+            (low, high, most), rows = self._outline_box(index, level=level)
             return (low, high + self._repeats() * self.embolden, most), rows
         box = []
         if self._placed_sideways(index):

@@ -889,9 +889,17 @@ class ScanRules(NamedTuple):
 
     @property
     def turn(self) -> tuple[float, float, float, float]:
-        """By which a pixel's column and row, counted downwards, become places along the line and up in the letter."""
+        """By which a pixel's column and row, counted downwards, become places along the line and up in the letter.
+
+        The driver has all letters stand upright for that: it swaps columns and rows for those on their side, and
+        leaves out that one is upside down or mirrored."""
         a, b, c, d = map(float, self.matrix)
-        return (-d, c, b, -a) if a * d < b * c else (d, -c, -b, a)
+        sideways = not (a and d)
+        if sideways:
+            a, b, c, d = c, d, a, b
+        a, b = (-a, -b) if a < 0 else (a, b)
+        c, d = (-c, -d) if d < 0 else (c, d)
+        return (-b, d, -a, c) if sideways else (d, -b, c, -a)
 
 
 def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:

@@ -1866,6 +1866,38 @@ def postscript_stretched(d):
     _hinted_cells(d, "Pillow WMF Hinted", cells)
 
 
+def postscript_sideways(d):
+    """Letters on their side in a font for Japanese, smoothed or not, slanted, bold and in lines at many angles, whose
+    thin gaps stay open and which are cut at the font's box; and upright ones in slanted lines, of which one lies before
+    where it starts, though the font's metrics say otherwise."""
+    level, up, over, down = ((a, b, -b, a) for a, b in ((1.0, 0.0), (0.0, -1.0), (-1.0, 0.0), (0.0, 1.0)))
+    wide, steep = (0.8660254, -0.5, 0.5, 0.8660254), (0.0174524, -0.9998477, 0.9998477, 0.0174524)
+    aside = "@Pillow WMF Sideways"
+    cells = (
+        (0, 0, 13, 3, "DFHId", level, {}, aside),
+        (66, 0, 13, 4, "CFLd", level, {}, aside),
+        (0, 17, 11, 3, "DHIhk", level, {"italic": 1}, aside),
+        (62, 17, 15, 4, "STFe", level, {"italic": 1}, aside),
+        (0, 34, 10, 4, "FLRe", level, {"italic": 1}, aside),
+        (46, 36, 14, 4, "Fd", level, {"weight": 700}, aside),
+        (0, 128, 14, 3, "DHF", up, {}, aside),
+        (18, 128, 12, 4, "CSF", up, {}, aside),
+        (126, 52, 10, 3, "DHLh", over, {}, aside),
+        (128, 56, 12, 4, "CTd", down, {}, aside),
+        (28, 80, 15, 3, "DHO", wide, {}, aside),
+        (32, 114, 16, 4, "CFd", wide, {}, aside),
+        (114, 72, 11, 3, "0IHi", over, {}, "Pillow WMF Sideways"),
+        (92, 80, 11, 3, "HIi", down, {}, "Pillow WMF Sideways"),
+        (80, 118, 17, 3, "sO", steep, {}, "Pillow WMF Sideways"),
+        (100, 112, 18, 4, "sr", wide, {}, "Pillow WMF Sideways"),
+    )
+    for *cell, family in cells:
+        x, y, em, quality, letters, *style = cell
+        if family == aside:
+            letters = "".join(chr(ord(letter) + 0x4E00) for letter in letters)
+        _hinted_cells(d, family, [(x, y, em, quality, letters, *style)])
+
+
 def _hinted_cells(d, family, cells):
     """Texts of a font, each as (left, top, em, quality, text, matrix, style)."""
     d.add(fixed.SetBkMode(1))
@@ -4781,6 +4813,7 @@ FEATURES = (
     ("postscript-flex", postscript_flex, (128,)),
     ("postscript-forced-bold", postscript_forced_bold, (128,)),
     ("postscript-stretched", postscript_stretched, (128,)),
+    ("postscript-sideways", postscript_sideways, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

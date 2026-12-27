@@ -635,16 +635,15 @@ class OutlineBoxes(_Boxes):
         self._family, self._tag = family, tag
 
     def _measure(self, index):
-        found = self.drawn(index)
-        if found is None:
+        bounds = self.drawn(index)
+        if bounds is None:
             return None
-        bearing, bounds = found
         left, bottom, right, top = (round(value) for value in bounds)
-        return (bearing, bearing + right - left), (bottom, top)
+        return (left, right), (bottom, top)
 
     def drawn(self, index: int, slant: int = 0, bounds=BoundsPen) -> tuple | None:
-        """The left side bearing of a glyph and its bounds with a slant in 16.16, by the pen ``bounds``; None without
-        ink."""
+        """The bounds of a glyph with a slant in 16.16, by the pen ``bounds``, whatever its left side bearing is; None
+        without ink."""
         try:
             return self._drawn(index, slant, bounds)
         except MemoryError:
@@ -655,19 +654,19 @@ class OutlineBoxes(_Boxes):
 
     def _drawn(self, index, slant, bounds):
         with self._outlines.lock:
-            names, glyphs, metrics = self._outlines.read()
+            names, glyphs, _ = self._outlines.read()
             if not 0 <= index < len(names):
                 return None
             name, pen = names[index], bounds(glyphs)
             outline = glyphs.charStrings[name]
             outline.outlineExtractor = OutlineExtractor
             outline.draw(TransformPen(pen, (1, 0, slant / 0x10000, 1, 0, 0)) if slant else pen, glyphs.blender)
-            return None if pen.bounds is None else (metrics[name][1], pen.bounds)
+            return pen.bounds
 
 
 class DesignBoxes(_Boxes):
     """The boxes of PostScript outlines as DirectWrite has them, with a ``slant`` in 16.16: in whole units outwards,
-    around the control points of curves too, whatever the left side bearing is."""
+    around the control points of curves too."""
 
     def __init__(self, outlines: OutlineBoxes, slant: int = 0):
         super().__init__()
@@ -677,7 +676,7 @@ class DesignBoxes(_Boxes):
         drawn = self._outlines.drawn(index, self._slant, ControlBoundsPen)
         if drawn is None:
             return None
-        _, (left, bottom, right, top) = drawn
+        left, bottom, right, top = drawn
         return (floor(left), ceil(right)), (floor(bottom), ceil(top))
 
 
