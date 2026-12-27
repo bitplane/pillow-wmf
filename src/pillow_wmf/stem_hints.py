@@ -231,11 +231,11 @@ class _Points:
         self.path, self._holding, self._at = [], False, (0, 0)
         self.flex = None
 
-    def _add(self, *points):
+    def _add(self, *points, flex=None):
         right, up = self._moved
         for x, y in points:
-            self.points.append(((x + right, y + up), self.stems, self.flex))
-            self.flex = None
+            self.points.append(((x + right, y + up), self.stems, flex))
+            flex = None
         self._at = points[-1]
 
     def _line(self, start, end):
@@ -254,7 +254,8 @@ class _Points:
     def curveTo(self, first, second, point):
         self._line(self._at, first)
         self._line(second, point)
-        self._add(first, second, point)
+        self._add(first, second, point, flex=self.flex)
+        self.flex = None
 
     def closePath(self):
         pass
@@ -446,17 +447,17 @@ class StemHints:
 
         def flexed(place):
             pixels = None if leaning else tuple(Fraction(axis.scale, ONE) for axis, *_ in ways)
-            return _flexed(pen.points[place - 1 : place + 6], moved, pixels, 0 if emf_plus else Fraction(1, 2))
+            return _flexed(pen.points[place - 1 : place + 6], moved, pixels)
 
         return _matched(outline, pen.points, moved, flexed)
 
 
-def _flexed(drawn, moved, pixels, inside):
+def _flexed(drawn, moved, pixels):
     """Where the six points of two shallow curves go, the seams of a hollow serif or stem, by the point before them and
     them; None for the first five where they are drawn as a line.
 
     ``pixels`` are those a unit, or samples, across and up; None in letters that lean, whose curves stay as deep as they
-    are. In GDI stems lie half a pixel ``inside`` the lines that they are rounded to.
+    are.
     """
     (start, stems, _), (_, _, depth), *_ = drawn
     points = [point for point, *_ in drawn[1:]]
@@ -468,8 +469,8 @@ def _flexed(drawn, moved, pixels, inside):
     to, last = moved(flat, drawn[1][1]), places[5]
     way = int(abs(to[0] - places[2][0]) < abs(to[1] - places[2][1]))
     if pixels and places[2][way] != last[way]:
-        pixel = pixels[way]
-        deep = floor(middle[way] - flat[way] + Fraction(1, 2)) * pixel
+        pixel, half = pixels[way], Fraction(1, 2)
+        deep = floor(middle[way] - flat[way] + half) * pixel
         if abs(deep) < Fraction(abs(depth), 100):
             part = abs((to[way] - last[way]) / (places[2][way] - last[way]))
             for place in (places[0], places[1], places[3], places[4]):
@@ -477,9 +478,10 @@ def _flexed(drawn, moved, pixels, inside):
             places[2] = [*to]
         gap = places[2][way] - to[way]
         if abs(gap) > FLEX_MOVES:
-            by = floor(gap + Fraction(1, 2)) * pixel
-            at = to[way] * pixel - inside + (floor(by + Fraction(1, 2)) or (1 if by >= 0 else -1))
-            by = (floor(at) + ceil(at) - at + inside) / pixel - places[2][way]
+            by = floor(gap + half) * pixel
+            # Whole pixels away, and as far from a line between pixels as the start is, but on its other side.
+            at = to[way] * pixel - half + (floor(by + half) or (1 if by >= 0 else -1))
+            by = (floor(at) + ceil(at) - at + half) / pixel - places[2][way]
             for place in places[1:4]:
                 place[way] += by
     straight = places[2][0] == last[0] or places[2][1] == last[1]

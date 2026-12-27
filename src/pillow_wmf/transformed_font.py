@@ -359,7 +359,7 @@ class TransformedFont(OutlineFont):
                     smoothed=bool(self.smoothing),
                     corner=corner,
                     level=not c,
-                    leaning=bool(b or c),
+                    leaning=bool(b or c or lean),
                     slope=0 if self._sideways(index) else b if a > 0 else -b,
                 )
             contours = postscript_contours(outline, through, self._ppem(), samples, shift=shift)
