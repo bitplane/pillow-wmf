@@ -313,7 +313,11 @@ def italic_angle(font: TTFont) -> float:
 @dataclass(frozen=True)
 class StandardStems:
     """The widths in font units that a font with PostScript outlines gives its upright stems, by glyph: no less than
-    that of its level stems, and no more than twice that."""
+    that of its level stems, and no more than twice that.
+
+    In a font of several dictionaries, Windows keeps to the widths of the third one that it draws from for all letters
+    after that, so that the same text gets lighter or darker by what was drawn before it. Here each glyph has those of
+    its own."""
 
     widths: tuple[int, ...] = (STANDARD_STEM,)
     # The font dictionary that each glyph takes its width from, where there are several.
@@ -602,6 +606,11 @@ class OpenedOutlines:
                     _outline_table(font, tag)
             self._opened = font.getGlyphOrder(), font.getGlyphSet(location=location), font["hmtx"]
         return self._opened
+
+    def box(self) -> tuple:
+        """The left, lower, right and upper bounds that the font states for all of its outlines, 0 where it has none."""
+        _, glyphs, _ = self.read()
+        return tuple(glyphs.font["CFF "].cff.topDictIndex[0].FontBBox) if "CFF " in glyphs.font else (0, 0, 0, 0)
 
 
 class OutlineBoxes(_Boxes):

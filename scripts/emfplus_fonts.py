@@ -170,6 +170,7 @@ STRING_FONTS = [
         "direction-curves.otf",
         "letters.otf",
         "hinted.otf",
+        "strokes.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

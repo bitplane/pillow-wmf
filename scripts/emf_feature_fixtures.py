@@ -1783,6 +1783,32 @@ def postscript_hints(d):
         d.add(ext_text_w(d, 0, 0, letters, mode=2))
 
 
+def postscript_strokes(d):
+    """Letters of many strokes in a font that says it is for Japanese, smoothed or not, sheared, on their side, slanted
+    and bold."""
+    every, level = "abcdefghij", (1.0, 0.0, 0.0, 1.0)
+    cells = (
+        (0, 0, 12, 3, every, level, {}),
+        (87, 0, 9, 3, "abcdeg", level, {}),
+        (0, 14, 13, 4, every[:9], level, {}),
+        (87, 13, 10, 4, "abdghi", level, {}),
+        (0, 29, 16, 3, every, level, {}),
+        (0, 48, 17, 4, "abcdeghj", level, {}),
+        (0, 68, 20, 3, "abcdghj", level, {}),
+        (0, 91, 14, 3, "abcdef", (1.0, 0.0, 0.3, 1.0), {}),
+        (66, 91, 15, 4, "acdg", (1.0, 0.2, 0.0, 1.0), {}),
+        (128, 31, 11, 3, "abcd", (0.0, 1.0, -1.0, 0.0), {}),
+        (2, 110, 15, 3, "abcg", level, {"italic": 1}),
+        (52, 110, 15, 4, "acdgh", level, {"weight": 700}),
+        (110, 110, 8, 3, "ab", level, {}),
+    )
+    d.add(fixed.SetBkMode(1))
+    for x, y, em, quality, letters, matrix, style in cells:
+        d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(y))))
+        text_font(d, -d.u(em), "Pillow WMF Strokes", quality=quality, **style)
+        d.add(ext_text_w(d, 0, 0, letters, mode=2))
+
+
 def region_frames(d):
     """Frames of regions with a hole, with parts that touch at a corner and with a gap that vanishes, on many pages."""
     shapes = (
@@ -4685,6 +4711,7 @@ FEATURES = (
     ("deleted-while-selected", deleted_while_selected, (128,)),
     ("postscript-cells", postscript_cells, (128,)),
     ("postscript-hints", postscript_hints, (128,)),
+    ("postscript-strokes", postscript_strokes, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
