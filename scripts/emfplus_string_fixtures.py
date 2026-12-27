@@ -102,6 +102,7 @@ from letters_font import FAMILY as LETTERS
 from letters_font import LETTERS as ALL
 from stem_font import FAMILY as BARS
 from stem_font import LETTERS_FAMILY as HINTED
+from stem_font import STROKES_FAMILY as STROKES
 from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
@@ -1958,6 +1959,18 @@ def postscript_hints(sheet):
         y += max(sizes)
 
 
+def _hinted_lines(sheet, family, lines):
+    """Lines of texts, each as (size, text, style), with how they are smoothed and how high they are."""
+    y = 0
+    for hint, texts, high in lines:
+        sheet.hint(hint)
+        x = 1
+        for size, text, style in texts:
+            sheet.string(text, (x, y, 0, 0), float(size), style=style, family=family, **TIGHT)
+            x += size * len(text) * 7 // 10 + 3
+        y += high
+
+
 def postscript_curves(sheet):
     """Letters with curves and hints of all kinds, in each kind of smoothing, slanted and bold."""
     every = "omEsgdtzwx"
@@ -1971,14 +1984,23 @@ def postscript_curves(sheet):
         (SMOOTH, ((16, "omEs", FontStyle.ITALIC), (17, "Etwx", FontStyle.BOLD)), 20),
         (CLEAR, ((17, "omEg", FontStyle.BOLD), (19, "Esm", FontStyle.ITALIC)), 21),
     )
-    y = 0
-    for hint, texts, high in lines:
-        sheet.hint(hint)
-        x = 1
-        for size, text, style in texts:
-            sheet.string(text, (x, y, 0, 0), float(size), style=style, family=HINTED, **TIGHT)
-            x += size * len(text) * 7 // 10 + 3
-        y += high
+    _hinted_lines(sheet, HINTED, lines)
+
+
+def postscript_strokes(sheet):
+    """Letters of many strokes in a font that says it is for Japanese, in each kind of smoothing, slanted and bold."""
+    every = "abcdefghij"
+    lines = (
+        (FITTED, ((9, every, 0), (8, "abdefg", 0)), 11),
+        (FITTED, ((12, every, 0), (11, "cdg", 0)), 14),
+        (FITTED, ((15, every, 0),), 17),
+        (CLEAR, ((10, every, 0), (13, "abch", 0)), 15),
+        (CLEAR, ((14, every, 0), (11, "de", 0)), 16),
+        (CLEAR, ((17, every, 0),), 19),
+        (SMOOTH, ((10, every, 0), (12, "abcd", 0)), 14),
+        (CLEAR, ((16, "acd", FontStyle.BOLD), (18, "acdg", FontStyle.ITALIC)), 20),
+    )
+    _hinted_lines(sheet, STROKES, lines)
 
 
 def devanagari(sheet):
@@ -3030,6 +3052,7 @@ SHEETS = {
     "lao": lao,
     "postscript-hints": postscript_hints,
     "postscript-curves": postscript_curves,
+    "postscript-strokes": postscript_strokes,
     "postscript-letters": postscript_letters,
     "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,

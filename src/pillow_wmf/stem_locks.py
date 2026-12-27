@@ -317,10 +317,10 @@ class Locks:
             pixels = max(ONE, nearest(taken))
             middle = aligned[1] + (pixels >> 1 if aligned[0] else -(pixels >> 1))
             if self.axis.samples > 1 or self.axis.emf_plus:
-                middle = self._centred(start, width, taken, middle, -1 if aligned[0] else 1)
+                middle = self.centred(start, width, taken, middle, -1 if aligned[0] else 1)
         else:
-            middle = self._centred(start, width, taken, self.axis.place((high - low >> 1) + low))
-        middle, half = self.axis.units(middle), self._half(high - low >> 1, own, taken)
+            middle = self.centred(start, width, taken, self.axis.place((high - low >> 1) + low))
+        middle, half = self.axis.units(middle), self.half(high - low >> 1, own, taken)
         self._insert(_Lock(low, middle - half, high, middle + half, bool(aligned)))
 
     def _add_edge(self, edge, lower, aligned):
@@ -342,7 +342,7 @@ class Locks:
         middle = axis.units(self._plus_centred(low, taken, middle, side))
         spare = axis.units(EDGE_SPARE)
         # What a stem lacks in its pixels is given back to an upright edge.
-        half = half - spare if self.zones else self._half(half, own, taken) + spare
+        half = half - spare if self.zones else self.half(half, own, taken) + spare
         place = middle + side * half
         self._insert(_Lock(edge, place, edge, place, bool(aligned), True))
 
@@ -353,9 +353,9 @@ class Locks:
             low, high = min(start, start + width), max(start, start + width)
             own = self.axis.place(high - low)
             taken, middle = self.widths(high - low, own), (high - low >> 1) + low
-            placed = self.axis.units(self._centred(start, width, taken, self.axis.place(middle)))
+            placed = self.axis.units(self.centred(start, width, taken, self.axis.place(middle)))
             half = high - low >> 1
-            found.append((middle, placed, half, self._half(half, own, taken) or half))
+            found.append((middle, placed, half, self.half(half, own, taken) or half))
         found.sort(key=lambda stem: stem[0])
         places = [stem[1] for stem in found]
         gaps = [after - before for before, after in pairwise(places)]
@@ -365,7 +365,7 @@ class Locks:
             place = places[0] + number * gap
             self._insert(_Lock(middle - half, place - half_to, middle + half, place + half_to, True))
 
-    def _centred(self, start, width, taken, middle, side=0):
+    def centred(self, start, width, taken, middle, side=0):
         """Where the middle of a stem goes, so that its edges are on the lines between pixels.
 
         With smoothing one edge is, and the other as near as whole samples come. That is the one nearer to the
@@ -411,7 +411,7 @@ class Locks:
                 middle += min(ways, key=abs)
         return nearest(middle) if nearest(taken) > ONE and not nearest(taken) & ONE else (middle & -ONE) + HALF
 
-    def _half(self, half, own, taken):
+    def half(self, half, own, taken):
         """Half the width of a stem in units, which is a little less than its whole pixels."""
         pixels = nearest(taken)
         most = ONE - SPARE
@@ -422,6 +422,10 @@ class Locks:
             if taken <= most:
                 most = max(taken, least)
         return self.axis.units(most) >> 1
+
+    def hold(self, low: int, high: int, middle: int, half: int, edge=False):
+        """Hold a stem that was placed: the units where its middle goes, and half of its width there."""
+        self._insert(_Lock(low, middle - half, high, middle + half, True, edge))
 
     def _insert(self, lock):
         """Hold a stem unless it would cross another. Of two that go to one place, one in a zone is held, or the

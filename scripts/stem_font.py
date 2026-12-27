@@ -4,6 +4,7 @@ The small letters are the capitals with their axes swapped, so what holds up hol
 """
 
 from io import BytesIO
+from itertools import pairwise
 from pathlib import Path
 from string import ascii_letters
 
@@ -11,6 +12,8 @@ FAMILY = "Pillow WMF Bars"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/bars.otf"
 LETTERS_FAMILY = "Pillow WMF Hinted"
 LETTERS_PATH = FONT_PATH.with_name("hinted.otf")
+STROKES_FAMILY = "Pillow WMF Strokes"
+STROKES_PATH = FONT_PATH.with_name("strokes.otf")
 ADVANCE = 700
 # Where the letters are once more in a font for Japanese.
 IDEOGRAPHS = 0x4E00
@@ -77,6 +80,9 @@ TOPS = _CLOSE[2:]
 LETTERS = {"BlueValues": [-12, 0, 500, 512, 700, 712], "OtherBlues": [-212, -200], "BlueScale": 0.0375}
 LETTERS |= {"FamilyBlues": [-14, 0, 489, 503, 700, 714], "FamilyOtherBlues": [-217, -203]}
 LETTERS |= {"StemSnapH": [60, 72, 90], "StdVW": 90, "StemSnapV": [78, 90, 101, 140]}
+# What a font for Japanese says, whose strokes are placed together. The zones don't count for that.
+STROKES = {"BlueValues": [-15, 0, 640, 655], "StdHW": 40, "StdVW": 72, "StemSnapH": [40, 58], "StemSnapV": [60, 72]}
+STROKES |= {"LanguageGroup": 1, "ExpansionFactor": 0.09}
 SIDEWAYS_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -248,6 +254,68 @@ def letters_programs():
     yield "x", _drawn(lying, combs, [(60, 540)], counters=[(0, 1, 2, 3, 4)])
 
 
+def _stroke(left, low, right, high):
+    return _lines(*_box(left, low, right, high))
+
+
+def _window(level, upright):
+    """A frame with bars across, whose panes are contours of their own."""
+    (left, _), (_, right), low, high = upright[0], upright[-1], level[0][0], level[-1][1]
+    panes = [
+        _lines((x, y), (x, to_y), (to_x, to_y), (to_x, y))
+        for (_, y), (to_y, _) in pairwise(level)
+        for (_, x), (to_x, _) in pairwise(upright)
+    ]
+    return [_lines((left, low), (right, low), (right, high), (left, high)), *panes]
+
+
+def strokes_programs():
+    """Letters of many strokes like ideographs. Those of the first ones are spaced by counter masks."""
+    sides, rungs = [(80, 150), (530, 600)], [(-40, 0), (170, 210), (390, 430), (640, 680)]
+    yield "a", _drawn(_window(rungs, sides), rungs, sides, counters=[(0, 1, 2, 3, 4, 5)])
+    close, three = [(y, y + 40) for y in (-60, 46, 153, 261, 367, 461, 640)], [(90, 165), (300, 372), (520, 600)]
+    yield "b", _drawn(_window(close, three), close, three, counters=[(*range(7), 7, 8, 9)])
+    # Two halves with strokes of their own, one after another in the masks.
+    left, right = [(15, 60), (158, 200), (281, 322), (503, 543), (700, 740)], [(-70, -30), (114, 154), (223, 263)]
+    right += [(328, 368), (444, 484), (577, 617)]
+    level, upright = sorted(left + right), [(40, 100), (250, 310), (380, 440), (600, 660)]
+    halves = _window(left, upright[:2]), _window(right, upright[2:])
+    numbers = [[level.index(stem) for stem in half] for half in (left, right)]
+    masks = {(0, 0): [*numbers[0], 11, 12], (len(halves[0]), 0): [*numbers[1], 13, 14]}
+    yield "c", _drawn(halves[0] + halves[1], level, upright, counters=numbers, masks=masks)
+    # Strokes that no mask names, between the others, and an edge alone.
+    level, upright = [(-40, 10), (300, 340), (640, 690)], [(60, 130), (510, 580)]
+    shapes = _window(level, upright)
+    shapes += [_stroke(200, 120, 440, 170), _stroke(290, 200, 350, 270), _stroke(200, 480, 440, 520)]
+    shapes.append(_stroke(270, 710, 340, 760))
+    level = [level[0], (120, 170), level[1], (480, 520), level[2], (760, 740)]
+    upright = [upright[0], (270, 340), (290, 350), upright[1]]
+    masks = {(0, 0): (0, 2, 4, 6, 9), (3, 0): (0, 1, 2, 3, 4, 8), (6, 0): (4, 5, 7)}
+    yield "d", _drawn(shapes, level, upright, counters=[(0, 2, 4, 6, 9)], masks=masks)
+    # Masks that share a stroke, and one of a single stroke.
+    level, upright = [(-20, 30), (150, 190), (330, 370), (480, 520), (650, 700)], [(100, 170), (320, 390), (540, 610)]
+    yield "e", _drawn(_window(level, upright), level, upright, counters=[(0, 1, 2), (2, 3, 4, 5, 6), (7,)])
+    # Named strokes that overlap: no way.
+    level, upright = [(0, 50), (180, 260), (240, 300), (450, 500), (640, 690)], [(110, 180), (500, 570)]
+    shapes = _window([(0, 50), (180, 300), *level[3:]], upright)
+    yield "f", _drawn(shapes, level, upright, counters=[(0, 1, 2, 3, 4)])
+    # The rest has no counter masks: a window, one of too many strokes, and strokes that aren't beside each other.
+    yield "g", _drawn(_window(rungs, sides), rungs, sides)
+    yield "h", _drawn(_window(close, three), close, three)
+    steps = [(0, 60), (200, 260), (400, 460), (600, 660)]
+    yield (
+        "i",
+        _drawn(
+            [_stroke(40 + x, low, 180 + x, high) for x, (low, high) in zip((0, 160, 320, 480), steps, strict=True)],
+            steps,
+        ),
+    )
+    drop = [_ring(70, -40, 640, 440), _inside(_ring(142, 20, 568, 380)), _stroke(300, 160, 372, 240)]
+    drop += [_stroke(100, 560, 600, 620), _stroke(300, 680, 372, 740)]
+    level, upright = [(-40, 20), (380, 440), (560, 620)], [(70, 142), (300, 372), (568, 640)]
+    yield "j", _drawn(drop, level, upright, masks={(0, 0): (0, 1, 3, 5), (2, 0): (0, 1, 4), (3, 0): (2,), (4, 0): (4,)})
+
+
 def places_programs():
     for name, (low, width) in zip(ascii_letters, PLACES, strict=False):
         yield name, _program(_bars([(low, low + width)]), level=[(low, low + width)])
@@ -351,4 +419,5 @@ def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000, sid
 if __name__ == "__main__":
     FONT_PATH.write_bytes(font_bytes())
     LETTERS_PATH.write_bytes(font_bytes(LETTERS_FAMILY, LETTERS, letters_programs))
-    print(FONT_PATH, LETTERS_PATH)
+    STROKES_PATH.write_bytes(font_bytes(STROKES_FAMILY, STROKES, strokes_programs))
+    print(FONT_PATH, LETTERS_PATH, STROKES_PATH)

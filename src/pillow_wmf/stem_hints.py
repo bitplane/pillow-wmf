@@ -14,6 +14,7 @@ from .binary import FormatError
 from .font_tables import OpenedOutlines, OutlineExtractor, reading_font
 from .postscript_outline import PlainOutline
 from .smoothing import GRAY_SAMPLES
+from .stem_groups import Counters, Hold, Line, placed
 from .stem_locks import ONE, Axis, Locks, UsualWidths, ZoneRules, Zones
 
 # Letters of fewer lines of samples have no hints. Up to so many more, stems that are close are spread.
@@ -33,11 +34,14 @@ class Stems(NamedTuple):
 @dataclass(frozen=True)
 class FontHints:
     """The usual widths of a font's stems, each listed ones and the standard one, and the heights that it aligns its
-    letters to, in 65536ths of a unit."""
+    letters to, in 65536ths of a unit. Then whether it says that its letters are Chinese, Japanese or Korean, whose stems
+    are placed ``together``, and the part by which those may get wider for that."""
 
     upright: tuple = ((), 0)
     level: tuple = ((), 0)
     zones: ZoneRules = ZoneRules()
+    together: bool = False
+    spare: int = 0xF5C
 
     @classmethod
     def read(cls, private) -> "FontHints":
@@ -78,6 +82,8 @@ class FontHints:
                 number("BlueShift", usual.shift),
                 number("BlueFuzz", usual.fuzz),
             ),
+            number("LanguageGroup", 0) == ONE,
+            number("ExpansionFactor", cls.spare),
         )
 
 
@@ -167,37 +173,71 @@ class _Hints(OutlineExtractor):
     def op_hintmask(self, index):
         mask, index = self._mask(index)
         self._hold(mask)
+        self.pen.hold()
         return mask, index
 
     def op_cntrmask(self, index):
         mask, index = self._mask(index)
         self._groups = self._named(mask)
         self._hold(self._held)
+        self.pen.count(*self._groups)
         return mask, index
 
 
 class _Points:
-    """A pen that has the points of an outline, each with its stems, and whether masks choose among those."""
+    """A pen that has the points of an outline, each with its stems, and whether masks choose among those. Its ``path`` is
+    its lines and the stems that hold for them, and those that counter masks name."""
 
     def __init__(self, draw):
         self._draw, self._nested, self._moved, self._own = draw, False, (0, 0), None
         self.points, self.stems, self.masked = [], Stems(), False
+        self.path, self._holding, self._at = [], False, (0, 0)
 
-    def curveTo(self, *points):
+    def _add(self, *points):
         right, up = self._moved
         self.points += (((x + right, y + up), self.stems) for x, y in points)
+        self._at = points[-1]
 
-    moveTo = lineTo = curveTo
+    def _line(self, start, end):
+        right, up = self._moved
+        self.path.append(Line((start[0] + right, start[1] + up), (end[0] + right, end[1] + up)))
+
+    def moveTo(self, point):
+        if not self._holding:
+            self.hold()
+        self._add(point)
+
+    def lineTo(self, point):
+        self._line(self._at, point)
+        self._add(point)
+
+    def curveTo(self, first, second, point):
+        self._line(self._at, first)
+        self._line(second, point)
+        self._add(first, second, point)
 
     def closePath(self):
         pass
+
+    def hold(self):
+        """The stems hold from here on."""
+        self._holding = True
+        self.path.append(Hold(*self._here(self.stems.level, self.stems.upright)))
+
+    def count(self, level, upright):
+        """A counter mask names stems."""
+        self.path.append(Counters(*self._here(level, upright)))
+
+    def _here(self, level, upright):
+        right, up = self._moved
+        return _shifted(level, up), _shifted(upright, right)
 
     def addComponent(self, name, transform):
         """A letter or an accent that the end of a charstring adds, with stems of its own."""
         if self._nested:
             return
         self._nested, self._moved = True, transform[4:]
-        start, self.stems = len(self.points), Stems()
+        start, self.stems, self._holding = len(self.points), Stems(), False
         self._draw(name, self)
         right, up = self._moved
         if self._own is None:
@@ -215,12 +255,34 @@ def _shifted(stems, by):
     return tuple((low + by, high + by) for low, high in stems)
 
 
+def _hints(stems, shift):
+    """Stems as (start, width) in 65536ths of a unit."""
+    return tuple((_fixed(low) - shift, _fixed(high) - _fixed(low)) for low, high in stems)
+
+
+def _placed(path, ways, shifts, spare, level, upright):
+    """The stems of a letter placed together, as locks across and along by what holds; None where each goes its own way.
+
+    Those along an axis without hints are left out.
+    """
+    if ways[1][0].shortest:
+        return None
+    across, along = shifts
+    parts = []
+    for part in path:
+        if isinstance(part, Line):
+            parts.append(Line(*((_fixed(x) - across, _fixed(y) - along) for x, y in part)))
+        else:
+            stems = _hints(part.level, along) if level else (), _hints(part.upright, across) if upright else ()
+            parts.append(type(part)(*stems))
+    return placed(parts, ways, spare)
+
+
 def _held(way, stems, group, shift, spread, scale):
     """What moves the coordinates of points along one axis while a glyph's stems hold, to units at a ``scale``."""
     axis, widths, zones = way
     locks, three = Locks(axis, widths, zones), []
-    for low, high in stems:
-        stem = _fixed(low) - shift, _fixed(high) - _fixed(low)
+    for (low, high), stem in zip(stems, _hints(stems, shift), strict=True):
         if (low, high) not in group or axis.shortest:
             locks.add(*stem)
             continue
@@ -243,7 +305,7 @@ class StemHints:
         self._outlines, self._units_per_em = outlines, units_per_em
 
     def _drawn(self, index):
-        """The points of a glyph with their stems, whether masks choose among those, and what the font says of them."""
+        """A pen that drew a glyph, and what the font says of its stems."""
         with self._outlines.lock:
             names, glyphs, _ = self._outlines.read()
 
@@ -254,8 +316,7 @@ class StemHints:
                 return outline.private
 
             pen = _Points(draw)
-            private = draw(names[index], pen)
-            return pen.points, pen.masked, FontHints.read(private)
+            return pen, FontHints.read(draw(names[index], pen))
 
     def fitted(
         self,
@@ -282,7 +343,7 @@ class StemHints:
         """
         try:
             with reading_font():
-                drawn, masked, font = self._drawn(index)
+                pen, font = self._drawn(index)
         except FormatError:
             return outline
         samples = GRAY_SAMPLES if smoothed else 1
@@ -299,28 +360,40 @@ class StemHints:
         lines = (min if emf_plus else max)(scales) * self._units_per_em
         if lines < LEAST_LINES:
             return outline
-        spread = SPREAD_LINES[0] < lines <= SPREAD_LINES[1] and not masked
+        spread = SPREAD_LINES[0] < lines <= SPREAD_LINES[1] and not pen.masked
         ways = _ways(font, *scales, tuple((count, emf_plus, smoothed, large_bold) for count in (sideways, samples)))
         shifts = tuple(map(_fixed, corner))
+        together = _placed(pen.path, ways, shifts, font.spare, level, upright) if font.together else None
         if leaning:
             scales = ONE, ONE
         held = {}
 
+        def lines_of(stems):
+            if together:
+                hold = Hold(
+                    _hints(stems.level, shifts[1]) if level else (), _hints(stems.upright, shifts[0]) if upright else ()
+                )
+                if locks := together.get(hold):
+                    return tuple(
+                        lock.lines(scale) if moves else None
+                        for lock, scale, moves in zip(locks, scales, (upright, level), strict=True)
+                    )
+            groups = ((), ()) if font.together else (stems.upright_group, stems.level_group)
+            return (
+                _held(ways[0], stems.upright, groups[0], shifts[0], spread, scales[0]) if upright else None,
+                _held(ways[1], stems.level, groups[1], shifts[1], spread, scales[1]) if level else None,
+            )
+
         def moved(point, stems):
             lines = held.get(stems)
             if lines is None:
-                lines = held[stems] = (
-                    _held(ways[0], stems.upright, stems.upright_group, shifts[0], spread, scales[0])
-                    if upright
-                    else None,
-                    _held(ways[1], stems.level, stems.level_group, shifts[1], spread, scales[1]) if level else None,
-                )
+                lines = held[stems] = lines_of(stems)
             return tuple(
                 Fraction(line(_fixed(value) - shift), scale) + Fraction(shift, ONE) if line else value
                 for value, line, scale, shift in zip(point, lines, scales, shifts, strict=True)
             )
 
-        return _matched(outline, drawn, moved)
+        return _matched(outline, pen.points, moved)
 
 
 def _matched(outline, drawn, moved) -> PlainOutline:
