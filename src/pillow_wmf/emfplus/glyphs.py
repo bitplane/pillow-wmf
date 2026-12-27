@@ -908,7 +908,7 @@ def design_advance(face: FontFace, index: int, *, embolden: bool) -> int:
 
 def upright_cell(face: FontFace, index: int, *, embolden: bool = False) -> tuple[int, int]:
     """The height of a glyph's cell in vertical text, and how far its top is above the baseline, in font units."""
-    height, top = face.upright_metrics.cell(index, face.ink_heights.get(index, (0, 0))[1])
+    height, top = face.upright_metrics.cell(index, face.design_heights.get(index, (0, 0))[1])
     if embolden and height and index in face.ink_spans:
         wider = bold_width(face)
         height, top = height + wider, top + wider

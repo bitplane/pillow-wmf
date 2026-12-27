@@ -354,7 +354,7 @@ class Text:
             # too, though it slants across the column: in whole font units, with simulated bold in the advance. So are
             # PostScript outlines in ClearType.
             if from_ink:
-                lean = OBLIQUE * self.face.outline_spans.get(index, (0, 0))[0]
+                lean = OBLIQUE * self.face.design_spans.get(index, (0, 0))[0]
                 top -= lean >> 16 if in_units else lean / 0x10000
             elif as_path or in_units:
                 top -= OBLIQUE * design_advance(self.face, index, embolden=self.wider) // 0x20000
@@ -416,7 +416,7 @@ class Text:
 
     def visible(self, index: int, matrix: Matrix, origin: PointF, *, as_path: bool = False) -> bool:
         """Whether the ink of a glyph can reach the clip. One without ink cannot."""
-        span, height = self.face.outline_spans.get(index), self.face.ink_heights.get(index)
+        span, height = self.face.design_spans.get(index), self.face.design_heights.get(index)
         if span is None or height is None:
             return False
         (left, right), (bottom, top) = span, height

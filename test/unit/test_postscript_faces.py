@@ -65,8 +65,16 @@ def test_the_outline_leans_in_whole_units_outwards():
     # A bearing that the font's tables state moves the box of GDI, but not DirectWrite's.
     moved = FontFace(file.getvalue())
     assert moved.ink_spans[moved.cmap[ord("A")]] == (57, 557)
-    assert moved.outline_spans[moved.cmap[ord("A")]] == (50, 550)
+    assert moved.design_spans[moved.cmap[ord("A")]] == (50, 550)
     assert moved.leaned_spans[moved.cmap[ord("A")]] == (50, 618)
+
+
+def test_the_slanted_box_of_a_letter_holds_the_control_points_of_its_curves():
+    """Measured on Windows with a line in a tight box that ends with the letter."""
+    face = FontFace.from_path(FONTS / "hinted.otf")
+    m = face.cmap[ord("m")]
+    assert face.design_spans[m] == (40, 620)
+    assert face.leaned_spans[m] == (40, 780)
 
 
 @pytest.mark.parametrize(

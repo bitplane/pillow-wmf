@@ -36,9 +36,9 @@ from .font_scaler import (
 )
 from .font_tables import (
     DerivedAdvances,
+    DesignBoxes,
     Extents,
     LaterTables,
-    LeanedBoxes,
     NumberedFont,
     OpenedOutlines,
     OutlineBoxes,
@@ -228,14 +228,17 @@ class FontFace:
                 boxes = OutlineBoxes(opened, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
                 self.stem_hints = StemHints(opened, self.units_per_em)
-                self.leaned_spans = Extents(LeanedBoxes(boxes), 0)
+                self.leaned_spans = Extents(DesignBoxes(boxes, OBLIQUE), 0)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
             # Black boxes along the baseline: the left side bearing to it plus the box width.
             # Black boxes across it: the box bottom and top.
             self.ink_spans, self.ink_heights = Extents(boxes, 0), Extents(boxes, 1)
-            # DirectWrite measures PostScript outlines themselves, and takes no left side bearing from the font's table.
-            self.outline_spans = self.ink_spans if self.truetype else Extents(boxes, 2)
+            # The same as DirectWrite has them.
+            self.design_spans, self.design_heights = self.ink_spans, self.ink_heights
+            if not self.truetype:
+                design = DesignBoxes(boxes)
+                self.design_spans, self.design_heights = Extents(design, 0), Extents(design, 1)
             symbol_map = next(
                 (table.cmap for table in font["cmap"].tables if table.platformID == 3 and table.platEncID == 0), None
             )
@@ -515,7 +518,7 @@ class FontFace:
                 face.design_advances = DerivedAdvances(self.design_advances, face.turned.advance)
                 vars(face).pop("_bold_advances", None)  # Those of the level face.
                 face.ink_spans, face.ink_heights = (TurnedExtents(face.turned, axis) for axis in (0, 1))
-                face.outline_spans = face.ink_spans
+                face.design_spans, face.design_heights = face.ink_spans, face.ink_heights
                 self._vertical = face
             return self._vertical
 

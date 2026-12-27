@@ -1,6 +1,7 @@
 """Where the stems go that the hints of PostScript outlines name. What letters of bars.otf look like is from Windows."""
 
 import pickle
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from pillow_wmf.constants import TA_BASELINE
 from pillow_wmf.font_tables import OpenedOutlines
 from pillow_wmf.objects import UnicodeText
 from pillow_wmf.postscript_outline import PlainOutline
-from pillow_wmf.stem_hints import FontHints, StemHints
+from pillow_wmf.stem_hints import FontHints, StemHints, _held, _with_standard
 from pillow_wmf.stem_locks import Axis, Locks, UsualWidths, ZoneRules, Zones
 from pillow_wmf.wmf.objects import Font
 
@@ -258,6 +259,27 @@ def test_three_stems_that_a_counter_mask_names_are_evenly_spaced(last):
     stems = (0, 100), (230, 330), (last, last + 100)
     assert grid(stems, 14)(0, 230, last) == [0, 3, 7]
     assert grid((), 14, three=stems)(0, 230, last) == [0, 3, 6]
+
+
+def test_stems_that_a_counter_mask_names_are_moved_alone_in_smoothed_gdi_plus_text():
+    stems = (0, 100), (230, 330), (460, 560)
+    font = FontHints((), (), ZoneRules())
+    group = tuple(tuple(Fraction(edge) for edge in stem) for stem in stems)
+    places = []
+    for kind in ((1, False), (1, True, False), (1, True, True)):
+        axis = Axis(round(14 * UNIT / 1000), kind[0], *kind[1:])
+        way = axis, UsualWidths((), 0, axis), Zones(font.zones, axis, 0)
+        place = _held(way, group, group, 0, False, axis.scale)
+        places.append([round(place(low * UNIT) / UNIT) for low, _ in stems])
+    assert places == [[0, 3, 6], [0, 3, 6], [0, 3, 7]]
+
+
+@pytest.mark.parametrize(
+    ("widths", "other", "expected"),
+    [(((), 0), 90, ((90,), 90)), (((60, 72), 0), 90, ((60, 72), 90)), (((60, 72), 0), 0, ((60, 72), 60))],
+)
+def test_gdi_plus_takes_a_missing_standard_width_from_the_other_direction(widths, other, expected):
+    assert _with_standard(widths, other) == expected
 
 
 ZONES = rules(bottoms=((-15, 0), (-220, -200)), tops=((500, 515), (700, 715)))
