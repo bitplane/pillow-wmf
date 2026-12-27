@@ -11,7 +11,7 @@ from its exact place. An em of 32768 pixels or more wraps.
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from math import floor, isqrt, radians, tan
+from math import floor, hypot, isqrt, radians, tan
 
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32, half_away, int32
@@ -266,6 +266,24 @@ def whole_em(size, units_per_em) -> int:
     16.16, times the em square, rounded."""
     per_unit = Fraction(floor(Fraction(size) * 65536 / units_per_em + Fraction(1, 2)), 65536)
     return floor(per_unit * units_per_em + Fraction(1, 2))
+
+
+def postscript_cell(ascent, descent, units_per_em, across, down) -> tuple[int, int]:
+    """The ascent and descent in pixels of a font with PostScript outlines, whose em is this high along each device axis.
+
+    The driver makes the em whole pixels high first, also off the axes. It
+    then rounds what the em has above the baseline, and the cell's rest over it.
+    """
+    whole = rounded(
+        Fraction(hypot(*(fix(Fraction(side) / units_per_em) * units_per_em for side in (across, down)))) / 65536
+    )
+    if not whole:
+        return 0, 0
+    unit = fix_div(units_per_em << 16, whole << 16)
+    above, leading = (
+        fix_div(units << 16, unit) + 0x8000 >> 16 for units in (units_per_em - descent, ascent + descent - units_per_em)
+    )
+    return above + leading, whole - above
 
 
 def without_traces(matrix):

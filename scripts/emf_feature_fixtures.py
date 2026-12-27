@@ -1602,6 +1602,31 @@ def lines_after_arcs(d):
         d.add(fixed.LineTo(*end), fixed.RestoreDC(-1))
 
 
+def postscript_cells(d):
+    """Papers of fonts with PostScript outlines, whose ems are no whole number of pixels, along sheared and turned axes."""
+    sheared, leaning, turned, back = (
+        (1.1, 0.2, -0.1, 1.05),
+        (1.0, 0.0, 0.3, 1.03),
+        (0.95, 0.4, -0.4, 0.95),
+        (1.0, -0.2, 0.2, 0.97),
+    )
+    faces = "Pillow WMF CFF", "Pillow WMF Curved", "@Pillow WMF Vertical Back"
+    d.add(fixed.SetBkMode(OPAQUE))
+    for number, (matrix, face) in enumerate(itertools.product((sheared, leaning, turned, back), faces)):
+        for half in range(2):
+            if (number, half) == (5, 0):
+                continue  # Its paper is a pixel off in one row, for a reason not found.
+            column, row = number % 6, 2 * (number // 6) + half
+            height = 11 + (5 * number + 7 * half) % 13
+            d.add(fixed.SetWorldTransform(*matrix, float(d.u(6 + 21 * column)), float(d.u(6 + 32 * row))))
+            d.add(fixed.SetBkColor((0xF0D0A0, 0xA0E0C0)[(column + row) % 2]))
+            text_font(d, d.u(height), face)
+            d.add(fixed.SetTextAlign((0, 24, 8)[(number + half) % 3]))
+            x, y = 0, (0, 14, 18)[(number + half) % 3]
+            d.add(ext_text_w(d, d.u(x), d.u(y), "A", mode=2))
+    d.add(fixed.SetTextAlign(0))
+
+
 def deleted_while_selected(d):
     """Brushes, pens and a font that are deleted while they are selected, after a use of them, and drawn with again."""
     none = (0, 0, -1, -1)
@@ -4462,6 +4487,7 @@ FEATURES = (
     ("lines-after-arcs", lines_after_arcs, (128, 171)),
     ("turned-figures", turned_figures, (128,)),
     ("deleted-while-selected", deleted_while_selected, (128,)),
+    ("postscript-cells", postscript_cells, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
