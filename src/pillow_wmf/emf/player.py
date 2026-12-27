@@ -17,7 +17,7 @@ from dataclasses import replace
 from functools import lru_cache
 
 from ..binary import FormatError, Limits, ResourceLimitError
-from ..clip import outline_region, region_outlines
+from ..clip import RegionMask, outline_region, region_outlines
 from ..constants import ALTERNATE, BLACKONWHITE, GM_ADVANCED, OPAQUE, R2_COPYPEN, RGN_COPY, STOCK_OBJECT
 from ..gdi import GDI, Handle, UnsupportedOperation
 from ..limits import (
@@ -174,7 +174,7 @@ def fitted_outlines(rectangles, fit) -> RegionOutline | None:
     """
     mapping, positions = _region_mapping(fit)
     contours = []
-    for loop in region_outlines(rectangles):
+    for loop in region_outlines(RegionMask.from_rectangles(rectangles)):
         calls = [loop] if mapping.converts(loop) else _converted_together(loop)
         contours.append([(16 * wrapped_pixel(x), 16 * wrapped_pixel(y)) for call in calls for x, y in positions(call)])
     region = outline_region(contours, loose=False)
@@ -184,13 +184,10 @@ def fitted_outlines(rectangles, fit) -> RegionOutline | None:
 def _converted_together(loop) -> list[list[tuple[int, int]]]:
     """The corners of an outline that GDI converts in one call.
 
-    It starts with the two ends of the topmost side, each on its own. The ends
-    of every other horizontal side come together.
+    The two ends of the topmost side, which come first and last, are each on their own. The ends of every other
+    horizontal side come together.
     """
-    sides = zip(range(len(loop)), loop, [*loop[1:], loop[0]], strict=True)
-    _, _, first = min((y, min(x, end), index) for index, (x, y), (end, level) in sides if y == level)
-    loop = loop[first:] + loop[:first]
-    return [loop[:1], loop[1:2], *(loop[index : index + 2] for index in range(2, len(loop), 2))]
+    return [loop[:1], *(loop[index : index + 2] for index in range(1, len(loop) - 1, 2)), loop[-1:]]
 
 
 def emf_plus_only(metafile) -> bool:

@@ -345,6 +345,11 @@ dib-rle4-transfer-boundaries-dib_bit_blt
 dib-rle4-transfer-boundaries-dib_stretch_blt
 dib-rle4-transfer-boundaries-set_dib_to_device
 dib-rle4-transfer-boundaries-stretch_dib
+dib-combined-1
+dib-combined-4
+dib-combined-8
+dib-combined-16
+dib-combined-rle8
 dib-format-channel-ramp-1
 dib-format-channel-ramp-2
 dib-format-channel-ramp-3

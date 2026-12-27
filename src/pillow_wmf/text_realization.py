@@ -388,11 +388,13 @@ class TextRealization:
                 # A compatible-mode font without a width is as wide as it is
                 # tall on the device, whatever the page's aspect.
                 em_width *= abs(m22 / m11)
-        if request.height > 0 and m22 > 0 and not (m12 or m21 or request.escapement % 3600) and face.rounds_scales:
+        # A metafile text record's font transform can turn the letters of a page that runs upward upright again.
+        down = m22 * self._font_signs()[1]
+        if request.height > 0 and down > 0 and not (m12 or m21 or request.escapement % 3600) and face.rounds_scales:
             # As for ``FontFace.realize``, whether or not the cell is mirrored from left to right.
-            whole, _ = face.em_for_cell(max(1, rounded(request.height * m22)))
-            em_width *= whole / m22 / em_height
-            em_height = whole / m22
+            whole, _ = face.em_for_cell(max(1, rounded(request.height * down)))
+            em_width *= whole / down / em_height
+            em_height = whole / down
         return em_height, em_width
 
     def _glyph_angle(self, request):

@@ -42,7 +42,7 @@ class Regions(RecorderBase):
         """The device pixels of a region that is drawn, as its corners map; rotated, its outline is filled."""
         mapping = state.mapping
         if mapping.rotated:
-            loops = region_outlines(geometry.rectangles)
+            loops = region_outlines(RegionMask.from_rectangles(geometry.rectangles))
             with self._budget.activate():
                 return _turned_box([[mapping.figure_point(*point) for point in loop] for loop in loops])
         box = None

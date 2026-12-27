@@ -164,6 +164,17 @@ class StretchAxis:
             return range(low + high - 1 - first, low + high - 1 - max(first, stop), -1)
         return values
 
+    def run(self, coordinate):
+        """All scans of the run that HALFTONE has for a pixel, of which ``samples`` keeps the last one."""
+        kept = self.samples(coordinate, 4)
+        if not kept or self.source_length <= self.length:
+            return kept
+        index = coordinate - self.destination
+        if self.mirrored:
+            index = self.length - 1 - index
+        first = (2 * index * self.source_length + self.length) // (2 * self.length)
+        return range(max(0, self.source + first), kept[-1] + 1)
+
 
 class EdgeStretchAxis(StretchAxis):
     """A stretch sampled at each device pixel's leading edge, as a mirrored blend is."""

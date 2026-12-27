@@ -90,7 +90,7 @@ from .raster_state import (
 from .raster_state import Brush as Brush
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
-from .stroke import frame_footprint, frame_pen
+from .stroke import frame_pen
 from .surface import Surface
 from .transfer import (
     TRANSFER_CALLS,
@@ -906,32 +906,25 @@ class RasterContext(ExecutionContext[DrawingState]):
         def wrapped(point):
             return tuple(map(int32, self.mapping.figure_point(*point)))  # GDI keeps 28.4 positions in 32 bits.
 
-        def outlines():
-            return tuple(list(map(wrapped, loop)) for loop in region_outlines(region.rectangles()))
-
         # An unmapped region is drawn as it is. Any other's outline is transformed and filled as a polygon,
         # which is only found where it differs from the region's own rectangles.
         left, top, right, bottom = region.bounds
         ends = self.mapping.fixed_point(left, top), self.mapping.fixed_point(right, bottom)
         unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
         far = not unmapped and any(int32(x) != x for x, _ in ends)
-        if self.mapping.rotated or far or not unmapped and too_tall((ends, ends)):
-            contours = outlines()
+        turned = self.mapping.rotated or far
+        contours = ()
+        if frame or turned or not unmapped and too_tall((ends, ends)):
+            contours = tuple(list(map(wrapped, loop)) for loop in region_outlines(region))
             if too_tall(contours):
                 return RegionMask()
-            if self.mapping.rotated or far:
-                drawn = PolygonRegion(contours).clipped(self._bounds)
-                return self._rotated_frame(contours, drawn, *map(abs, frame)) if frame else drawn
-        if frame:
-            corners = tuple(self.mapping.figure_point(x, y) for x, y in ((left, top), (right, bottom)))
-            painter = self._frame_painter(*map(abs, frame))
-            if painter is None or not painter.strokes((DevicePath.polyline(corners),)):
-                return RegionMask()
-            footprint = frame_footprint(*frame, *self.mapping.linear_scale)
-            return region.frame(*footprint, point=self.mapping.region_point)
-        return region.transformed(self.mapping.region_point)
+        if turned:
+            drawn = PolygonRegion(contours).clipped(self._bounds)
+        else:
+            drawn = region.transformed(self.mapping.region_point)
+        return self._frame(contours, drawn, *map(abs, frame)) if frame else drawn
 
-    def _rotated_frame(self, contours, mask, width, height) -> RegionMask:
+    def _frame(self, contours, mask, width, height) -> RegionMask:
         """FrameRgn as native GDI draws it: the region's widened outline within the region.
 
         Its winding fill is intersected with the region.

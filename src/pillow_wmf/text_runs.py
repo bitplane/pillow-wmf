@@ -192,6 +192,8 @@ class TextRuns(TextRealization):
         if face.vector:
             # A vector font's strokes turn with the run, an outline font's turn before the page stretches them.
             font_scale = along, across
+        signs = self._font_signs() if face.outline else (1, 1)
+        flipped = signs != (1, 1)
         font = self.fonts.layout_font(
             request,
             face,
@@ -201,10 +203,8 @@ class TextRuns(TextRealization):
             or (self.mapping.graphics_mode == GM_ADVANCED and not (face.vector and self._compatible_text())),
             aspect=self.font_aspect(request, face),
             compatible=compatible,
-            reflect=reflection,
+            reflect=signs if flipped else reflection,
         )
-        signs = self._font_signs() if face.outline else (1, 1)
-        flipped = signs != (1, 1)
         # Reflected glyphs, outlines of a size that wraps and glyphs on their side can leave the run's cell. A stroke of a
         # vector font can by a pixel, which shows where no paper is drawn.
         cut_at_paper = face.vector and self.state.opaque_background

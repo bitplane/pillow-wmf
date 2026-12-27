@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from functools import cache, reduce
+from operator import or_
 from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image, ImageChops
@@ -105,10 +106,14 @@ class SourceTransfer:
     pad_bounds: tuple[int, int, int, int] | None = None
     # A mask that is read at source positions, and the ROP3 where it is 0.
     mask: tuple[TransferMask, int] | None = None
+    # The axes of the mask of a smoothed copy, which shows a pixel if any bit of its runs is 1.
+    mask_axes: tuple[StretchAxis, StretchAxis] | None = None
     # A stretch mode, if not the DC's.
     mode: int | None = None
     # ``blend(source, destination, x, y)`` gives each pixel that a copy writes.
     blend: Callable | None = None
+    # What the source's levels of gray stand for, if these are indices.
+    colors: tuple[tuple[int, int, int], ...] | None = None
 
     @property
     def stretched(self) -> bool:
@@ -143,22 +148,29 @@ class TransferMask:
     # Which way it goes along x and y from there: 1, or -1 if it is mirrored.
     steps: tuple[int, int] = (1, 1)
 
-    def row_reader(self, columns: Iterable[int | None]) -> Callable[[int | None], bytes]:
-        """A function from a row of the transfer to a byte for each of these columns of it: 255 if the mask is 1.
+    def row_reader(self, columns: Iterable[tuple[int, ...]], operation: Callable = or_) -> Callable[..., bytes]:
+        """A function from rows of the transfer to a byte for each pixel, which reads some of its columns: 255 or 0.
 
-        It is 0 all around, and for None.
+        It is what ``operation``, AND or OR, makes of all the bits that a pixel
+        reads. They are 0 all around the mask, and for a pixel that reads none.
         """
         width, height = self.bitmap.width, self.bitmap.height
-        places = [width if x is None else self.left + x * self.steps[0] for x in columns]
-        places = [x if 0 <= x < width else width for x in places]
+        places = [[self.left + x * self.steps[0] for x in xs] for xs in columns]
+        places = [[x if 0 <= x < width else width for x in xs] or [width] for xs in places]
+        single = [xs[0] for xs in places] if max(map(len, places), default=1) == 1 else None
+        chosen = max if operation is or_ else min
+
+        def line(y):
+            y = self.top + y * self.steps[1]
+            return self.bitmap.bit_row(y) + b"\0" if 0 <= y < height else bytes(width + 1)
 
         @cache  # Enlargements and patterns repeat rows, which may be far wider than what is read of them.
-        def read(y):
-            y = height if y is None else self.top + y * self.steps[1]
-            if not 0 <= y < height:
-                return bytes(len(places))
-            row = self.bitmap.bit_row(y) + b"\0"
-            return bytes([row[x] for x in places])
+        def read(rows):
+            if len(rows) < 2:
+                row = line(rows[0]) if rows else bytes(width + 1)
+            else:
+                row = reduce(operation, (int.from_bytes(line(y)) for y in rows)).to_bytes(width + 1)
+            return bytes([row[x] for x in single] if single else [chosen([row[x] for x in xs]) for xs in places])
 
         return read
 
@@ -224,10 +236,10 @@ class MaskedPattern:
             bits = turned.rows(window, (offset_x, offset_y))
         else:
             columns = range(left - box[0], right - box[0])
-            read = TransferMask(mask.bitmap, 0, 0).row_reader((x + offset_x) % across for x in columns)
+            read = TransferMask(mask.bitmap, 0, 0).row_reader(((x + offset_x) % across,) for x in columns)
         for y in range(top, bottom):
             charge_painting(right - left)
-            marks = bits[y - top].translate(SHOWN) if turned is not None else read((y - box[1] + offset_y) % down)
+            marks = bits[y - top].translate(SHOWN) if turned is not None else read(((y - box[1] + offset_y) % down,))
             for start, end in clip.spans(y):
                 part = marks[start - left : end - left]
                 painter.rop_run(y, start, bytes(3 * len(part)), self.foreground, part, self.background)
@@ -434,15 +446,15 @@ class TransferPreparation:
             a, bitmap, sy, depth=32, halftone=self.stretch_mode == HALFTONE, source_dc=True
         )
 
-    def _dib(self, name, a, *, scans=False) -> Transfer:
-        """``scans`` says that Windows makes a copy with StretchDIBits."""
+    def _dib(self, name, a, *, scans=False, combined=False) -> Transfer:
+        """``scans`` says that Windows makes a copy with StretchDIBits, and ``combined`` that it is for other operations."""
         if pattern_rop2(a["rop"]) is not None:
             return self._pattern(a, a["rop"])  # A source that the operation does not read may be damaged.
         layout = self._source(a)
         copy = (a["rop"] >> 16) & 255 == 0xCC
         if self.mapping.rotated:
             return self._turned(name, a, layout, copy=copy)
-        return self._upright(name, a, layout, copy=copy, scans=scans and copy)
+        return self._upright(name, a, layout, copy=copy, scans=scans and copy, combined=combined)
 
     def _source(self, a) -> DIBLayout:
         """The bitmap that a transfer reads, if it draws on the display."""
@@ -454,7 +466,7 @@ class TransferPreparation:
             raise FailedTransfer
         return layout
 
-    def _upright(self, name, a, layout, *, copy, scans) -> Transfer:
+    def _upright(self, name, a, layout, *, copy, scans, combined=False) -> Transfer:
         # StretchDIBits, which plays copies through DIBSTRETCHBLT too, decodes
         # a top-down or unsized stream bottom-up, from biSizeImage bytes; the
         # other transfers reject it.
@@ -507,7 +519,7 @@ class TransferPreparation:
             gap_color=None if copy else (0, 0, 0),
             whole_bytes=copy,
         )
-        return self._prepare_bitmap_transfer(
+        transfer = self._prepare_bitmap_transfer(
             a,
             bitmap,
             sy,
@@ -515,6 +527,22 @@ class TransferPreparation:
             halftone=self.stretch_mode == HALFTONE,
             monochrome_bitblt=monochrome and name == "dib_bit_blt",
         )
+        if (combined or not copy) and layout.depth <= 8 and layout.compression not in RUNS:
+            return self._with_indices(transfer, layout)
+        return transfer
+
+    def _with_indices(self, transfer: Transfer, layout: DIBLayout) -> Transfer:
+        """A stretch that has a source of indices, which are what the stretch modes combine.
+
+        GDI first stretches a source as it is, unless it only copies it. So
+        it has the first colour where there is no source.
+        """
+        if not isinstance(transfer, SourceTransfer) or not (transfer.stretched or transfer.pad_bounds):
+            return transfer
+        layout = layout.with_palette(self.palette.colors()) if layout.color_usage else layout
+        indices = range(1 << layout.depth)
+        bitmap = replace(layout, colors=tuple((index,) * 3 for index in indices)).source()
+        return replace(transfer, bitmap=bitmap, colors=tuple(map(layout.color, indices)))
 
     def _blend_samples(self, a, layout) -> Transfer:
         """What a blend mixes with the page: samples of the source that are not combined, in its own colours.
@@ -659,7 +687,8 @@ class TransferPreparation:
         if (width, height) != (sw, sh) or self.stretch_mode == HALFTONE:
             name = "dib_stretch_blt"
             arguments |= {"src_width": sw, "src_height": sh}
-        transfer = self._on_device()._dib(name, arguments)
+        device = self._on_device()
+        transfer = device._dib(name, arguments) if a["mask"] is None else device._masked(name, arguments, copy=True)
         if not isinstance(transfer, SourceTransfer):
             return transfer
         transfer = replace(transfer, pad_bounds=None)
@@ -698,19 +727,32 @@ class TransferPreparation:
         if self.mapping.rotated:
             return self._turned_mask_blt(a, arguments, size, foreground, background, mask if chosen else None)
         # Realize the source as for a copy; each pixel's ROP3 is chosen later.
-        transfer = self._dib(name, {**arguments, "rop": SRCCOPY})
+        arguments["rop"] = SRCCOPY
+        copy = (foreground >> 16 & 255, background >> 16 & 255) == (0xCC, 0xAA)
+        transfer = self._masked(name, arguments, copy=copy)
         if not isinstance(transfer, SourceTransfer):
             return transfer
-        if transfer.stretched and (foreground >> 16) & 255 != 0xCC:
-            # As for other stretches, a foreground other than SRCCOPY pads
-            # samples outside the source with black.
-            horizontal, vertical = transfer.horizontal, transfer.vertical
-            bounds = (horizontal.destination, vertical.destination)
-            bounds += (bounds[0] + horizontal.length, bounds[1] + vertical.length)
-            transfer = replace(transfer, pad_bounds=bounds)
-
         mask = replace(mask, left=mask.left - a["src_x"], top=mask.top - a["src_y"])
         return replace(transfer, operation=foreground, mask=(mask, background))
+
+    def _masked(self, name, arguments, *, copy) -> Transfer:
+        """The source of a transfer with a mask, which only leaves out pixels of a ``copy``.
+
+        Stretched, a copy takes single samples in BLACKONWHITE and WHITEONBLACK
+        too, and only it is smoothed in HALFTONE, though its mask is not.
+        """
+        mode = COLORONCOLOR if copy or self.stretch_mode == HALFTONE else self.stretch_mode
+        transfer = replace(self, stretch_mode=mode)._dib(name, arguments, combined=not copy)
+        if not isinstance(transfer, SourceTransfer) or not transfer.stretched:
+            return self._dib(name, arguments)
+        axes = horizontal, vertical = transfer.horizontal, transfer.vertical
+        if copy and self.stretch_mode == HALFTONE:
+            transfer = self._dib(name, arguments)
+            return replace(transfer, mask_axes=axes) if isinstance(transfer, SourceTransfer) else transfer
+        if not copy:  # As for other stretches, there is a source all over the rectangle.
+            left, top = horizontal.destination, vertical.destination
+            transfer = replace(transfer, pad_bounds=(left, top, left + horizontal.length, top + vertical.length))
+        return replace(transfer, mode=mode)
 
     def _masked_pattern(self, a, foreground, background) -> Transfer:
         """A MaskBlt that reads no source, which may be a damaged one or none."""

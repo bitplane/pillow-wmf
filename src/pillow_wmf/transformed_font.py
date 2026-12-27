@@ -581,7 +581,7 @@ class TransformedFont(OutlineFont):
 
     def _scaler(self):
         return scaler(
-            self.matrix,
+            self._device_matrix() if self.device_metrics is not None else self.matrix,
             self.units_per_em,
             slant=self.slant,
             # Only the bold of TrueType outlines has room made for it.

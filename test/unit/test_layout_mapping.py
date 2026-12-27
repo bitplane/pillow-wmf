@@ -9,7 +9,6 @@ from pillow_wmf import RasterContext
 from pillow_wmf.ellipse import arc_cubics, ellipse_cubics
 from pillow_wmf.mapping import Mapping, ReferenceDevice
 from pillow_wmf.numeric import float32
-from pillow_wmf.stroke import frame_footprint
 
 
 @pytest.mark.parametrize("layout,expected", [(0, [0, 0, 1, 40, 81]), (1, [127, 127, 126, 87, 46])])
@@ -149,16 +148,13 @@ def test_an_inside_frame_pen_insets_each_corner_by_itself(width):
     assert across == {3: [27, -26, -27, 26], 4: [36, -35, -36, 35]}[width]
 
 
-@pytest.mark.parametrize(
-    "layout,extent,expected", ((0, 48, 4), (1, 48, Fraction(7, 2)), (0, -48, Fraction(7, 2)), (1, -48, 4))
-)
-def test_pen_and_frame_consumers_share_layout_signed_scale(layout, extent, expected):
+@pytest.mark.parametrize("layout,extent", ((0, 48), (1, 48), (0, -48), (1, -48)))
+def test_a_layout_turns_the_sign_of_the_scale(layout, extent):
     mapping = Mapping(window_extent=(64, 64), viewport_extent=(extent, 72))
     mapping.set_layout(layout)
     sx, sy = mapping.linear_scale
     assert sx == Fraction(extent * (-1 if layout else 1), 64)
     assert sy == Fraction(9, 8)
-    assert frame_footprint(5, 1, sx, sy)[0] == expected
 
 
 @pytest.mark.parametrize(
