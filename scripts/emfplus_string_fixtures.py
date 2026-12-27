@@ -1962,14 +1962,14 @@ def postscript_curves(sheet):
     """Letters with curves and hints of all kinds, in each kind of smoothing, slanted and bold."""
     every = "omEsgdtzwx"
     lines = (
-        (SMOOTH, ((9, every, 0), (8, every[:8], 0)), 11),
+        (SMOOTH, ((9, every, 0), (8, "omEgdtz", 0)), 11),
         (SMOOTH, ((13, every, 0), (12, every[6:], 0)), 15),
         (CLEAR, ((10, every, 0), (11, every[1:7], 0)), 13),
         (CLEAR, ((14, every, 0), (15, "sg", 0)), 17),
         (FITTED, ((9, every, 0), (11, every[:7], 0)), 13),
         (FITTED, ((14, every, 0), (12, every[2:5], 0)), 17),
-        (SMOOTH, ((16, "omEg", FontStyle.ITALIC), (17, "Etwx", FontStyle.BOLD)), 20),
-        (CLEAR, ((17, "omEg", FontStyle.BOLD), (19, "Esd", FontStyle.ITALIC)), 21),
+        (SMOOTH, ((16, "omEs", FontStyle.ITALIC), (17, "Etwx", FontStyle.BOLD)), 20),
+        (CLEAR, ((17, "omEg", FontStyle.BOLD), (19, "Esg", FontStyle.ITALIC)), 21),
     )
     y = 0
     for hint, texts, high in lines:

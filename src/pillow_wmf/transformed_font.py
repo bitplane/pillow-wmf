@@ -342,20 +342,21 @@ class TransformedFont(OutlineFont):
         through, shift = (a, b + a * lean, c, d + c * lean), (0, 0)
         if self._sideways(index):
             through, shift = self.turned.matrix(through), self._shift(index)
-        samples = GRAY_SAMPLES if self.smoothing else 1
+        samples, closed = GRAY_SAMPLES if self.smoothing else 1, a * d - b * c < 0
         with self._lock:
             index, outline = self._loaded_outline(index)
-            if not self._touched() and (not b or not c or not (a or d)):
+            if not a or not d:
+                a, b, c, d = c, d, a, b  # On its side.
+            if not self._touched() and not (b and c):
                 # The hints are for the glyph as it stands, also where it lies on its side, and before it is sheared.
-                scales, corner = (abs(a or c), abs(d or b)), (0, 0)
+                scales, corner = (abs(a), abs(d)), (0, 0)
                 if self._sideways(index):
                     scales, corner = scales[::-1], (self.turned.descent, self.turned.ascent)
-                level = not b or not a
                 outline = self.stem_hints.fitted(
-                    index, outline, *scales, smoothed=bool(self.smoothing), corner=corner, level=level
+                    index, outline, *scales, smoothed=bool(self.smoothing), corner=corner, level=not c
                 )
             contours = postscript_contours(outline, through, self._ppem(), samples, shift=shift)
-            return index, contours, a * d - b * c < 0
+            return index, contours, closed
 
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
@@ -518,8 +519,7 @@ class TransformedFont(OutlineFont):
     def _finished(self, pixels, index):
         if not self.postscript:
             return self._cropped(super()._finished(pixels, index), index)
-        pixels = self._cropped(pixels, index)
-        return spread(pixels, (1, 0), self._repeats()) if self._smeared() else pixels
+        return self._cropped(spread(pixels, (1, 0), self._repeats()) if self._smeared() else pixels, index)
 
     def _repeats(self) -> int:
         """How many pixels to the right simulated bold repeats the bitmaps of PostScript outlines, whichever way the
@@ -683,7 +683,7 @@ class TransformedFont(OutlineFont):
         return self.smoothing == "cleartype"
 
     def _cropped(self, pixels, index):
-        """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
+        """The pixels within the font-wide bitmap, which has room for the simulated bold of PostScript outlines only.
 
         It is the box of the font's bounds (sheared for italic), widened by
         1/64 em up and down, through the matrix. A glyph that reaches far
@@ -777,7 +777,8 @@ class TransformedFont(OutlineFont):
         a, b, c, d = self.matrix
         level = not (b or c) or not (a or d)
         if self.postscript:
-            return self._upright_box(index) if level else self._slanted_box(index)
+            (low, high, most), rows = self._upright_box(index) if level else self._slanted_box(index)
+            return (low, high + self._repeats() * self.embolden, most), rows
         box = []
         if self._placed_sideways(index):
             if level:

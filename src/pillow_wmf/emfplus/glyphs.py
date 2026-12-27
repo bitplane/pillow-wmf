@@ -659,7 +659,14 @@ class GlyphSource(OutlineFont):
         unit = self.units_per_em << 16
         matrix = xx * across / unit, yx * across / unit, xy * down / unit, yy * down / unit
         stems = self.standard_stems
-        return ScanRules.through(matrix, self.units_per_em, stems.stated(index), plus=True, holes=not stems.overlapping)
+        return ScanRules.through(
+            matrix,
+            self.units_per_em,
+            stems.stated(index),
+            plus=True,
+            holes=not stems.overlapping,
+            fitted=self.hinted and self.fitted,
+        )
 
     def _covered(self, index: int, contours) -> set[tuple[int, int]]:
         """The samples that a glyph covers, from its ``_sample_contours``.

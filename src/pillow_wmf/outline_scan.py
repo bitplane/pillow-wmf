@@ -842,7 +842,7 @@ def smoothed_mask(
         control["smart"] = "rows"  # As the small ClearType text of real files has it.
     runs = covered_runs(contours, closed=closed, scale=(across, down), **control)
     if repeats:
-        runs, window = smeared_samples(runs, repeats, window), None
+        runs = smeared_samples(runs, repeats)
     if smoothing == "gray":
         return gray_levels(runs, bold, window, covering)
     return cleartype_levels(runs, rows, bold, window)

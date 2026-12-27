@@ -16,6 +16,8 @@ ONE, HALF = 0x10000, 0x8000
 LOWER_EDGE, UPPER_EDGE = -21 * ONE, -20 * ONE
 # Stems thinner than this move nothing.
 THINNEST = 4 * ONE
+# The level stem by which GDI+ decides whether tops are raised.
+THIN = 35 * ONE
 # From this far up or to the right, smoothing keeps the far edge of a stem sharp and not the near one.
 FAR = 200 * ONE
 # A stem that is wider, or narrower, than a usual width by no more than this is drawn as wide.
@@ -53,6 +55,8 @@ class Axis:
     def __init__(self, scale: int, samples: int = 1, emf_plus=False, smoothed=False, large_bold=False):
         self.scale, self.samples, self.pixel, self.emf_plus = scale, samples, samples * ONE, emf_plus
         self.smoothed, self.large_bold = smoothed, large_bold
+        # Whether stems go to a pixel by the shortest way, each on its own whatever a counter mask says.
+        self.shortest = emf_plus and (smoothed or large_bold)
         self._inverse = over(ONE, scale)
 
     def place(self, units: int) -> int:
@@ -67,14 +71,14 @@ class UsualWidths:
 
     def __init__(self, listed, standard: int, axis: Axis):
         self._least, self._whole = 0xBFFF if axis.emf_plus else 1, axis.large_bold
+        whole = 3 * (4 * ONE if axis.emf_plus and axis.smoothed else axis.pixel) // 2
         self._widths = []  # Of each: the units, the places, and what a hidden one stands for and how near it is.
         listed = sorted({width for width in listed if width > 0})
-        if not listed:
+        if not listed or axis.emf_plus and len(listed) > 1 and standard not in listed:
             return
-        alone = standard > 0
-        standard = standard if alone else listed[0]
+        standard = standard if standard > 0 else listed[0]
         place = axis.place(standard)
-        if alone and 0 < place < 3 * axis.pixel // 2 or len(listed) == 1:
+        if 0 < place < whole or len(listed) == 1:
             if place <= WIDEST + 1:
                 self._widths = [(standard, place, 0, 0)]
             return
@@ -188,23 +192,28 @@ class Zones:
         self._zones = [_Zone(low, high, bottom, axis.place(low), axis.place(high)) for low, high, bottom in rules.zones]
         if rules.family:
             self._follow_family()
-            if stem < 2 * axis.pixel:
-                self._raise_tops(stem)
-        self._lower_bottoms()
+        if axis.emf_plus:
+            stem = axis.place(THIN)
+        if stem < 2 * axis.pixel and (rules.family or axis.emf_plus):
+            self._raise_tops(stem)
+        if stem < 2 * axis.pixel or not axis.emf_plus:
+            self._lower_bottoms()
         most = max((high - low for low, high, _ in rules.zones), default=0)
         self._scale = rules.scale
         if times(max(most, 0), rules.scale) >= ONE:
             self._scale = over(ONE, most) - 1
 
     def _follow_family(self):
-        """A line goes where that of the family is that is nearest, if it is less than a pixel away."""
+        """A line goes where that of the family is that is nearest, if it is less than a pixel away in GDI+, and in GDI
+        less than a sample."""
         axis = self._axis
+        near_enough = axis.pixel if axis.emf_plus else ONE
         for zone in self._zones:
             family = [(low, high) for low, high, bottom in self._rules.family if bottom == zone.bottom]
             for line, name in enumerate(("low_place", "high_place")):
                 place = getattr(zone, name)
                 near = min((axis.place(other[line]) for other in family), key=lambda at: abs(at - place), default=None)
-                if near is not None and abs(near - place) < ONE:
+                if near is not None and abs(near - place) < near_enough:
                     setattr(zone, name, near)
 
     def _raise_tops(self, stem):
@@ -337,11 +346,8 @@ class Locks:
         self._insert(_Lock(edge, place, edge, place, bool(aligned), True))
 
     def add_three(self, stems):
-        """Hold three stems that a counter mask names, the middle one as far from either of the others.
-
-        Smoothed level ones of GDI+ aren't spaced.
-        """
-        found, spaced = [], not self.axis.emf_plus or self.axis.samples == 1
+        """Hold three stems that a counter mask names, the middle one as far from either of the others."""
+        found = []
         for start, width in stems:
             low, high = min(start, start + width), max(start, start + width)
             own = self.axis.place(high - low)
@@ -355,8 +361,8 @@ class Locks:
         wider = found[2][0] - found[0][0] < places[2] - places[0]
         gap = min(gaps) if wider else max(gaps)
         for number, (middle, _, half, half_to) in enumerate(found):
-            place = places[0] + number * gap if spaced else places[number]
-            self._insert(_Lock(middle - half, place - half_to, middle + half, place + half_to, spaced))
+            place = places[0] + number * gap
+            self._insert(_Lock(middle - half, place - half_to, middle + half, place + half_to, True))
 
     def _centred(self, start, width, taken, middle, side=0):
         """Where the middle of a stem goes, so that its edges are on the lines between pixels.
@@ -391,7 +397,7 @@ class Locks:
             return nearest(low, pixel) + half
         if side > 0:
             return nearest(high, pixel) - half
-        if not (self.axis.smoothed or self.axis.large_bold):
+        if not self.axis.shortest:
             middle = nearest(middle) if (nearest(taken) >> 16) % 2 == 0 else (middle & -ONE) + HALF
             middle += (
                 nearest(middle - half) - (middle - half) if start < FAR else nearest(middle + half) - (middle + half)

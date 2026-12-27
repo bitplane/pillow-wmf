@@ -1750,9 +1750,11 @@ def postscript_cells(d):
 
 
 def postscript_hints(d):
-    """Letters with PostScript outlines and hints of all kinds, smoothed or not, upright, sheared, slanted and bold."""
+    """Letters with PostScript outlines and hints of all kinds, smoothed or not, upright, sheared, on their side, slanted and
+    bold."""
     every, level = "omEsgdtzwx", (1.0, 0.0, 0.0, 1.0)
     lean, climb = (1.0, 0.0, 0.3, 1.0), (1.0, 0.2, 0.0, 1.0)
+    side_lean, side_climb = (0.0, 1.0, -1.0, 0.3), (0.2, 1.0, -1.0, 0.0)
     cells = (
         (0, 0, 9, 3, every, level, {}),
         (65, 0, 8, 4, every, level, {}),
@@ -1764,11 +1766,13 @@ def postscript_hints(d):
         (106, 39, 14, 4, "sg", level, {}),
         (0, 56, 17, 4, every, level, {}),
         (0, 74, 21, 3, "omEsgdtz", level, {}),
-        (0, 96, 16, 3, "mEg", lean, {}),
+        (0, 96, 16, 3, "mEs", lean, {}),
         (38, 96, 19, 4, "Es", lean, {}),
         (68, 90, 18, 3, "omE", climb, {}),
         (108, 94, 22, 4, "x", climb, {}),
-        (2, 112, 14, 3, "osgd", level, {"italic": 1}),
+        (128, 59, 9, 3, "mEo", side_lean, {}),
+        (125, 82, 9, 4, "Em", side_climb, {}),
+        (2, 112, 14, 3, "ogdm", level, {"italic": 1}),
         (44, 113, 13, 4, "mEtw", level, {"weight": 700}),
         (84, 113, 12, 3, "mEtwx", level, {"weight": 700}),
     )

@@ -89,14 +89,25 @@ def _fixed(value) -> int:
 def _ways(font: FontHints, across: int, down: int, kind) -> tuple:
     """For upright stems and for level ones, how they move at a scale: an axis, the usual widths and the zones."""
     upright, level = Axis(across, *kind[0]), Axis(down, *kind[1])
+    widths, heights = font.upright, font.level
+    if level.emf_plus:
+        widths, heights = _with_standard(widths, heights[1]), _with_standard(heights, font.upright[1])
     return (
-        (upright, UsualWidths(*font.upright, upright), None),
+        (upright, UsualWidths(*widths, upright), None),
         (
             level,
-            UsualWidths(*font.level, level),
-            Zones(font.zones, level, level.place(font.level[1] or min(font.level[0], default=0))),
+            UsualWidths(*heights, level),
+            Zones(font.zones, level, level.place(heights[1] or min(heights[0], default=0))),
         ),
     )
+
+
+def _with_standard(widths, other):
+    """The listed and the standard width of stems as GDI+ has them, where a missing one is that of the ``other``
+    direction, or the least one listed."""
+    listed, standard = widths
+    standard = standard or other or min(listed, default=0)
+    return listed or ((standard,) if standard else ()), standard
 
 
 class _Hints(OutlineExtractor):
@@ -210,7 +221,7 @@ def _held(way, stems, group, shift, spread):
     locks, three = Locks(axis, widths, zones), []
     for low, high in stems:
         stem = _fixed(low) - shift, _fixed(high) - _fixed(low)
-        if (low, high) not in group:
+        if (low, high) not in group or axis.shortest:
             locks.add(*stem)
             continue
         three.append(stem)

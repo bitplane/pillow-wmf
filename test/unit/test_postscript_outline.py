@@ -302,11 +302,12 @@ def test_smoothed_bold_repeats_samples():
     assert smeared_samples([(0, 0, 3), (0, 5, 6), (1, 0, 1)], 1) == [(0, 0, 10), (1, 0, 5)]
 
 
-def test_the_window_cuts_samples_before_they_are_repeated():
-    assert smeared_samples([(0, 0, 9)], 1, (0, 2, inf)) == [(0, 0, 12)]
-    assert smeared_samples([(0, 0, 9)], 1, (1, 2, inf)) == [(0, 4, 12)]
-    assert smeared_samples([(0, 0, 9)], 1, (2, 3, 1)) == []
-    assert smeared_samples([], 1, (2, 3, 1)) == []
+@pytest.mark.parametrize("quality", [3, 4])
+def test_bold_letters_keep_a_stem_that_the_box_of_the_font_ends_before(quality):
+    letters = {"A": [box(0, 0, 100, 700), box(600, 0, 700, 700)]}
+    face = font(letters=letters, box_=(0, -200, 600, 800))
+    plain, bold = (columns(levels(face, em=10, quality=quality, weight=weight)) for weight in (400, 700))
+    assert (plain, bold) == ((0, 1), (0, 7))
 
 
 def second_letter(face, em, **style):
