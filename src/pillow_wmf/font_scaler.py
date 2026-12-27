@@ -26,11 +26,10 @@ LEAST_LINES = 4
 
 
 def postscript_slant(italic_angle: float) -> int:
-    """That share of PostScript outlines: by the angle that the font itself gives, or by 10 degrees if it gives none.
-
-    Windows was only asked about a font that leans to the right, so the 10 degrees also stand in for other angles.
-    """
-    return round(tan(radians(-italic_angle if 0 < -italic_angle <= 45 else 10)) * 0x10000)
+    """That share of PostScript outlines: by the angle that the font itself gives, to the tenth of a degree, whichever way
+    it leans, or by 10 degrees if it gives none."""
+    tenths = rounded(italic_angle * 10)
+    return round(tan(radians(-tenths / 10 if 0 < abs(tenths) < 900 else 10)) * 0x10000)
 
 
 def _saturated(value):

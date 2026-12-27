@@ -1107,7 +1107,8 @@ class FontFace:
         bold = postscript_repeats(size.whole) if size.bold else 0
         left, right = (rounded(units * across) for units in self.bounds[::2])
         ascent, descent = self._cell(size)
-        return rounded(left - lean * descent), rounded(right + lean * ascent) + bold, inf
+        first, last = sorted((-lean * descent, lean * ascent))
+        return rounded(left + first), rounded(right + last) + bold, inf
 
     def _rules(self, size, underline, strikeout):
         """The position and thickness, in pixels, of each rule text is drawn with."""
