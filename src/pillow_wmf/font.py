@@ -8,7 +8,7 @@ from fractions import Fraction
 from functools import cached_property
 from importlib.resources import files
 from io import BytesIO
-from math import ceil, inf
+from math import ceil, hypot, inf
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -98,6 +98,8 @@ class _Size:
     blank: bool
     # Whether the face's device metrics (VDMX) are left out.
     proportional: bool = False
+    # Whether simulated bold makes the advances wider too; see ``FontFace.forces_bold``.
+    widened: bool = False
 
     @cached_property
     def matrix(self) -> tuple:
@@ -332,6 +334,18 @@ class FontFace:
     def emboldened(self, weight: int) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""
         return simulates_bold(self.weight, weight, bold_from=self.bold_from)
+
+    def forces_bold(self, matrix: Linear) -> bool:
+        """Whether GDI repeats the pixels of letters as for simulated bold, although their advances stay, because a
+        PostScript font asks for that and its standard stems take less than one and a half pixels."""
+        if self.truetype or not self.standard_stems.bold:
+            return False
+        upright, level = (width or 0 for width in self.standard_stems.given[0])
+        a, b, c, d = matrix
+        across, up = hypot(a, c), hypot(b, d)
+        if (a or d) and (b or c):
+            up = across  # Stems of turned letters are all measured across.
+        return 0 < max(upright * across, level * up) < 1.5
 
     @property
     def draws_text(self) -> bool:
@@ -648,7 +662,7 @@ class FontFace:
             self.units_per_em,
             self.ascent,
             self.descent,
-            self.advances(bold=size.bold),
+            self.advances(bold=size.widened),
             oblique=size.italic,
             embolden=size.bold,
             blank=size.blank,
@@ -839,7 +853,9 @@ class FontFace:
             size, width, whole = -down * units, across * units, None
         whole = whole_em(size, units) if whole is None else whole
         ink = self.ink(quality, whole)
-        return _Size(units, size, width, whole, *ink, escapement % 3600, synthetic_bold, synthetic_italic, blank)
+        size = _Size(units, size, width, whole, *ink, escapement % 3600, synthetic_bold, synthetic_italic, blank)
+        forced = self.forces_bold(size.matrix)
+        return replace(size, bold=synthetic_bold or forced, widened=synthetic_bold and not forced)
 
     def _of_size(self, size, missing_glyph, underline, strikeout):
         if missing_glyph not in ("error", "notdef"):
@@ -873,7 +889,8 @@ class FontFace:
 
         def realized():
             face = self._drawn_by_gdi(matrix, smoothing)
-            turned, ink_spans, advances = face.turned, face.ink_spans, face.advances(bold=synthetic_bold)
+            forced = face.forces_bold(matrix)
+            turned, ink_spans, advances = face.turned, face.ink_spans, face.advances(bold=synthetic_bold and not forced)
             if turned is not None and face.truetype and not (upright or quarter):
                 turned = turned.slanted
                 ink_spans = TurnedExtents(turned, 0)
@@ -894,7 +911,7 @@ class FontFace:
                 unit_matrix=unit_matrix,
                 reversed_escapement=reversed_escapement,
                 oblique=synthetic_italic,
-                embolden=synthetic_bold,
+                embolden=synthetic_bold or forced,
                 blank=blank,
                 bounds=face._bitmap_bounds(quarter),
                 outlined=face.fills_outlines(matrix, smoothing),
@@ -992,7 +1009,7 @@ class FontFace:
             ascent,
             descent,
             self.hinted,
-            self.advances(bold=size.bold),
+            self.advances(bold=size.widened),
             float32(size.width / units),
             size.smoothing,
             self.break_character,
