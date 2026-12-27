@@ -2003,6 +2003,20 @@ def postscript_strokes(sheet):
     _hinted_lines(sheet, STROKES, lines)
 
 
+def postscript_flex(sheet):
+    """Letters with pairs of shallow curves, which are drawn straight in small letters, in each kind of smoothing."""
+    every = "IluH"
+    lines = (
+        (FITTED, ((9, every, 0), (11, every, 0), (13, every, 0)), 14),
+        (FITTED, ((15, every, 0), (17, every, 0)), 18),
+        (FITTED, ((21, "IlH", 0), (24, "IlH", 0)), 25),
+        (CLEAR, ((10, every, 0), (12, every, 0), (14, every, 0)), 16),
+        (CLEAR, ((16, every, 0), (19, every, 0)), 20),
+        (SMOOTH, ((18, every, 0), (22, "IlH", 0)), 23),
+    )
+    _hinted_lines(sheet, HINTED, lines)
+
+
 def devanagari(sheet):
     """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
 
@@ -3053,6 +3067,7 @@ SHEETS = {
     "postscript-hints": postscript_hints,
     "postscript-curves": postscript_curves,
     "postscript-strokes": postscript_strokes,
+    "postscript-flex": postscript_flex,
     "postscript-letters": postscript_letters,
     "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,

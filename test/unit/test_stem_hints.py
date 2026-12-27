@@ -413,6 +413,32 @@ def test_the_mask_says_which_stems_hold():
     )
 
 
+def hollow(units, depth=None):
+    """A box of 700 units with a foot that is hollow, drawn by two curves that may say how deep they are if straight."""
+    curves = [100, 60, units, 40, 40, 60, 100, "hflex"]
+    if depth is not None:
+        curves = [100, 0, 60, units, 40, 0, 40, 0, 60, -units, 100, 0, depth, "flex"]
+    return with_letter([700, 100, 0, "rmoveto", *curves, 700, "vlineto", -400, "hlineto", "endchar"])
+
+
+@pytest.mark.parametrize(
+    ("units", "depth", "shows"), [(45, None, False), (60, None, True), (60, 70, False), (45, 30, True)]
+)
+def test_shallow_curves_are_straight_unless_they_are_half_a_pixel_deep(units, depth, shows):
+    # An em of ten pixels: 45 units are less than half of one, and 60 are more.
+    dc = RasterContext(40, 40, fonts=FontCollection([face := hollow(units, depth)]))
+    dc.select_object(dc.create_font(Font(height=-10, quality=3, face_name=face.family.encode())))
+    dc.set_text_alignment(TA_BASELINE)
+    dc.text_out(10, 20, b"A")
+    foot = dc.image.convert("L").crop((11, 19, 15, 20))
+    assert (255 in foot.get_flattened_data()) == shows
+
+
+@pytest.mark.parametrize("program", [[1, 2, 3, "flex"], ["flex"], [9, 9, 9, 9, 9, 9, 9, "hflex", "endchar"]])
+def test_damaged_shallow_curves_do_not_stop_the_text(program):
+    darkest(with_letter(program), b"A", em=10, quality=3)
+
+
 def test_a_letter_with_an_accent_has_the_stems_of_both():
     # The end of a charstring can add two letters: the B, and the O moved down.
     joined = with_letter([700, 0, -580, 66, 79, "endchar"])
