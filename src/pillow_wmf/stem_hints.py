@@ -459,14 +459,14 @@ def _flexed(drawn, moved, pixels):
     ``pixels`` are those a unit, or samples, across and up; None in letters that lean, whose curves stay as deep as they
     are.
     """
-    (start, stems, _), (_, _, depth), *_ = drawn
+    (start, *_), (_, stems, depth), *_ = drawn
     points = [point for point, *_ in drawn[1:]]
     middle, end = points[2], points[5]
     # The point beside the middle that is as high as the curves start.
     level = abs(end[0] - start[0]) >= abs(end[1] - start[1])
     flat = (middle[0], start[1]) if level else (start[0], middle[1])
-    places = [list(moved(point, drawn[1][1])) for point in points]
-    to, last = moved(flat, drawn[1][1]), places[5]
+    places = [list(moved(point, stems)) for point in points]
+    to, last = moved(flat, stems), places[5]
     way = int(abs(to[0] - places[2][0]) < abs(to[1] - places[2][1]))
     if pixels and places[2][way] != last[way]:
         pixel, half = pixels[way], Fraction(1, 2)
