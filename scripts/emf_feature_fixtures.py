@@ -1898,9 +1898,42 @@ def postscript_sideways(d):
         _hinted_cells(d, family, [(x, y, em, quality, letters, *style)])
 
 
-def _hinted_cells(d, family, cells):
+def postscript_paper(d):
+    """The paper behind PostScript letters in slanted lines, which ends where their ink does, upright letters in
+    simulated italic that are cut at the font's box, and smoothed ones too small to cover a pixel."""
+    level = 1.0, 0.0, 0.0, 1.0
+    wide, flat, steep = ((c, -s, s, c) for c, s in ((0.8660254, 0.5), (0.9961947, 0.0871557), (0.6427876, 0.7660444)))
+    italic, both = {"italic": 1}, {"italic": 1, "weight": 700}
+    hinted, letters, strokes, bars = (f"Pillow WMF {name}" for name in ("Hinted", "Letters", "Strokes", "Bars"))
+    cells = (
+        (0, 14, 16, 4, "uw", wide, italic, hinted),
+        (34, 12, 12, 4, "gl", flat, italic, hinted),
+        (62, 14, 14, 4, "Id", wide, both, hinted),
+        (92, 14, 11, 4, "xz", steep, italic, hinted),
+        (0, 42, 12, 4, "be", flat, italic, letters),
+        (26, 46, 18, 3, "RW", wide, {}, letters),
+        (68, 46, 13, 3, "no", steep, {}, letters),
+        (94, 42, 13, 4, "MN", flat, both, letters),
+        (0, 74, 16, 4, "cd", wide, italic, strokes),
+        (32, 72, 12, 4, "gh", flat, both, strokes),
+        (58, 74, 11, 3, "ij", flat, {}, strokes),
+        (84, 80, 18, 4, "ef", steep, italic, strokes),
+        (0, 98, 14, 4, "mo", level, italic, hinted),
+        (28, 98, 6, 4, "uwEH", level, italic, hinted),
+        (52, 98, 13, 4, "cdij", level, italic, strokes),
+        (0, 116, 5, 4, "qrklef", level, italic, bars),
+        (26, 114, 12, 4, "qr", level, italic, bars),
+        (56, 116, 18, 4, "qr", wide, {}, bars),
+        (92, 112, 13, 4, "EF", flat, italic, bars),
+    )
+    d.add(fixed.SetBkColor(0xB0D8F0))
+    for *cell, family in cells:
+        _hinted_cells(d, family, [cell], mode=2)
+
+
+def _hinted_cells(d, family, cells, mode=1):
     """Texts of a font, each as (left, top, em, quality, text, matrix, style)."""
-    d.add(fixed.SetBkMode(1))
+    d.add(fixed.SetBkMode(mode))
     for x, y, em, quality, letters, matrix, style in cells:
         d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(y))))
         text_font(d, -d.u(em), family, quality=quality, **style)
@@ -4814,6 +4847,7 @@ FEATURES = (
     ("postscript-forced-bold", postscript_forced_bold, (128,)),
     ("postscript-stretched", postscript_stretched, (128,)),
     ("postscript-sideways", postscript_sideways, (128,)),
+    ("postscript-paper", postscript_paper, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

@@ -62,9 +62,9 @@ def test_the_outline_leans_in_whole_units_outwards():
         advance, bearing = font["hmtx"]["A"]
         font["hmtx"]["A"] = advance, bearing + 7
         font.save(file := BytesIO())
-    # A bearing that the font's tables state moves the box of GDI, but not DirectWrite's.
+    # A bearing that the font's tables state moves nothing.
     moved = FontFace(file.getvalue())
-    assert moved.ink_spans[moved.cmap[ord("A")]] == (57, 557)
+    assert moved.ink_spans[moved.cmap[ord("A")]] == (50, 550)
     assert moved.design_spans[moved.cmap[ord("A")]] == (50, 550)
     assert moved.leaned_spans[moved.cmap[ord("A")]] == (50, 618)
 
