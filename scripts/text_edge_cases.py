@@ -107,13 +107,11 @@ TOPS = (
 )
 # Accents on a turned space whose width is part of a unit over a whole one.
 TURNED_SPACES = tuple(
-    (4, 14, f"Upright Mark {name}", em, 300, f" {mark}", quality, 400, 0, (0, 0), (), style)
-    for name, mark, quality, style, sizes in (
-        ("Shapes", "\u309a", 5, VERTICAL, (9, 13, 16)),
-        ("Shapes", "\u309a", 3, VERTICAL, (12, 19, 22)),
-        ("Heights", "\u3099", 3, VERTICAL, (9, 13, 16)),
-        ("Heights", "\u3099", 5, VERTICAL, (12, 19, 22)),
-        ("Heights", "\u3099", 5, {}, (9, 12, 13, 16)),
+    (4, 14, "Upright Mark Heights", em, 300, " \u3099", quality, 400, 0, (0, 0), (), style)
+    for quality, style, sizes in (
+        (3, VERTICAL, (6, 9, 13, 16)),
+        (5, VERTICAL, (12, 15, 19, 22)),
+        (5, {}, (9, 12, 13, 16)),
     )
     for em in sizes
 )
