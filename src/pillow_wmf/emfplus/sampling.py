@@ -42,7 +42,6 @@ LONG_COPY, COPY_WORK = 16, 4  # The same for pixels that are only copied, which 
 START_WORK = 1500  # Of a run, before its pixels.
 KEPT_BYTES = 1 << 26
 LONGER_ROWS = 8  # How much longer than a run a row may be, to be read as a whole for it.
-MAX_STRETCHED_WIDTH = 0x8000  # The fixed point ends here, and GDI+ leaves its rows transparent.
 
 
 class Sampler(Protocol):
@@ -593,7 +592,10 @@ class _BorderRows:
 
 
 class StretchSampler:
-    """A prefiltered stretch of upright rectangles: rows first, then columns."""
+    """A prefiltered stretch of upright rectangles: rows first, then columns.
+
+    GDI+ leaves images wider than 32,768 pixels transparent, which this does not.
+    """
 
     def __init__(self, tiles: Tiles, source: Extent, destination: Extent, kernel: Kernel):
         self._tiles = tiles
@@ -712,8 +714,6 @@ class StretchSampler:
             charge_bitmap_work(self._tiles.width // FILTERED_PIXEL_WORK)
             first, last = known.find(0, begin, end), known.rfind(0, begin, end) + 1
             data = self._tiles.source.row(line)
-            if self._tiles.width > MAX_STRETCHED_WIDTH:
-                data = bytes(len(data))
             if missing >= max(LONG_ROW, (last - first) // 2) and self._across.reaches(self.width):
                 pixels[4 * first : 4 * last] = self._filtered_row(data, first, last, missing)
             else:
