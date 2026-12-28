@@ -9,7 +9,6 @@ from random import Random
 import pytest
 from PIL import Image
 
-from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR, WHOLE_PIXELS, Grid, coverage, grid_of
@@ -224,11 +223,46 @@ def test_outlines_of_rows_that_are_alike_have_no_corners_between_them():
     )
 
 
-def test_inset_pens_of_huge_figures_count_against_the_budget():
+@pytest.mark.parametrize("place", (PLACE, replace(PLACE, grid=None)))
+def test_inset_pens_draw_figures_far_larger_than_the_picture(place):
+    """Two frames, the inner one a hole, whose sides run through the picture."""
     pen = Pen(2.0, BLACK, alignment=PenAlignment.INSET)
-    path = Path.create([(1, 1), (9, 4e6), (30, 1)], [0, 1, 0x81])
-    with pytest.raises(ResourceLimitError), GeometryBudget(1_000_000).activate():
-        list(aliased.stroke(fixed.DrawPath(0, path=0), pen, PLACE, named=path))
+
+    def drawn(reach):
+        frames = [
+            (4, -reach),
+            (30, -reach),
+            (30, reach),
+            (4, reach),
+            (12, -reach),
+            (12, reach),
+            (22, reach),
+            (22, -reach),
+        ]
+        path = Path.create(frames, [0, 1, 1, 0x81] * 2)
+        with GeometryBudget(100_000).activate():
+            return [
+                span for span in aliased.stroke(fixed.DrawPath(0, path=0), pen, place, named=path) if 0 <= span[0] < 30
+            ]
+
+    assert drawn(4e6) == drawn(100) != []
+
+
+def test_inset_pens_look_at_all_rows_of_a_figure_that_the_budget_allows():
+    """Only one that would be refused is approximated by the rows near the picture, which moves a side of this one."""
+    pen = Pen(8.0, BLACK, alignment=PenAlignment.INSET)
+    points = [(17.3, -2891.7), (66.7, -3948.5), (30.3, 3186.4), (-11.9, 434.2), (41.7, -3672.8), (17.9, 1627.8)]
+    path = Path.create(points, [0, 1, 1, 1, 1, 0x81])
+
+    def drawn(points, area=PLACE.area):
+        with GeometryBudget(points).activate():
+            spans = list(aliased.stroke(fixed.DrawPath(0, path=0), pen, replace(PLACE, area=area), named=path))
+        return [span for span in spans if 0 <= span[0] < 64]
+
+    # Rows in the picture cost nothing, so in one as high as the figure they all count.
+    exact = drawn(1000, Area((0, -4000, 64, 4000)))
+    assert drawn(60_000) == exact
+    assert len(drawn(20_000)) == len(exact) and drawn(20_000) != exact
 
 
 # Blending
