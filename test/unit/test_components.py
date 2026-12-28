@@ -1,12 +1,16 @@
 """Where the components of composite glyphs go: ``test/fonts/composite.ttf`` places a comb by known offsets."""
 
 from fractions import Fraction
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
 
 from pillow_wmf import FontFace
 from pillow_wmf.components import (
+    ARGS_ARE_XY,
     SIXTEENTHS,
     UNROUNDED,
     WHOLE,
@@ -17,6 +21,8 @@ from pillow_wmf.components import (
     sized_offsets,
     to_grid,
 )
+from pillow_wmf.freetype_face import UnrealizedFont
+from pillow_wmf.instructions import Kind
 
 ROOT = Path(__file__).resolve().parents[2]
 # 16.16 pixels per unit at 20 pixels to an em of 1000.
@@ -125,18 +131,35 @@ def test_parts_with_a_scale_are_rounded_once(parts):
     assert list(found) == [*range(6)]
     part, points = found[0]
     assert points == [(100, 7)]
-    assert not part.mirrored
     assert part.exact(100, 7) == (Fraction(100 * round(0.81 * 0x4000), 0x4000), 7)
     assert part.rounded(100, 7) == (81, 7)
     assert parts.composites.scaled(parts.cmap[ord("A")], None) == {}
 
 
-def test_mirrored_parts_are_rounded_down(parts):
-    found = parts.composites.scaled(parts.cmap[ord("G")], lambda _: [[(100, 7)]])
-    part, _ = found[0]
-    assert part.mirrored
-    assert (part.rounded(101, 0)[0], part.mirrored_place(101, 0)) == (-82, -82)
-    assert (part.rounded(99, 0)[0], part.mirrored_place(99, 0)) == (-80, -81)
+@pytest.mark.parametrize("quality", [3, 4, 5])
+def test_parts_that_nest_twice_at_every_depth_come_to_an_end(quality):
+    """An A of 2**18 bars, more than any outline has room for."""
+    font = TTFont(ROOT / "test/fonts/composite.ttf")
+    glyphs = font["glyf"]
+    last = font.getBestCmap()[ord("|")]
+    for depth in range(18):
+        nested = glyphs[name := f"nested{depth}"] = Glyph()
+        nested.numberOfContours, nested.components = -1, []
+        nested.xMin = nested.yMin = nested.xMax = nested.yMax = 0
+        for _ in range(2):
+            part = GlyphComponent()
+            part.glyphName, part.x, part.y, part.flags = last, 0, 0, ARGS_ARE_XY
+            nested.components.append(part)
+        font["hmtx"][name], last = (1000, 0), name
+    glyphs[font.getBestCmap()[ord("A")]] = glyphs[last]
+    font.recalcBBoxes = False
+    font.save(stream := BytesIO())
+    face = FontFace(stream.getvalue())
+    offsets = sized_offsets(0x8000, 0x8000)
+    assert face.composites.contour_offsets(face.cmap[ord("A")], offsets) is None
+    assert face.instructions.fitted(face.cmap[ord("A")], (0x8000, 0x8000), Kind(cleartype=False), (64, 64)) is None
+    with pytest.raises(UnrealizedFont):
+        face.at_size(20, quality=quality).glyph("A", 10**6)
 
 
 def test_grayscale_masks_leave_out_columns_that_no_sample_covers(face):

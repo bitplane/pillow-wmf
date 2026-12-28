@@ -40,6 +40,8 @@ MOVED_ACROSS, MOVED_UP = 1, 2
 # How deep functions call others, and how many instructions and points a glyph may take before it counts as one
 # whose programs fail.
 MOST_CALLS, MOST_STEPS = 64, 1 << 20
+# How many parts a glyph may have. A few that nest each other twice at every depth would take hours.
+MOST_PARTS = 1 << 12
 # How many points one after another Windows follows to see which others place one.
 MOST_LINKS = 50
 VERSION = 42
@@ -70,8 +72,6 @@ class Kind:
     gray: bool = False
     rotated: bool = False
     stretched: bool = False
-    # Whether the glyph is upright and smoothed, whose scaled parts Windows rounds once.
-    level: bool = False
 
     @property
     def unsmoothed(self) -> "Kind":
@@ -284,6 +284,7 @@ class _Size:
         self.state = GraphicsState() if self.anew else state
         # The last glyph, which text asks for again for its width and its end.
         self._last = None, None
+        self._parts = 0
 
     def glyph(self, index: int, grids: tuple[int, int], ratio: int = 0x10000) -> Fitted:
         """A glyph, fitted to a ``ratio`` in 16.16 between two widths, with the offsets of its parts rounded to
@@ -298,6 +299,7 @@ class _Size:
     def _fitted(self, index, grids, ratio) -> Fitted:
         # The programs of its parts share what they store, and other glyphs don't see it.
         shared = self.twilight.copy(), list(self.storage), list(self.controls)
+        self._parts = 0
         part = self._part(index, ratio, grids, shared, 0)
         zone, (origin, end) = part.zone, part.metrics
         across = -to_grid(origin, SIXTEENTHS if self.kind.cleartype else WHOLE)
@@ -308,7 +310,8 @@ class _Size:
     def _part(self, index, ratio, grids, shared, depth, matrix=None) -> "_Part":
         """A glyph as itself or as a part of another, whose ``matrix`` is its own scale with those of the glyphs that
         it is a part of."""
-        if depth > DEPTH:
+        self._parts += 1
+        if depth > DEPTH or self._parts > MOST_PARTS:
             raise ProgramError("Parts of parts without end")
         data = self.font.glyph(index)
         components = component_places(data)[0]
@@ -395,8 +398,9 @@ class _Size:
         through it in 64ths of font units."""
         xx, yx, xy, yy = matrix
         if sizes is not None:
-            nearest = self.kind.level
-            own, wanted = ([fine_scales(em, self.font.units_per_em, nearest=nearest) for em in ems] for ems in sizes)
+            own, wanted = (
+                [fine_scales(em, self.font.units_per_em, nearest=self.kind.gray) for em in ems] for ems in sizes
+            )
             xs, ys = (list(map(back, axis)) for (back, _), axis in zip(own, (xs, ys), strict=True))
         points = list(zip(xs, ys, strict=True))
         moved = (

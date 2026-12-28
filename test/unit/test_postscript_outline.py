@@ -141,7 +141,7 @@ def test_points_are_not_rounded_to_a_64th_of_a_pixel():
     outline = PlainOutline([(517, 0), (517, 2048), (2048, 2048), (2048, 0)], [1] * 4, [3])
     (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024), 1024)
     assert min(x for x, _ in contour) == Fraction(517, 16)
-    assert min(x for x, _ in scan_outline([contour], closed=True, dropout=False)) == 1
+    assert min(x for x, _ in scan_outline([contour], dropout=False)) == 1
 
 
 def test_the_outlines_of_a_style_lie_between_whole_units():
@@ -233,11 +233,11 @@ def square(left, top, right, bottom):
     ],
 )
 def test_touched_pixels(contours, expected):
-    assert touched_runs(contours) == covered_runs(contours, closed=True, touched=True) == expected
+    assert touched_runs(contours) == covered_runs(contours, touched=True) == expected
     pixels = {(column, row) for row, start, stop in expected for column in range(start, stop)}
     mirrored = [contour[::-1] for contour in contours]
-    assert scan_outline(contours, closed=True, touched=True) == pixels
-    assert scan_outline(mirrored, closed=False, touched=True) == pixels
+    assert scan_outline(contours, touched=True) == pixels
+    assert scan_outline(mirrored, touched=True) == pixels
     finer = {(column // 4, row // 4) for row, *ends in touched_runs(contours, (4, 4)) for column in range(*ends)}
     assert finer == pixels
 
@@ -337,6 +337,18 @@ def test_thin_level_stems_do_not_make_gray_text_of_gdiplus_darker():
         return source.mask(face.cmap[ord("A")], 0, 0, 1 << 20).pixels
 
     assert ink(83, 38) == ink(83, 83) != ink(76, 76)
+
+
+def test_gdiplus_scans_a_contour_from_the_point_where_the_font_starts_it(monkeypatch):
+    """The scan of PostScript outlines depends on it, unlike that of TrueType's; see ``turning_arcs``."""
+    face = font()
+    source = GlyphSource.create(face, (24 << 16, 0, 0, 24 << 16), 24, smoothing=Smoothing.GRAY)
+    index = face.cmap[ord("A")]
+    outline = source._sample_contours(index, *source.smoothing.samples, bold=False)
+    scanned = []
+    monkeypatch.setattr("pillow_wmf.emfplus.glyphs.scan_outline", lambda contours, **_: scanned.extend(contours))
+    source._covered(index, outline)
+    assert scanned == [[point for point, _ in contour] for contour in outline] != []
 
 
 def test_gdiplus_darkens_each_glyph_by_its_own_dictionary():

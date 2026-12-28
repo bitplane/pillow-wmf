@@ -134,7 +134,7 @@ def axis_scale(scale, units_per_em) -> Callable[[int], int]:
 def fine_scales(scale, units_per_em, *, nearest=False) -> tuple[Callable[[int], int], Callable[[int], int]]:
     """Scaling from 26.6 pixels back to 64ths of font units, and from these as ``axis_scale`` does from units.
 
-    Where their share is a small number, this rounds down, unless it is to go to the ``nearest``.
+    Where their share is a small number, this rounds down, unless it is to go to the ``nearest``, as in gray text.
     """
     numerator, denominator = _shares(scale, units_per_em)
     factor = fix_div(numerator, denominator) >> 6

@@ -172,8 +172,9 @@ def covered(glyph):
 def test_emfplus_letters_get_as_bold_either_way_round(face, pair, em, smoothing):
     usual, other = (emfplus(face, letter, em, smoothing) for letter in pair)
     assert (usual.size, usual.bearing) == (other.size, other.bearing)
-    # A contour's first point can round an edge the other way.
-    assert sum(map(ne, usual.pixels, other.pixels)) <= 3
+    # An edge along the centres of pixels is beside them by the way it runs, and a contour's first point can round one
+    # the other way. The sheet emfplus-text-scan has such letters.
+    assert sum(map(ne, usual.pixels, other.pixels)) <= 10 * usual.channels
 
 
 @pytest.mark.parametrize("turn", [(1, 0, 0, 1), (0, 1, -1, 0), (-1, 0, 0, -1)])

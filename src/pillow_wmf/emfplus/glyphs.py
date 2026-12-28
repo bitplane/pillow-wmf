@@ -30,7 +30,7 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..instructions import Fitted, FontPrograms, Kind
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
+from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_contours, scan_outline, sign
 from ..postscript_outline import LARGE, PlainOutline, bent_lines, stem_darkening
 from ..postscript_scan import ScanRules
 from ..stem_hints import StemHints
@@ -388,7 +388,7 @@ class GlyphSource(OutlineFont):
         try:
             return super()._device_contours(index, arcs=arcs, bold=bold)
         except UnrealizedFont:
-            return index, [], True  # GDI+ leaves out a glyph whose outline it cannot read.
+            return index, []  # GDI+ leaves out a glyph whose outline it cannot read.
 
     def _load(self, index: int, *, bold: bool = False):
         """The advance and the outline of a glyph as its instructions fitted them, in 26.6 pixels, or None without them.
@@ -524,7 +524,7 @@ class GlyphSource(OutlineFont):
             _, outline = self._load(index, bold=bold) or (0, None)
             contours = [] if outline is None else raw_contours(outline)
             return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
-        _, contours, _ = self._device_contours(index, bold=bold)
+        _, contours = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 
     def _arcs(self, index: int, *, bold: bool):
@@ -555,16 +555,15 @@ class GlyphSource(OutlineFont):
         They are scanned as the pixels of unsmoothed text are, with the font's dropout control in both directions,
         in a bitmap with room for the points off the outline's curves.
         """
-        points = [point for contour in contours for point, _ in contour]
-        arcs = [contour for contour in map(turning_arcs, contours) if contour]
-        if self._scaler().diagonal and not self.postscript:
+        control = self._dropout_control(index)
+        if self.postscript:
+            # All lines by now. Their scan depends on the point that a contour starts from, so it stays the font's.
+            return scan_outline([[point for point, _ in contour] for contour in contours], **control)
+        arcs = scan_contours(contours)
+        points = arcs.points
+        if self._scaler().diagonal:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        return scan_outline(
-            arcs,
-            closed=self._closed(),
-            points=points,
-            **self._dropout_control(index),
-        )
+        return scan_outline(arcs, points=points, **control)
 
     def _sampled(self, index: int, max_pixels: int) -> Glyph:
         """A glyph as a mask of samples, which its positions within a pixel share."""
@@ -604,7 +603,7 @@ class GlyphSource(OutlineFont):
         """The outline in pixels, y down: runs of points, and whether a run is a curve from the last point."""
         if self.postscript:
             return [_runs(contour) for contour in self._arcs(index, bold=self.embolden)]
-        _, contours, _ = self._device_contours(index, arcs=True)
+        _, contours = self._device_contours(index, arcs=True)
         result = []
         for contour in contours:
             points = from_on_curve([((float(x), float(y)), on) for (x, y), on in contour], lambda value: value / 2)

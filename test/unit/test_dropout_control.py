@@ -220,12 +220,12 @@ def test_a_narrow_font_keeps_the_scale_of_its_width():
 )
 def test_smart_dropout_control_takes_the_pixel_nearer_the_middle(left, right, column):
     stem = [(left, 84), (right, 84), (right, 236), (left, 236)]
-    assert scan_outline([stem, *SQUARES], closed=True) == {(1, row) for row in (1, 2, 3)} | SQUARE_PIXELS
-    nearer = scan_outline([stem, *SQUARES], closed=True, smart=True)
+    assert scan_outline([stem, *SQUARES]) == {(1, row) for row in (1, 2, 3)} | SQUARE_PIXELS
+    nearer = scan_outline([stem, *SQUARES], smart=True)
     assert nearer == {(column, row) for row in (1, 2, 3)} | SQUARE_PIXELS
     # Of two pixels above each other it is the lower one that has a tie.
     bar = [(y, 320 - x) for x, y in stem]
-    nearer = scan_outline([bar, *SQUARES], closed=True, smart=True)
+    nearer = scan_outline([bar, *SQUARES], smart=True)
     assert nearer == {(row, 4 - column) for row in (1, 2, 3)} | SQUARE_PIXELS
 
 
@@ -239,28 +239,28 @@ def test_smart_dropout_control_goes_down_the_columns_too(smoothing):
         return (left, top), (right, top), (right, bottom), (left, bottom)
 
     shape = [[(x, Fraction(y, samples)) for x, y in corners(*box)] for box in boxes]
-    plain, smart = (smoothed_mask(shape, smoothing, closed=True, dropout=True, smart=smart) for smart in (False, True))
+    plain, smart = (smoothed_mask(shape, smoothing, dropout=True, smart=smart) for smart in (False, True))
     assert plain != smart
 
 
 def test_smart_dropout_control_halves_arcs_in_whole_64ths():
     """The middle of the stroke is just right of the border between two pixels, and that of the points found left."""
     left, right = [(100, 84), (112, 173, 0), (122, 236)], [(140, 236), (130, 173, 0), (118, 84)]
-    covered = scan_outline([left + right, *SQUARES], closed=True, smart=True)
+    covered = scan_outline([left + right, *SQUARES], smart=True)
     assert covered == {(1, 1), (1, 2), (1, 3)} | SQUARE_PIXELS
 
 
 def test_smart_dropout_control_stays_in_the_glyph():
     """No centre is within the outline's extent across, and its bitmap is the one column that GDI gives it."""
     stem = [(130, 20), (150, 20), (150, 300), (130, 300)]
-    assert scan_outline([stem], closed=True, smart=True) == {(2, row) for row in range(5)}
+    assert scan_outline([stem], smart=True) == {(2, row) for row in range(5)}
 
 
 def test_the_nearest_pixel_of_a_postscript_stroke_can_be_beside_the_centres_it_reaches():
     """A stem that ends before the centres of the next column, and is nearer to those of the one before."""
     stem = [(225, 20), (286, 20), (286, 300), (225, 300)]
-    assert scan_outline([stem], closed=True, smart=True) == {(4, row) for row in range(5)}
-    assert scan_outline([stem], closed=True, postscript=ScanRules((0.02, 0, 0, -0.02), 1000, (None, None))) == {
+    assert scan_outline([stem], smart=True) == {(4, row) for row in range(5)}
+    assert scan_outline([stem], postscript=ScanRules((0.02, 0, 0, -0.02), 1000, (None, None))) == {
         (3, row) for row in range(5)
     }
 
@@ -271,17 +271,17 @@ def test_a_stroke_that_reaches_the_next_line_has_no_tip_there():
     # Two flags that slant down to the left. Neither gets to the next column's centres, but one passes the
     # next row's.
     short, long = [(96, 120), (60, 130), (60, 125), (96, 100)], [(96, 120), (60, 170), (50, 165), (96, 100)]
-    assert scan_outline([stem + short], closed=True, stubs=False) == filled
-    assert scan_outline([stem + long], closed=True, stubs=False) == filled | {(1, 2)}
+    assert scan_outline([stem + short], stubs=False) == filled
+    assert scan_outline([stem + long], stubs=False) == filled | {(1, 2)}
     for flag in (short, long):
-        assert scan_outline([stem + flag], closed=True) == filled | {(1, 2)}
+        assert scan_outline([stem + flag]) == filled | {(1, 2)}
 
 
 def test_an_edge_on_the_next_line_counts_where_the_outline_turns_clockwise():
     # The bar's top edge lies on the centres of row 1.
     bar = [(40, 96), (60, 96), (60, 300), (40, 300)]
-    assert scan_outline([bar], closed=True, stubs=False, points=ROOM) == {(1, 2), (1, 3)}
-    assert scan_outline([bar[::-1]], closed=True, stubs=False, points=ROOM) == {(1, 3)}
+    assert scan_outline([bar], stubs=False, points=ROOM) == {(1, 2), (1, 3)}
+    assert scan_outline([bar[::-1]], stubs=False, points=ROOM) == {(1, 3)}
 
 
 def test_a_contour_by_itself_that_turns_the_other_way_is_open():
@@ -298,39 +298,39 @@ def test_a_contour_by_itself_that_turns_the_other_way_is_open():
         ([outer, hole, other], ring | closed),
         ([outer, hole, other[::-1]], ring | {(7, 1)}),
     ):
-        found = scan_outline(contours, closed=True, oriented=True)
+        found = scan_outline(contours)
         assert found == wanted
-        runs = covered_runs(contours, closed=True, oriented=True)
+        runs = covered_runs(contours)
         assert {(column, row) for row, start, stop in runs for column in range(start, stop)} == wanted
 
 
 def test_dropout_control_goes_by_the_whole_outline_and_not_by_the_direction_of_a_part():
     stem, spike = [(20, 20), (110, 20), (110, 300), (20, 300)], [(200, 20), (215, 20), (215, 300), (200, 300)]
-    wanted = scan_outline([stem, spike], closed=True)
+    wanted = scan_outline([stem, spike])
     assert {(2, row) for row in range(5)} < wanted
-    assert scan_outline([stem, spike[::-1]], closed=True, oriented=True) == wanted
+    assert scan_outline([stem, spike[::-1]]) == wanted
 
 
 def test_a_stroke_without_any_width_loses_only_its_tips():
     down, across = [(40, 20), (40, 236)], [(20, 40), (236, 40)]
-    assert scan_outline([down], closed=True, stubs=False, points=ROOM) == {(1, 1), (1, 2)}
-    assert scan_outline([across], closed=True, stubs=False, points=ROOM) == {(1, 1), (2, 1)}
+    assert scan_outline([down], stubs=False, points=ROOM) == {(1, 1), (1, 2)}
+    assert scan_outline([across], stubs=False, points=ROOM) == {(1, 1), (2, 1)}
 
 
 def test_a_glyph_that_misses_the_centres_of_every_column_or_row_keeps_its_tips():
     stem = [(40, 20), (60, 20), (60, 236), (40, 236)]
     dash = [(y, x) for x, y in stem]
-    assert scan_outline([stem], closed=True, stubs=False) == {(1, row) for row in range(4)}
-    assert scan_outline([dash], closed=True, stubs=False) == {(column, 0) for column in range(4)}
+    assert scan_outline([stem], stubs=False) == {(1, row) for row in range(4)}
+    assert scan_outline([dash], stubs=False) == {(column, 0) for column in range(4)}
 
 
 def test_control_points_off_an_outline_can_reach_a_column_that_its_curves_miss():
     """A lens between 37 and 55 whose control points are at 28 and 64: it is in the first column and has tips."""
     lens = [((46, 4), 1), ((28, 180), 0), ((46, 358), 1), ((64, 180), 0)]
     contours = scan_contours([lens])
-    assert scan_outline(contours, closed=True, stubs=False) == {(0, row) for row in range(1, 5)}
-    assert scan_outline(list(contours), closed=True, stubs=False) == {(1, row) for row in range(6)}
-    moved = scan_outline(contours.moved(64), closed=True, stubs=False)
+    assert scan_outline(contours, stubs=False) == {(0, row) for row in range(1, 5)}
+    assert scan_outline(list(contours), stubs=False) == {(1, row) for row in range(6)}
+    moved = scan_outline(contours.moved(64), stubs=False)
     assert moved == {(1, row) for row in range(1, 5)}
 
 
@@ -339,5 +339,5 @@ def test_postscript_parts_that_overlap_are_filled_where_windows_leaves_holes():
     bars = [[(0, 64), (192, 64), (192, 128), (0, 128)], [(64, 0), (128, 0), (128, 192), (64, 192)]]
     rules = ScanRules((0.02, 0, 0, -0.02), 1000, (None, None))
     cross = {(1, 0), (0, 1), (1, 1), (2, 1), (1, 2)}
-    assert scan_outline(bars, closed=True, postscript=rules) == cross
-    assert scan_outline(bars, closed=True, postscript=rules._replace(holes=True)) == cross - {(1, 1)}
+    assert scan_outline(bars, postscript=rules) == cross
+    assert scan_outline(bars, postscript=rules._replace(holes=True)) == cross - {(1, 1)}

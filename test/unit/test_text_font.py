@@ -167,6 +167,11 @@ def test_committed_accent_fonts_are_reproducible(load_script):
                 assert all(glyf[cmap[ord(letter)]].isComposite() for letter in letters)
 
 
+def test_committed_scan_font_is_reproducible(load_script):
+    factory = load_script("scan_font.py")
+    assert factory["font_bytes"]() == factory["font_bytes"]() == factory["FONT_PATH"].read_bytes()
+
+
 def test_committed_direction_fonts_are_reproducible(load_script):
     factory = load_script("direction_font.py")
     drawn = []
