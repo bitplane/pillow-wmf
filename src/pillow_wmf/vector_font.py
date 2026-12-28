@@ -1084,26 +1084,26 @@ class VectorStrike(CodedGlyphs):
             frame.extend((start, tuple(centres), tuple(pens), unit))
         return tuple(origins), alignment.onward(end)
 
-    def oriented_cells(self, widths, centres, escapement=None, *, bold=True):
+    def oriented_cells(self, widths, centres, escapement=None, *, paired=False):
         """Bound the cells of a run turned apart from its glyphs, in its glyphs' 28.4 frame.
 
         Returns the least and greatest reach along the glyph baseline and
         the greatest and least height across it. The opaque box spans
-        them; GetTextExtentExPoint reports their spans, without the bold
-        overhang, as the run's size.
+        them; GetTextExtentExPoint reports their spans as the run's size.
+
+        The driver calls upright letters free of bearings, bold or not, and
+        GDI then takes a cell for its advance. It looks at their overhang
+        all the same when it lays out ``paired`` advances.
         """
-        include_bold = bold
         axes, frame = self._axes, self.driver_frame(escapement)
-        base, side = axes.base, axes.side
-        bold, italic = self._driver_overhang()
+        overhang = sum(self._driver_overhang()) if self.italic or paired else 0
         low = high = top = bottom = None
-        right_angle = (not base[0] and not side[1]) or (not base[1] and not side[0])
         for width, (centre, rise) in zip(widths, centres, strict=True):
             cell = self._driver_advance(width)
             origin = round_half_away(float32(centre * frame.along)) - int(cell / 2)
             lift = round_half_away(float32(centre * frame.across)) + rise
             low = origin - 4 if low is None else min(low, origin - 4)
-            reach = origin + cell + 4 + italic + (0 if right_angle or not include_bold else bold)
+            reach = origin + cell + 4 + overhang
             high = reach if high is None else max(high, reach)
             top = lift if top is None else max(top, lift)
             bottom = lift if bottom is None else min(bottom, lift)
@@ -1114,24 +1114,24 @@ class VectorStrike(CodedGlyphs):
         *_, mapping = self._turns(escapement)
         return _layout_length(mapping, self._axes.base), _layout_length(mapping, self._axes.side)
 
-    def oriented_box(self, widths, centres, start, escapement=None):
+    def oriented_box(self, widths, centres, start, escapement=None, *, paired=False):
         """The opaque box of a run turned apart from its glyphs, from its 28.4 start: pixel corners.
 
-        GDI bounds the glyph cells in the glyphs' own frame. Along the
-        glyph baseline each cell spans its advance plus the bold and italic
-        overhang, centred on the glyph's centre projected onto that
-        baseline, and padded by 4/16 pixel each side; across it, the
-        ascent to the descent from the centre's projection onto the glyph's
-        vertical. The escapement's unit vector is split between the two in
-        single precision, and each projection rounds half away from zero.
-        Each corner sums its two terms along the glyph's unit vectors,
-        each rounded half away from zero. Glyphs turned by right angles
+        GDI bounds the glyph cells in the glyphs' own frame. Along the glyph
+        baseline each cell spans its advance plus any overhang, centred
+        on the glyph's centre projected onto that baseline, and padded
+        by 4/16 pixel each side; across it, the ascent to the descent
+        from the centre's projection onto the glyph's vertical. The
+        escapement's unit vector is split between the two in single
+        precision, and each projection rounds half away from zero. Each
+        corner sums its two terms along the glyph's unit vectors, each
+        rounded half away from zero. Glyphs turned by right angles
         instead fill whole pixels from the start's nearest pixel corner,
-        outward to cover each extent, and one pixel further at the far end
-        along the glyph baseline.
+        outward to cover each extent, and one pixel further at the far
+        end along the glyph baseline.
         """
         base, side = self._axes.base, self._axes.side
-        low, high, top, bottom = self.oriented_cells(widths, centres, escapement)
+        low, high, top, bottom = self.oriented_cells(widths, centres, escapement, paired=paired)
 
         if not base[0] and not side[1]:
             # Turned by a right angle: whole pixels about the start's pixel.

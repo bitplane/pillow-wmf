@@ -388,11 +388,13 @@ class TextRuns(TextRealization):
         # along the escapement in logical units.
         inverse = float32(1 / float32(unit * float(scale)))
         extents = tuple(round_away(float32(pen * inverse)) for pen in pens)
-        box = strike.oriented_box(widths, centres, (run.fixed_origin[0] + dx, run.fixed_origin[1] + dy))
+        box = strike.oriented_box(
+            widths, centres, (run.fixed_origin[0] + dx, run.fixed_origin[1] + dy), paired=rises is not None
+        )
         # GetTextExtentExPoint reports the cells' spans in logical units:
         # over a logical unit's device length along the glyph baseline and
         # along its vertical, whatever transform or stretch maps the run.
-        low, high, top, bottom = strike.oriented_cells(widths, centres, bold=False)
+        low, high, top, bottom = strike.oriented_cells(widths, centres)
         size = tuple(
             round_away(float32(float32(span) * float32(1 / (16 * float(scale) * float(unit)))))
             for span, unit in zip((high - low, top - bottom), strike.oriented_units(), strict=True)
