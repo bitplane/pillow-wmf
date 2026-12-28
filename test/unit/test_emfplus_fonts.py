@@ -11,9 +11,11 @@ import emfplus_string_fixtures
 import emfplus_text_fixtures
 import emfplus_text_probe_cases
 import pytest
+from emfplus_fixtures import picture
+from emfplus_image_fixtures import embedded
 
 from pillow_wmf import FontCollection, FontFace, emf, play
-from pillow_wmf.emfplus import Graphics
+from pillow_wmf.emfplus import Graphics, Writer
 from pillow_wmf.emfplus.validation import file_header
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +133,12 @@ def test_the_end_waits_until_gdi_has_lost_the_fonts(registry, monkeypatch, capsy
 def test_installation_needs_windows():
     with pytest.raises(RuntimeError, match="Windows"), emfplus_fonts.installed_fonts([LAYOUT]):
         pass
+
+
+def test_families_of_a_nested_metafile():
+    writer = Writer()
+    writer.define(0, embedded(dict(emfplus_text_fixtures.cases())["emfplus-text-sizes"]))
+    assert emfplus_fonts.metafile_families(picture(writer).to_bytes()) == {FAMILY}
 
 
 def test_families_of_a_metafile():
