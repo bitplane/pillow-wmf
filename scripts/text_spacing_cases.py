@@ -12,6 +12,7 @@ from vertical_text_cases import (
     BIDI,
     CENTER,
     DOWN,
+    KERNED,
     LEFT,
     RASTER,
     READING,
@@ -158,6 +159,19 @@ def _unread():
         )
 
 
+def _unread_latin():
+    """Latin runs that skip the language pack, level above and upright below, in either graphics mode."""
+    base = Run(text="ABCHe", family="Pillow WMF Composite", window=(80, 150), options=ETO_IGNORELANGUAGE)
+    smart = replace(base, family="Pillow WMF Stubs Smart")
+    kerned = replace(base, family=KERNED, text="ABoxABl")
+    level = (base, 9), (base, 11), (kerned, 12), (smart, 13)
+    upright = (base, 12), (base, 14), (kerned, 13), (smart, 14)
+    for place, ((run, size), mode) in enumerate(zip(level, (1, 2, 1, 2), strict=True)):
+        yield replace(run, size=size, turn=0, mode=mode, opaque=True, at=(3 + 64 * (place % 2), 16 + 20 * (place // 2)))
+    for place, ((run, size), mode) in enumerate(zip(upright, (1, 2, 2, 1), strict=True)):
+        yield replace(run, size=size, mode=mode, opaque=True, at=(18 + 30 * place, 125))
+
+
 def cases():
     lines = [replace(run, at=(4 + 64 * (n % 2), 70 + 11 * (n // 2))) for n, run in enumerate(_parts())]
     yield "text-spacing", wmf((*_slanted(), *lines))
@@ -166,3 +180,4 @@ def cases():
 def emf_cases():
     yield "emf-text-spacing", emf((*_boxed(), *_turned_parts(), *_centred()))
     yield "emf-text-thin", emf((*_thin(), *_unread()))
+    yield "emf-text-unread-latin", emf(_unread_latin())
