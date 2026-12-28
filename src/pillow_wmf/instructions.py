@@ -92,6 +92,11 @@ class Fitted:
     # Before it is rounded.
     advance: int
 
+    def contours(self) -> list[list[tuple[int, int, int]]]:
+        """Its contours of (x, y, on-curve) points."""
+        points = [(x, y, on) for (x, y), on in zip(self.points, self.on, strict=True)]
+        return [points[start:end] for start, end in pairwise((0, *(end + 1 for end in self.ends)))]
+
 
 @dataclass
 class Outline:

@@ -270,6 +270,14 @@ class GlyphSource(OutlineFont):
         )
         return self.instructions.fitted(index, (max(1, width), max(1, height)), kind, grids, bold=self.embolden)
 
+    def _instructed(self, index, scale, contours, *, arcs):
+        """An outline that is not fitted to the grid of its size, as instructions fit it with a pixel per font unit."""
+        if self.instructions is None or not self.hinted or scale.fitted:
+            return contours
+        em = self.units_per_em << 16
+        fitted = self._fitted_glyph(index, em, em, self._offset_grids(self.em))
+        return contours if fitted is None else fitted.contours()
+
     def _offset_grids(self, turn) -> tuple[int, int]:
         # However the letters are turned, their parts go where they do in level text.
         return offset_grids(cleartype=self._cleartype())
