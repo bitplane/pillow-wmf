@@ -173,6 +173,8 @@ STRING_FONTS = [
         "hinted.otf",
         "strokes.otf",
         "forced.otf",
+        "across.ttf",
+        "vertical-large-box.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

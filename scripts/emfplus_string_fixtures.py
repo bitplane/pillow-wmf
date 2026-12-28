@@ -9,6 +9,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 from functools import partial
 from itertools import product
 
+from across_font import FACES
 from arabic_font import FAMILY as ARABIC
 from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
@@ -108,6 +109,7 @@ from stem_font import STROKES_FAMILY as STROKES
 from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
+from vertical_font import LARGE as LARGE_BOX
 
 from pillow_wmf.emfplus.constants import (
     DriverStringOption,
@@ -2726,6 +2728,40 @@ def _curved(style, **options):
     return draw
 
 
+def slanted_limits(sheet):
+    """Simulated italics in gray about the size from which they are drawn as paths, in one font whose letters stay in its
+    ascent and descent, and in one whose outlines go far beyond those."""
+    letters = [
+        (SMOOTH_FITTED if at % 2 else SMOOTH, 0, ITALIC, LARGE_BOX, letter, size, (1 + 32 * at, 30))
+        for at, (letter, size) in enumerate((("A", 40), ("\u4e00", 41), ("A", 43), ("\u4e00", 45)))
+    ]
+    letters += [
+        (SMOOTH if row % 2 else SMOOTH_FITTED, 0, ITALIC, FACES["across.ttf"], "L", size, (2, 50 + 18 * row))
+        for row, size in enumerate((84, 88, 91, 92, 94))
+    ]
+    _place(sheet, letters)
+
+
+def slanted_limits_unsmoothed(sheet):
+    """The same without smoothing, in letters of which the sheet has room for a part."""
+    letters = [
+        (hint, 0, ITALIC, FACES["across.ttf"], "L", size, (2, 28 + 32 * row))
+        for row, (hint, size) in enumerate(((UNFITTED, 342), (FITTED, 356), (FITTED, 370), (FITTED, 372)))
+    ]
+    _place(sheet, letters)
+
+
+def slanted_limits_corners(sheet):
+    """The corners of large letters in the other font."""
+    letters = (
+        (FITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 162, (-67, 52)),
+        (FITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 163, (50, 52)),
+        (UNFITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 172, (-100, 194)),
+        (UNFITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 180, (50, 194)),
+    )
+    _place(sheet, letters)
+
+
 def curved_advances(sheet):
     """Text in a font with PostScript outlines, whose advances are not rounded to pixels at any size."""
     sizes = (7.21, 7.42, 7.63, 7.84, 8.05, 8.26, 8.47, 8.68, 8.89, 9.1, 9.31, 9.52, 9.73, 9.94, 10.0)
@@ -2920,6 +2956,64 @@ def small_italic(sheet):
 
 def small_bold_italic(sheet):
     _small_letters(sheet, BOLD | ITALIC)
+
+
+def small_turned_bold(sheet):
+    """Small bold ClearType letters that do not stand level: on their side, upside down, mirrored and at an angle."""
+    ways = (turn(90), turn(270), turn(180), (-1.0, 0.0, 0.0, 1.0, 0.0, 0.0), (1.0, 0.0, 0.0, -1.0, 0.0, 0.0))
+    ways += ((0.0, 1.0, 1.0, 0.0, 0.0, 0.0), turn(10), (1.0, 0.0, 0.0, 1.6, 0.0, 0.0), (1.7, 0.0, 0.0, 1.0, 0.0, 0.0))
+    letters = (
+        # The way, the text, its size and place, and the style.
+        (0, "Hamg", 9, (4, 2), BOLD),
+        (0, "Ram", 13, (20, 2), BOLD),
+        (0, "eR8", 19, (38, 2), BOLD | ITALIC),
+        (0, "ga", 24, (62, 2), BOLD),
+        (1, "Ramg", 10, (90, 40), BOLD),
+        (1, "8am", 15, (104, 40), BOLD),
+        (1, "Rg", 22, (126, 40), BOLD),
+        (2, "Hamg", 11, (34, 46), BOLD),
+        (2, "Rae", 17, (36, 61), BOLD | ITALIC),
+        (2, "gR", 23, (38, 82), BOLD),
+        (3, "Hamg", 12, (80, 58), BOLD),
+        (3, "Rae", 18, (80, 74), BOLD),
+        (4, "8amg", 14, (44, 86), BOLD),
+        (4, "Reg", 20, (84, 82), BOLD),
+        (5, "Rag", 16, (122, 45), BOLD),
+        (5, "8a", 21, (106, 48), BOLD),
+        (6, "Hamg", 8, (2, 112), BOLD),
+        (7, "Ra", 9.75, (36, 122), BOLD),
+        (8, "Rg", 11.75, (64, 122), BOLD),
+    )
+    sheet.hint(CLEAR)
+    for way, text, size, at, style in letters:
+        sheet.text(text, at, float(size), matrix=ways[way], style=style, family="Liberation Sans")
+
+
+def turned_bold_letters(sheet):
+    """The same in letters of 25 to 50 pixels per em."""
+    mirrored, flipped, swapped = (-1.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, -1.0), (0.0, 1.0, 1.0, 0.0)
+    letters = (
+        (turn(90), "g", 25, (6, 2), BOLD),
+        (turn(270), "R", 26, (44, 22), BOLD),
+        (turn(180), "a", 27, (64, 4), BOLD),
+        (mirrored, "e", 28, (84, 18), BOLD),
+        (flipped, "g", 30, (86, 8), BOLD),
+        (swapped, "R", 31, (128, 2), BOLD),
+        (turn(90), "a", 36, (4, 28), BOLD | ITALIC),
+        (turn(180), "R", 33, (62, 27), BOLD | ITALIC),
+        (turn(10), "8", 34, (64, 50), BOLD),
+        (turn(270), "g", 48, (118, 58), BOLD),
+        (turn(90), "8", 49, (6, 58), BOLD),
+        (turn(180), "e", 50, (76, 62), BOLD),
+        (mirrored, "R", 47, (116, 96), BOLD),
+        (flipped, "a", 45, (2, 94), BOLD),
+        (swapped, "g", 44, (62, 92), BOLD),
+        (turn(270), "a", 51, (120, 126), BOLD),
+    )
+    sheet.hint(CLEAR)
+    for way, text, size, at, style in letters:
+        way = (*way, 0.0, 0.0)[:6]
+        sheet.text(text, at, float(size), matrix=way, style=style, family="Liberation Sans")
 
 
 def touched_samples(sheet):
@@ -3266,6 +3360,9 @@ SHEETS = {
     "slanted-ink-turned": slanted_ink_turned,
     "slanted-ink-curved": slanted_ink_curved,
     "slanted-ink-large": slanted_ink_large,
+    "slanted-limits": slanted_limits,
+    "slanted-limits-unsmoothed": slanted_limits_unsmoothed,
+    "slanted-limits-corners": slanted_limits_corners,
     "curved-advances": curved_advances,
     "curved-beyond-box": curved_beyond_box,
     "curved-driver-text": curved_driver_text,
@@ -3284,6 +3381,8 @@ SHEETS = {
     "small-bold": small_bold,
     "small-italic": small_italic,
     "small-bold-italic": small_bold_italic,
+    "small-turned-bold": small_turned_bold,
+    "turned-bold-letters": turned_bold_letters,
     "touched-samples": touched_samples,
     "varied-driver-text": varied_driver_text,
     "wide-spaces": wide_spaces,

@@ -189,6 +189,8 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-small-italic",
         "-small-bold-italic",
         "-touched-samples",
+        "-turned-bold-letters",
+        "-slanted-limits",
         "-upright-untabled-cff",
     )
     for name, source in fixtures:
