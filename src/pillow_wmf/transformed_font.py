@@ -641,11 +641,17 @@ class TransformedFont(OutlineFont):
             right, down = self._corner(self.matrix)
             return (right, down) if self.postscript else (rounded(right), -rounded(-down))
         a, b, c, d = map(_fixed, self.matrix)
-        _, top = self.turned.cell(index)
-        top *= self._room()
         descent = self.turned.descent
-        # Halves go to the right and to the top.
-        return rounded(a * top) + rounded(-b * descent), -rounded(-c * top) - rounded(d * descent)
+        # Halves of the descent go to the right and to the top.
+        return self._top(index, a) + rounded(-b * descent), self._top(index, c) - rounded(d * descent)
+
+    def _top(self, index, along) -> int:
+        """The pixels from a glyph's top to its origin, along one of the page's axes.
+
+        The driver scales it to 64ths of a pixel first, as it does the outline's points.
+        """
+        _, top = self.turned.cell(index)
+        return half_away(Fraction(rounded(along * top * self._room() * 64), 64))
 
     def _room(self) -> Fraction:
         """The share of its em that a glyph on its side is drawn at, which leaves room for simulated bold."""
@@ -811,17 +817,15 @@ class TransformedFont(OutlineFont):
         it lies at the font's ascent.
         """
         left, _, right, _ = self.bounds
-        _, top = self.turned.cell(index)
-        top *= self._room()
         box = []
         for axis, along in enumerate(map(Fraction, self.matrix[::2])):
             if not along:
                 box.append((-inf, inf, inf))
                 continue
             low, high = sorted((along * left, along * right))
-            # The glyph's own top is at the scale of ``_shift``, the ascent only in a level run.
+            # The glyph's own top is as in ``_shift``, the ascent at its scale only in a level run.
             ascent = (along if axis else _fixed(along)) * self.turned.ascent
-            by = half_away(ascent) - half_away(_fixed(along) * top)
+            by = half_away(ascent) - self._top(index, _fixed(along))
             box.append((floor(low) - (1 if axis else 2) - by, ceil(high) + 1 - by, inf))
         return box
 
