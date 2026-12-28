@@ -179,6 +179,8 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-postscript-smooth",
         "-ink-turned",
         "-turned-bold",
+        "-curved-bold",
+        "-stems-on-side",
         "-bent-axes",
     )
     for name, source in fixtures:
