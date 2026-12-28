@@ -727,13 +727,14 @@ def touched_runs(contours, scale=(1, 1)):
             crossings.append(
                 (sum(ends) / down, min(ends) // (down * whole), -(-max(ends) // (down * whole)), direction)
             )
-        winding = 0
+        # The inner ones of edges that cross within the row can reach further than the outer ones.
+        winding, reached = 0, []
         for _, first, stop, direction in sorted(crossings):
-            if not winding:
-                start = first
+            reached += first, stop
             winding += direction
             if not winding:
-                pieces[high // whole].append((start, stop))
+                pieces[high // whole].append((min(reached), max(reached)))
+                reached = []
     return _merged(pieces)
 
 
