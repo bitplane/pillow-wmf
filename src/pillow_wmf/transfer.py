@@ -18,7 +18,7 @@ from .clip import ClipRegion, PolygonRegion, RegionMask
 from .color_adjustment import AdjustedBitmap, ColorAdjustment
 from .color_engine import MappedBitmap, MappedView, colour_lookup
 from .constants import BLACKONWHITE, COLORONCOLOR, HALFTONE, SRCCOPY, WHITEONBLACK
-from .dib_header import CORE_SIZE, INFO_SIZE, RUNS, Compression
+from .dib_header import INFO_SIZE, RUNS, Compression
 from .gdi import InvalidOperation
 from .halftone import (
     HalftoneExpansion,
@@ -256,8 +256,7 @@ def accepts_dib(layout):
     # JPEG, PNG, alpha bit fields, CMYK, 2- and 64-bit sources and OS/2
     # Huffman or RLE24 sources do not draw on it.
     return (
-        layout.header_size != CORE_SIZE
-        and layout.compression in DECODED
+        layout.compression in DECODED
         and layout.depth in (1, 4, 8, 16, 24, 32)
         and not (layout.header_size == 64 and layout.compression == Compression.BITFIELDS)
         and not device_indexes(layout)

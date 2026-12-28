@@ -13,6 +13,7 @@ from ..constants import (
     BS_DIBPATTERN,
     BS_HATCHED,
     BS_NULL,
+    BS_PATTERN,
     BS_SOLID,
     MM_ANISOTROPIC,
     PS_INSIDEFRAME,
@@ -20,6 +21,7 @@ from ..constants import (
     SYSTEM_FONT,
 )
 from ..dib_header import INFO_SIZE, DIBHeader
+from ..emf.dib import with_info_header
 from ..numeric import float32 as single
 from ..paint import uses_source
 from ..wmf import RecordType, UnknownRecord, bitmaps, fixed, variable
@@ -33,6 +35,7 @@ MONOCHROME_TABLE = bytes(4) + bytes((255, 255, 255, 0))
 # GDI+ knows records by their exact function word. These it drops, and palette
 # selection it only notes.
 DROPPED = (RecordType.REALIZEPALETTE, RecordType.SETRELABS)
+WITH_DIB = variable.DibCreatePatternBrush, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitmaps.StretchDib
 
 
 def infer_axis(target: tuple[int, int], source: tuple[int, int]) -> tuple[float, float] | None:
@@ -51,6 +54,21 @@ def _int16(value: int) -> int:
 
 def _has_header(data: bytes) -> bool:
     return INFO_SIZE <= DIBHeader.read(data).size <= len(data)
+
+
+def _with_info_header(record):
+    """The record with a longer header for a bitmap that has a core one, with which GDI+ ends the playback or draws nothing.
+
+    We draw such a bitmap, on purpose.
+    """
+    name = "bitmap" if isinstance(record, variable.DibCreatePatternBrush) else "source"
+    old = getattr(record, name)
+    if old is None:
+        return record
+    new = with_info_header(
+        old, 0 if getattr(record, "style", None) == BS_PATTERN else getattr(record, "color_usage", 0)
+    )
+    return record if new is old else replace(record, **{name: new})
 
 
 class WmfRecords(GdiPlusRecords, Playback):
@@ -102,6 +120,8 @@ class WmfRecords(GdiPlusRecords, Playback):
             return not transfer or no_operation(struct.unpack_from("<I", record.data)[0])
         if record.function() != record.kind or record.kind in DROPPED:
             return True
+        if isinstance(record, WITH_DIB):
+            record = _with_info_header(record)
         handler = HANDLERS.get(type(record))
         if handler is not None:
             record = getattr(self, handler)(index, record)

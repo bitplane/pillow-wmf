@@ -45,10 +45,7 @@ def _layout(bitmap: BitmapData, usage: int):
 def info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
     """A core header widened to a BITMAPINFOHEADER, as EMF playback converts it.
 
-    StretchDIBits, the source blits and DIB pattern brushes and pens convert a core
-    header, expanding an RGB table's triples to quads; SetDIBitsToDevice and
-    WMF playback reject it. A table shorter than the depth needs is left for
-    the reader to reject.
+    An RGB table's triples become quads. A table shorter than the depth needs is left for the reader to reject.
     """
     header = DIBHeader.read(info)
     if len(info) < CORE_SIZE or header.size != CORE_SIZE:
@@ -65,6 +62,16 @@ def info_header(info: bytes, usage: int = DIB_RGB_COLORS) -> bytes:
     else:
         table = b""
     return header._replace(size=INFO_SIZE).pack() + table
+
+
+def with_info_header(bitmap: BitmapData, usage: int) -> BitmapData:
+    """A packed DIB for those who read no core header, which is widened."""
+    if bitmap.format != "dib" or bitmap.data[:4] != CORE_SIZE.to_bytes(4, "little"):
+        return bitmap
+    layout = _layout(bitmap, usage)
+    if layout is None:
+        return bitmap
+    return BitmapData("dib", info_header(bitmap.data[: layout.offset], usage) + bitmap.data[layout.offset :])
 
 
 def compression_of(info: bytes) -> int:
@@ -206,9 +213,12 @@ def complete_dib(bitmap: BitmapData, usage: int, limit: int = DEFAULT_MAX_BITMAP
 
 
 def is_device_header(info: bytes) -> bool:
-    """Whether SetDIBitsToDevice draws a bitmap of this header, which is not a core one or for no column."""
+    """Whether SetDIBitsToDevice draws a bitmap of this header, which is not one for no column.
+
+    Windows draws none with a core header here, unlike in the other transfers. We do, on purpose.
+    """
     header = DIBHeader.read(info)
-    return min(len(info), header.size) >= INFO_SIZE and header.width > 0 and not has_two_bits(info)
+    return len(info) >= min(header.size, INFO_SIZE) and header.width > 0 and not has_two_bits(info)
 
 
 def scan_band(record) -> tuple[BitmapData, int, int] | None:
@@ -251,8 +261,9 @@ def _monochrome(info: bytes, bits: bytes, usage: int, limit: int) -> RGBBitmap |
     """A record's DIB in black and white, as playback copies it to the monochrome bitmap of a brush, a pen or a mask.
 
     The bits are at their own offset, whatever the size of the BitmapInfo.
-    A core header, the marker of another pattern in place of the header size,
-    a table that is cut short and a bitmap that starts with its top row make none.
+    The marker of another pattern in place of the header size, a table that is cut
+    short and a bitmap that starts with its top row make none. A core header makes
+    none in Windows. We take it, on purpose.
     It is black if the copy fails, and has one pixel if the DIB has no row or no column.
     """
     data, faults = _repaired(info + bits)

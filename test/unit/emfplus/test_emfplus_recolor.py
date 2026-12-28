@@ -205,7 +205,6 @@ def test_a_metafile_with_new_colors_has_them_in_both_halves(name):
         "pie-wide-collapsed.wmf",
         # Bitmaps of every kind that GDI reads.
         "bitmap16-bit_blt-embedded-depth-rop-atlas.wmf",
-        "core-dib-pattern-brushes.wmf",
         "parts-of-bitmaps.wmf",
         "emf-dib-malformed-brush.emf",
         "emf-usage-pattern-brushes.emf",

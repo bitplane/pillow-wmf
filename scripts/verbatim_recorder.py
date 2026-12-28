@@ -88,7 +88,7 @@ class EagerRecorder(VerbatimRecorder):
 
 
 def _accepted(name, a):
-    """The arguments with a longer header for a core DIB, which playback doesn't take, or None if the call fails."""
+    """The arguments with a longer header for a core DIB, which Windows takes in no WMF, or None if the call fails."""
     if name == "create_pattern_brush":
         return a if read_bitmap16(a["bitmap"], native_pattern=a["bitmap"].format == "pattern16").device else None
     if name == "create_dib_pattern_brush":
