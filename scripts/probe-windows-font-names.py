@@ -1,7 +1,8 @@
 """Which of the ``named_fonts`` GDI chooses for a name, weight, slant, and pitch and family.
 
 ``choices.json`` has for each request of ``named_fonts.requests()`` the name of the family that GDI selected, the width
-of its A at an em of 1000 pixels, which tells the font, and its weight and slant as GDI gives them.
+of its A at an em of 1000 pixels, which tells the font, and its weight and slant as GDI gives them. ``families.json`` has
+for each name the family that GDI+ finds by it, or null.
 """
 
 import argparse
@@ -12,8 +13,9 @@ import tempfile
 from ctypes import wintypes
 from pathlib import Path
 
-from named_fonts import EM, fonts, requests
-from windows_wmf_render import bind, check, private_fonts, reference_surface
+from emfplus_fonts import installed_fonts
+from named_fonts import EM, fonts, names, requests
+from windows_wmf_render import GdiplusError, bind, check, gdiplus_session, reference_surface
 
 
 def choices(gdi, dc):
@@ -40,6 +42,19 @@ def choices(gdi, dc):
     return result
 
 
+def families(gdiplus):
+    result = {}
+    for name in names():
+        try:
+            with gdiplus.created("GdipCreateFontFamilyFromName", name, None, delete="GdipDeleteFontFamily") as handle:
+                found = ctypes.create_unicode_buffer(32)
+                gdiplus("GdipGetFamilyName", handle, found, 0)
+                result[name] = found.value
+        except GdiplusError:
+            result[name] = None
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -50,8 +65,10 @@ def main():
         for number, data in enumerate(fonts()):
             files.append(Path(folder) / f"{number}.ttf")
             files[-1].write_bytes(data)
-        with private_fonts(files), reference_surface(16, 16) as (gdi, dc, _):
+        with installed_fonts(files), reference_surface(16, 16) as (gdi, dc, _):
             (output / "choices.json").write_text(json.dumps(choices(gdi, dc), separators=(",", ":")))
+            with gdiplus_session() as gdiplus:
+                (output / "families.json").write_text(json.dumps(families(gdiplus)))
 
 
 if __name__ == "__main__":

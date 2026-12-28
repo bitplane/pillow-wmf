@@ -54,11 +54,12 @@ from .text import (
     Relations,
     TextFace,
     class_cost,
+    found_by,
     goes_by,
     hinted_category,
     hints,
     keeps_family,
-    own_name,
+    other_names,
     symbol_substitute,
 )
 from .text_encoding import decode_codepage, private_use
@@ -289,6 +290,7 @@ class InstalledFace:
     characters: Coverage | None = field(default=None, repr=False, compare=False)
     # What GDI finds a face by besides its family, and what it takes it for; see ``FontFace``.
     full_name: str = ""
+    family_alias: str = ""
     pitch_and_family: int = 2
     # The entry of the variable font that a named style belongs to. They all map the same.
     font: "InstalledFace | None" = field(default=None, repr=False, compare=False)
@@ -396,6 +398,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             bold_from=font_bold_from(font),
             names=None if named else names,
             full_name=names.full,
+            family_alias="" if named else names.alias,
             pitch_and_family=pitch_and_family(font),
         )
         styles = tuple(
@@ -615,10 +618,13 @@ class SystemFontCollection(FontCollection):
         if name not in self._known:
             paths = None if "inventory" in vars(self) else self._files.named(name)
             if paths is None:
-                found = (*self._families.get(name, ()), *self._own_names.get(name, ()))
+                family, others = self._families.get(name, ()), self._others_named.get(name, ())
             else:
-                found = [entry for entry in self._entries(paths) if goes_by(entry, name)]
-            self._known[name] = tuple(sorted(found, key=lambda entry: entry.family.casefold() != name))
+                family, others = [], []
+                for entry in self._entries(paths):
+                    if goes_by(entry, name):
+                        (family if entry.family.casefold() == name else others).append(entry)
+            self._known[name] = tuple(found_by(name, family, others))
         return self._known[name]
 
     @cached_property
@@ -630,11 +636,11 @@ class SystemFontCollection(FontCollection):
         return {name: tuple(entries) for name, entries in families.items()}
 
     @cached_property
-    def _own_names(self):
-        """The inventory's entries by a casefolded name of their own, where that is not the family's."""
+    def _others_named(self):
+        """The inventory's entries by ``other_names``."""
         named = {}
         for entry in self.inventory:
-            if (name := own_name(entry)) and name != entry.family.casefold():
+            for name in other_names(entry):
                 named.setdefault(name, []).append(entry)
         return named
 
@@ -674,13 +680,14 @@ class SystemFontCollection(FontCollection):
                     italic=face.italic,
                     bold_from=face.bold_from,
                     full_name=face.full_name,
+                    family_alias=face.family_alias,
                     names=font.names if named or not font.styles else None,
                     style=face.style if named else None,
                 )
                 entries.append(entry)
                 carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
         carrying._carried = (*entries, *self._carried)
-        for known in "inventory", "_families", "_own_names":
+        for known in "inventory", "_families", "_others_named":
             vars(carrying).pop(known, None)
         return carrying
 
@@ -751,12 +758,14 @@ class SystemFontCollection(FontCollection):
             yield from (entry for name, entries in self._families.items() if name not in first for entry in entries)
 
         def rank(face):
-            named = goes_by(face, family)
+            named, other = goes_by(face, family), other_names(face).get(family)
             return (
                 not named and face.category != category,
                 mapper_weight_cost(face.weight, weight, bold_from=face.bold_from)
                 + mapper_slant_cost(face.italic, italic)
-                + (class_cost(face, hinted) if named else 0),
+                + (class_cost(face, hinted) if named else 0)
+                + (other or 0),
+                other is not None,
                 face.italic != italic,
                 usual_place(face) if face.style is None else 0,
                 weight_cost(face.weight, weight, bold_from=face.bold_from),

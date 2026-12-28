@@ -187,6 +187,7 @@ class FontFace:
                 raise FormatError("The font has no family name")
             self.names = FontNames.read(font, styled=bool(style or self.styles))
             self.full_name = self.names.full if style is None else f"{self.family} {style.name}"
+            self.family_alias = self.names.alias if style is None else ""
             self.pitch_and_family = pitch_and_family(font)
             self.member = style.member(self.names) if style is not None else self.names.member()
             self.units_per_em = font["head"].unitsPerEm

@@ -127,6 +127,8 @@ class FontNames:
     whole: bool = False
     # The name of the font by itself, by which GDI finds it too.
     full: str = ""
+    # That of GDI's family in another language, by which it finds the font as well.
+    alias: str = ""
 
     @classmethod
     def read(cls, font: NumberedFont, *, styled: bool = False) -> "FontNames":
@@ -141,7 +143,15 @@ class FontNames:
         family, style = names.get(place, ""), names.get(place + 1) or names.get(2, "")
         whole = 2 in names and 17 in names and f"{names.get(16)} {names[17]}" == first
         return cls(
-            family, style, os2.usWeightClass, os2.usWidthClass, os2.fsSelection, settled, whole, names.get(4, "")
+            family,
+            style,
+            os2.usWeightClass,
+            os2.usWidthClass,
+            os2.fsSelection,
+            settled,
+            whole,
+            names.get(4, ""),
+            _alias(font["name"]),
         )
 
     def member(self) -> Member:
@@ -192,6 +202,21 @@ def _primary(table) -> dict[int, str]:
             names = {number: entry.toUnicode(errors="replace") for number, entry in entries.items()}
             return names | {0: not kind[1]}
     return {0: True} | {number: name for number in (1, 2, 4, 16, 17) if (name := table.getDebugName(number))}
+
+
+def _alias(table) -> str:
+    """The name of GDI's family that Windows keeps besides the English one: the first in another language."""
+    names = [entry for entry in table.names if entry.platformID == 3 and entry.nameID == 1]
+    chosen = min(
+        names, key=lambda entry: (entry.langID & 0x3FF != ENGLISH & 0x3FF, entry.langID != ENGLISH), default=None
+    )
+    others = [entry for entry in names if entry is not chosen and entry.platEncID == chosen.platEncID]
+    english = [entry.langID & 0x3FF == ENGLISH & 0x3FF for entry in others]
+    wanted = chosen is not None and chosen.langID & 0x3FF != ENGLISH & 0x3FF
+    # In a font without an English name it is an English one, or else the first that is left.
+    found = next((entry for entry, is_english in zip(others, english, strict=True) if is_english == wanted), None)
+    found = found or next(iter(others), None)
+    return "" if found is None else found.toUnicode(errors="replace")
 
 
 def _taken(name: str, known: tuple[tuple[int, re.Pattern], ...]) -> tuple[str, int | None]:
