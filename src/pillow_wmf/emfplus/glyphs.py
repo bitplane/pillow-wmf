@@ -24,7 +24,7 @@ from ..embolden import SMEARED_EM, SMEARED_ROWS, bold_box, bold_repeats, is_repe
 from ..font import FontFace
 from ..font_scaler import LEAST_LINES, OBLIQUE, em_scaler, em_sides, fix, fix_div, fix_mul, hypotenuse, lines_per_em
 from ..font_tables import StandardStems
-from ..freetype_face import UnrealizedFont, load_fitted, load_placed
+from ..freetype_face import load_fitted, load_placed
 from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..instructions import Fitted, FontPrograms, Kind
@@ -395,25 +395,14 @@ class GlyphSource(OutlineFont):
                 self._masks.store(key, mask)
         return mask
 
-    def _device_contours(self, index, *, arcs=False, bold=None):
-        try:
-            return super()._device_contours(index, arcs=arcs, bold=bold)
-        except UnrealizedFont:
-            return index, []  # GDI+ leaves out a glyph whose outline it cannot read.
-
     def _load(self, index: int, *, bold: bool = False):
-        """The advance and the outline of a glyph as its instructions fitted them, in 26.6 pixels, or None without them.
-
-        GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
-        """
+        """The advance and the outline of a glyph as its instructions fitted them, in 26.6 pixels, or None without
+        them."""
         scale = self._scaler()
         if scale is None:
             return None
         width, height = self._em_size()
-        try:
-            advance, outline = self._hinted_outline(index, width, height, scale.turn)
-        except ft.FT_Exception:
-            return None
+        advance, outline = self._hinted_outline(index, width, height, scale.turn)
         if bold:
             _redraw(outline, self._bolder(_contours(outline)))
         _transform(outline, scale.turn)
@@ -465,12 +454,9 @@ class GlyphSource(OutlineFont):
             return None
         width, height = self._em_size() if self.fitted else (0x10000, 0x10000)
         turn = scale.turn if self.fitted else self._leaned()
-        try:
-            with self._lock:
-                index, _ = self._loaded_outline(index)
-                plain = PlainOutline.load(self._ft_face(), index)
-        except UnrealizedFont:
-            return None
+        with self._lock:
+            index, _ = self._loaded_outline(index)
+            plain = PlainOutline.load(self._ft_face(), index)
         if self._stems_move():
             plain = self._with_stems(index, plain, width, height)
         return plain._replace(points=self._placed(plain.points, width, height, turn))

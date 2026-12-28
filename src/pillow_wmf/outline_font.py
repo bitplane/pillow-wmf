@@ -9,7 +9,7 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .components import UNROUNDED, offset_grids, scaled_offsets
 from .embolden import embolden, turned_contours
-from .freetype_face import FREETYPE, Face, UnrealizedFont, design_contours, dropout_control
+from .freetype_face import FREETYPE, Face, design_contours, dropout_control
 from .glyph import Glyph, pixel_mask
 from .numeric import half_away
 from .outline_scan import (
@@ -168,10 +168,7 @@ class OutlineFont:
         # The copy of a font that ClearType uses may have more glyphs than the font.
         if not 0 <= index < (self.composites.count if self.composites else face.num_glyphs):
             index = 0
-        try:
-            face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-        except ft.FT_Exception as error:
-            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
+        face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
         return index, face.glyph.outline
 
     def _device_contours(self, index, *, arcs=False, bold=None):

@@ -70,10 +70,7 @@ class Strike:
         """The glyph's bitmap, scaled where the strike is lent, and emboldened where ``bold``; None where the
         strike has none."""
         with self._lock:
-            try:
-                self.face.load_glyph(index, ft.FT_LOAD_DEFAULT)
-            except ft.FT_Exception:
-                return None
+            self.face.load_glyph(index, ft.FT_LOAD_DEFAULT)
             slot = self.face.glyph
             if slot.format != ft.FT_GLYPH_FORMAT_BITMAP or slot.bitmap.pixel_mode != ft.FT_PIXEL_MODE_MONO:
                 return None
@@ -190,12 +187,8 @@ class RasterFont(RealizedFont):
 
     def glyph_index(self, index, max_pixels):
         """Realize a physical glyph without character mapping or font linking."""
-        try:
-            with self._lock:
-                return self._glyph_index(index, max_pixels)
-        except ft.FT_Exception as error:
-            # Windows draws no text with a glyph whose outline it cannot read.
-            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
+        with self._lock:
+            return self._glyph_index(index, max_pixels)
 
     def _glyph_index(self, index, max_pixels):
         # The copy of a font that ClearType uses may have more glyphs than the font.
