@@ -5,9 +5,10 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, newTable
 
 from pillow_wmf import FontCollection, FontFace
+from pillow_wmf.font_family import _alias, _primary
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.system_fonts import FontFiles, SystemFontCollection
 
@@ -89,3 +90,23 @@ def test_the_fonts_differ_in_their_names(named):
 def test_fontconfig_tells_which_file_has_a_font_of_a_name():
     files = FontFiles.listed(b"/a.ttf\x1fFalse\x1fNm One\x1fNm One Bold\x1e/b.ttf\x1fFalse\x1fNm Two\x1fNm Two\x1e")
     assert [str(path) for path in files.named("nm one bold")] == ["/a.ttf"]
+
+
+@pytest.mark.parametrize(
+    "names, alias",
+    [
+        ({0x409: "En"}, ""),
+        ({0x409: "En", 0x407: "De", 0x411: "Ja"}, "De"),
+        # British English is only taken where there is nothing else.
+        ({0x407: "De", 0x409: "En", 0x809: "Gb"}, "De"),
+        ({0x409: "En", 0x809: "Gb"}, "Gb"),
+        ({0x407: "De", 0x411: "Ja"}, "Ja"),
+    ],
+)
+def test_the_names_that_a_family_keeps(names, alias):
+    """One in English, or else the first, and one in another language."""
+    table = newTable("name")
+    table.names = []
+    for language, name in names.items():
+        table.setName(name, 1, 3, 1, language)
+    assert (_primary(table)[1], _alias(table)) == (names.get(0x409, "De"), alias)

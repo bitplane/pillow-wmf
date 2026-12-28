@@ -27,6 +27,7 @@ from fontTools.ttLib.tables.otBase import BaseTable
 
 from .binary import FormatError
 from .components import Composites
+from .instructions import FontPrograms
 from .playback import PlaybackError
 
 # What fontTools raises for damaged or unsupported files.
@@ -586,6 +587,23 @@ class TrueTypeBoxes(_Boxes):
         ):
             return None
         return Composites(self._glyph, count, self._bearing)
+
+    def programs(self, font: NumberedFont, coordinates: tuple[int, ...] = ()) -> FontPrograms:
+        """The font's instructions; ``coordinates`` are the place of its style on the axes of a variable font."""
+        controls = font.reader["cvt "] if "cvt " in font else b""
+        codes = [font[tag].program.getBytecode() if tag in font else b"" for tag in ("fpgm", "prep")]
+        return FontPrograms(
+            self._glyph,
+            len(self._starts) - 1,
+            self._metrics,
+            font["head"].unitsPerEm,
+            font_program=codes[0],
+            control_program=codes[1],
+            controls=[value for (value,) in struct.iter_unpack(">h", controls[: len(controls) & ~1])],
+            storage=getattr(font["maxp"], "maxStorage", 0),
+            twilight=getattr(font["maxp"], "maxTwilightPoints", 0),
+            coordinates=coordinates or (0,) * (len(font["fvar"].axes) if "fvar" in font else 0),
+        )
 
 
 class OutlineExtractor(T2OutlineExtractor):

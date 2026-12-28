@@ -10,7 +10,6 @@ from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
 from fontTools.ttLib.tables.ttProgram import Program
 
 from pillow_wmf import FontFace
-from pillow_wmf.cleartype_programs import FREE
 from pillow_wmf.components import METRICS
 from pillow_wmf.wmf.objects import Font
 
@@ -68,14 +67,13 @@ def test_corrections_are_for_fonts_that_ask(name, moved):
 
 @pytest.mark.parametrize("flags", [0b11, 0b111, 0b1011, 0b10011, 0b11011])
 @pytest.mark.parametrize("count", [1, 7, 8, 9, 100])
-@pytest.mark.parametrize(("reads", "moved"), [("", 8), ("PUSH[] 0 RCVT[] POP[]", 8), ("PUSH[] 5 GC[0] POP[]", 0)])
-def test_corrections_of_the_advance_are_for_letters_that_do_not_read_places(flags, count, reads, moved):
+def test_the_advance_is_corrected_without_smoothing(flags, count):
     """The box follows the advance, which is the second point after its own. The font's flags don't matter."""
     pairs = f"{DELTA} 5 " + f"{DELTA} 1 " * (count - 1)
-    font = font_with(f"SVTCA[1] PUSH[] {pairs} {count} DELTAP1[] PUSH[] 5 SRP0[] PUSH[] 0 MDRP[00000] {reads}")
+    font = font_with(f"SVTCA[1] PUSH[] {pairs} {count} DELTAP1[] PUSH[] 5 SRP0[] PUSH[] 0 MDRP[00000]")
     font["head"].flags = flags
     font["maxp"].maxStackElements = 2 * count + 8
-    assert sides(font) == [moved, 0, 0, 0]
+    assert sides(font) == [8, 0, 0, 0]
 
 
 @pytest.mark.parametrize("count", [7, 8, 9, 100])
@@ -150,20 +148,36 @@ def test_letters_need_no_other_programs():
     assert sides(font) == [0, 0, -1, 0]
 
 
-def test_the_font_keeps_its_own_instructions():
+def test_an_instruction_of_the_fonts_own_does_as_it_says():
     font = font_with(ROUNDS)
-    text = f"PUSH[] {FREE[0]} IDEF[] PUSH[] 0 PUSH[] 8 SHPIX[] ENDF[]"
-    font["fpgm"].program.fromBytecode(font["fpgm"].program.getBytecode() + assembled(text).getBytecode())
+    font["fpgm"].program.fromBytecode(
+        font["fpgm"].program.getBytecode()
+        + assembled("PUSH[] 40 IDEF[] PUSH[] 0 PUSH[] 8 SHPIX[] ENDF[]").getBytecode()
+    )
     font["maxp"].maxInstructionDefs = 1
     program = font["glyf"]["H"].program
-    program.fromBytecode(program.getBytecode() + bytes(FREE[:1]))
+    program.fromBytecode(program.getBytecode() + bytes([40]))
     assert sides(font) == [8, 0, -1, 0]
 
 
-def test_a_font_without_room_is_drawn_as_freetype_does():
-    font = font_with(ROUNDS)
-    # A function that is never called.
-    unused = assembled("PUSH[] 9 FDEF[]").getBytecode() + bytes((*FREE, 0x91)) + assembled("ENDF[]").getBytecode()
-    font["fpgm"].program.fromBytecode(font["fpgm"].program.getBytecode() + unused)
-    font["maxp"].maxFunctionDefs = 10
-    assert sides(font) == [0, 0, 0, 0]
+@pytest.mark.parametrize(
+    "text",
+    [
+        "PUSH[] 0 PUSH[] -1 JMPR[]",  # Without end.
+        "PUSH[] 7 CALL[]",
+        "POP[]",
+        "PUSH[] 99 MDAP[1]",
+        "PUSH[] 1 IF[]",
+        "PUSH[] 1 PUSH[] 0 DIV[]",
+    ],
+)
+def test_a_letter_whose_instructions_fail_keeps_its_outline(text):
+    """None of those that did run is left, and the letter after it is fitted."""
+    font = font_with(f"SVTCA[1] PUSH[] 2 MDAP[1] {text}")
+    font["glyf"]["W"] = box(ROUNDS)
+    stream = BytesIO()
+    font.save(stream)
+    realized = FontFace(stream.getvalue()).realize(Font(height=-16, quality=CLEARTYPE), (1, 1))
+    for letter, moved in ("H", 0), ("W", -1):
+        realized.glyph(letter, 10000)
+        assert realized.font.glyph.outline.points[2][0] == CORNERS[2][0] + moved

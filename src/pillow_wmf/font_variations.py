@@ -60,6 +60,8 @@ class NamedStyle:
     cell: tuple[int, int]
     # What it is called in its family, whose name comes before it in the name of the font by itself.
     name: str = ""
+    # Its place on each axis in 2.14, which instructions can ask for.
+    coordinates: tuple[int, ...] = ()
 
     def family(self, name: str) -> str:
         """The family of the style in a font whose family has a name."""
@@ -194,7 +196,8 @@ def styled(data: bytes, index: int) -> tuple[bytes, int, NamedStyle | None]:
                 place = _place(font, location)
                 if not any(place.values()):
                     return data, index, style
-                return *_instance(font, location, place, number), style
+                coordinates = tuple(otRound(place[axis.axisTag] * 0x4000) for axis in font["fvar"].axes)
+                return *_instance(font, location, place, number), replace(style, coordinates=coordinates)
         except FormatError:
             return data, index, style
 

@@ -63,7 +63,7 @@ PERCENT = {1: 50.0, 2: 62.5, 3: 75.0, 4: 87.5, 5: 100.0, 6: 112.5, 7: 125.0, 8: 
 def family_name(font: NumberedFont, *, styled: bool = False) -> str | None:
     """The name that text asks for a font by. The named styles of a variable font add theirs to the family's."""
     names = font["name"]
-    return not styled and names.getDebugName(1) or names.getBestFamilyName()
+    return not styled and _primary(names).get(1) or names.getBestFamilyName()
 
 
 def family_names(font: NumberedFont, *, styled: bool = False) -> tuple[str, ...]:

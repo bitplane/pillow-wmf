@@ -1,22 +1,21 @@
 """Accents lie where GDI puts them, whether or not FreeType rounds their offsets across: that depends on its version."""
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from ctypes import byref, c_uint
 from pathlib import Path
 
 import freetype as ft
 import pytest
 
-from pillow_wmf import FontFace, font_queries
-from pillow_wmf.components import UNROUNDED, WHOLE, shift_outline, sized_offsets
+from pillow_wmf import FontFace
+from pillow_wmf.components import offset_grids
 from pillow_wmf.emfplus.glyphs import GlyphSource, Smoothing
-from pillow_wmf.freetype_face import FREETYPE, Face
+from pillow_wmf.freetype_face import FREETYPE
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
 NAMES = "accent", "accent-whole", "accent-native"
 MOST = 10**6
-UNHINTED = ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_HINTING
 
 
 @pytest.fixture
@@ -37,13 +36,6 @@ def interpreter(version):
             yield
         finally:
             ft.FT_Property_Set(library, *name, byref(usual))
-
-
-def rounds_already() -> bool:
-    """Whether the older interpreter is at work."""
-    version = c_uint()
-    assert not ft.FT_Property_Get(ft.get_handle(), b"truetype", b"interpreter-version", byref(version))
-    return version.value == 35
 
 
 def drawn(name, characters, qualities, smoothings) -> dict:
@@ -74,37 +66,6 @@ def test_unsmoothed_accents_are_the_same_where_freetype_rounds_across(kinds, nam
     with interpreter(35):
         found = drawn(*arguments)
     assert differing(wanted, found) == []
-
-
-@pytest.mark.skipif(ft.version() >= (2, 14), reason="FreeType rounds these offsets itself")
-def test_smoothed_accents_are_the_same_where_freetype_rounds_across(monkeypatch, kinds):
-    """From 2.14 on it does so for a font whose instructions work across in ClearType, unless they can round offsets."""
-    # As for variable fonts.
-    monkeypatch.setattr(font_queries, "holding", lambda *_: ({}, [], []))
-    load, composites = Face.load_glyph, FontFace.from_path(FONTS / "accent-native.ttf").composites
-    rounded = []
-
-    def loaded(self, index, flags):
-        hinted = not flags & UNHINTED and self.size.y_ppem != 18
-        smoothed = flags >> 16 & 15 != ft.FT_RENDER_MODE_MONO
-        with interpreter(35) if hinted and not smoothed else nullcontext():
-            load(self, index, flags)
-        if hinted and smoothed and not rounds_already():
-            scales = self.size.x_scale, self.size.y_scale
-            shifts = composites.contour_shifts(
-                index, sized_offsets(*scales, applied=(UNROUNDED, WHOLE), grids=(WHOLE, WHOLE))
-            )
-            if shifts is not None:
-                rounded.append(index)
-                shift_outline(self.glyph.outline, shifts)
-
-    # Letters whose instructions leave the accent alone across.
-    characters = "".join(kinds[kind] for kind in ("none", "still", "raised", "unrounded", "nested", "metrics", "far"))
-    ways = (4, 5), [smoothing for smoothing in Smoothing if smoothing is not Smoothing.NONE]
-    wanted = drawn("accent-native", characters, *ways)
-    monkeypatch.setattr(Face, "load_glyph", loaded)
-    assert differing(wanted, drawn("accent-native", characters, *ways)) == []
-    assert rounded
 
 
 def places(kinds, name, kind, quality, em=20):
@@ -149,10 +110,12 @@ def test_offsets_in_stretched_text_are_rounded_from_their_exact_place(kinds, let
 
 def test_emfplus_letters_run_their_instructions_as_cleartype_does():
     """Also in gray, and not without smoothing."""
-    face, em = FontFace.from_path(FONTS / "accent.ttf"), 20 * 0x10000
-    copies = {
-        smoothing: GlyphSource.create(face, (em, 0, 0, em), 20, smoothing=smoothing)._instructed_as_cleartype()
+    face, em, index = FontFace.from_path(FONTS / "accent.ttf"), 20 * 0x10000, 5
+    fitted = {
+        smoothing: GlyphSource.create(face, (em, 0, 0, em), 20, smoothing=smoothing)._fitted_glyph(
+            index, em, em, offset_grids(cleartype=True)
+        )
         for smoothing in Smoothing
     }
-    assert copies[Smoothing.NONE] is None
-    assert copies[Smoothing.GRAY] == copies[Smoothing.CLEAR_TYPE] is not None
+    assert fitted[Smoothing.NONE] is None
+    assert fitted[Smoothing.GRAY] == fitted[Smoothing.CLEAR_TYPE] is not None

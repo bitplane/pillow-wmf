@@ -232,7 +232,10 @@ PROBES = {
         "probe-windows-postscript-stems.py", ("--output", "postscript-stems"), "postscript-stems"
     ),
     "postscript-faces": Probe(
-        "probe-windows-postscript-faces.py", ("--output", "postscript-faces"), "postscript-faces"
+        "probe-windows-free-faces.py", ("postscript_faces", "--output", "postscript-faces"), "postscript-faces"
+    ),
+    "truetype-faces": Probe(
+        "probe-windows-free-faces.py", ("truetype_faces", "--output", "truetype-faces"), "truetype-faces"
     ),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-dual": Probe("probe-windows-emfplus-dual.py", output="emfplus-dual"),

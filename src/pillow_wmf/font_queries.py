@@ -7,36 +7,81 @@ rotated in text off the axes, but not in text turned by quarters. FreeType says 
 gives another version, and speaks of smoothed text as DirectWrite does.
 ``answering`` makes a copy of a font for it with the right answers: an instruction of its
 own takes the place of GETINFO. In gray text instructions move points across, for which the
-copy asks FreeType. In ClearType they do so by finer steps, which FreeType has not:
-the copy has the instructions of ``cleartype_programs``.
+copy asks FreeType. Those of ClearType text run in ``instructions``.
 
 SCANCTRL says up to which size glyphs have dropout control, and whether they have it
 where they are rotated or stretched, which FreeType never says of them either.
 ``deciding`` makes a copy where another instruction tells FreeType only yes or no.
 """
 
+import re
 import struct
-from array import array
+from functools import lru_cache
 from io import BytesIO
-from itertools import accumulate, pairwise
+from itertools import pairwise
 
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.ttLib.tables.ttProgram import Program
 
-from .cleartype_programs import INSTCTRL, PUSHB, PUSHW, SLOTS, adapted, opcodes, replaced
-from .cleartype_programs import STACK as ADAPTED_STACK
-from .components import SIXTEENTHS, WHOLE, Composites, glyph_program, holding
+from .components import glyph_program
 from .font_tables import NumberedFont
-from .outline_scan import bold_strength
 
 GETINFO = 0x88
 SCANCTRL = 0x85
+INSTCTRL = 0x8E
 MPPEM = 0x4B
 VERSION = 42
 REPLACEMENT, DECISION, UNSIZED = 0xA0, 0xA1, 0xA2  # Opcodes without a meaning, which IDEF can give one.
 
 STACK = 5  # What ``_definition`` needs at most.
+
+NPUSHB, NPUSHW, PUSHB, PUSHW = 0x40, 0x41, 0xB0, 0xB8
+# An instruction that pushes numbers with those that it has room for. The two that say how many are found by that byte.
+_PUSHES = re.compile(
+    b"|".join(
+        (
+            *(b"%c.{0,%d}" % (PUSHB + more, 1 + more) for more in range(8)),
+            *(b"%c.{0,%d}" % (PUSHW + more, 2 + 2 * more) for more in range(8)),
+            rb"[\x40\x41].?",
+        )
+    ),
+    re.DOTALL,
+)
+
+
+@lru_cache(maxsize=4)
+def _table(others) -> bytes:
+    """What ``bytes.translate`` needs, which is the same for all glyphs of a font."""
+    table = bytearray(range(256))
+    for opcode, other in others:
+        table[opcode] = other
+    return bytes(table)
+
+
+def pieces(program: bytes) -> list[bytes]:
+    """A program in turns: opcodes without numbers, of which there may be none, and an instruction that pushes some."""
+    parts, at, search = [], 0, _PUSHES.search
+    while push := search(program, at):
+        start, end = push.span()
+        if (opcode := program[start]) <= NPUSHW and end - start == 2:
+            end += program[start + 1] << opcode - NPUSHB
+        parts += program[at:start], program[start:end]
+        at = end
+    parts.append(program[at:])
+    return parts
+
+
+def opcodes(program: bytes) -> frozenset[int]:
+    """The opcodes in a program but for those that push numbers."""
+    return frozenset(b"".join(pieces(program)[::2]))
+
+
+def replaced(program: bytes, others: dict[int, int]) -> bytes:
+    """A program with the other opcode for each that has one."""
+    parts, table = pieces(program), _table(tuple(others.items()))
+    parts[::2] = (part.translate(table) for part in parts[::2])
+    return b"".join(parts)
 
 
 def _without_remainder(number: int) -> tuple[int, ...]:
@@ -61,18 +106,10 @@ def _where(bit: int, answer: tuple[int, ...]) -> tuple[int, ...]:
     )
 
 
-def _definition(
-    *, rotated: bool, stretched: bool, smoothing: str | None, compatible: bool, vertical: bool, symmetric: bool
-) -> bytes:
+def _definition(*, rotated: bool, stretched: bool, gray: bool) -> bytes:
     """An IDEF of the replacement, which leaves FreeType the bits of the selector below smoothing's."""
-    # Every bit of the answer is 7 higher than the one that asks for it. Smoothing's are gray, ClearType, its
-    # compatible widths, its stripes up the glyph and its rows of samples.
-    bits = {"gray": (5,), "cleartype": (6, *(7,) * compatible, *(8,) * vertical, *(11,) * symmetric)}.get(smoothing, ())
-    smoothed = [
-        code
-        for bit in bits
-        for code in _where(bit, (PUSHW, *(1 << bit).to_bytes(2, "big"), PUSHW, 0x20, 0, 0x63))  # MUL by 8192 / 64
-    ]
+    # Every bit of the answer is 7 higher than the one that asks for it.
+    smoothed = _where(5, (PUSHW, 0, 1 << 5, PUSHW, 0x20, 0, 0x63)) if gray else ()  # MUL by 8192 / 64
     return bytes(
         (
             *(PUSHB, REPLACEMENT, 0x89),  # IDEF
@@ -118,45 +155,23 @@ def answering(
     stretched: bool,
     rotated: bool = False,
     smoothing: str | None = None,
-    compatible: bool = False,
-    vertical: bool = False,
-    symmetric: bool = False,
-    bold: bool = False,
-    large: bool = False,
-    grids: tuple[int, int] = (SIXTEENTHS, WHOLE),
 ) -> bytes | None:
     """A copy of one face for glyphs of a kind, or None if FreeType runs its programs as they are.
 
-    ``smoothing`` is as for ``TransformedFont``. ClearType text says whether it has the widths of text without
-    smoothing (``compatible``), has the parts of its pixels up the glyph (``vertical``) and is smoothed that way
-    too (``symmetric``). It may be made ``bold`` afterwards, and ``large`` bold letters, which are scaled a little
-    smaller to make room for that, are widened before. ``grids`` are what ``offset_grids`` gives for the glyphs.
+    ``smoothing`` is as for ``TransformedFont``, for text that is not ClearType.
     """
     with NumberedFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
         codes = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
         changed = {tag: replaced(code, {GETINFO: REPLACEMENT}) for tag, code in codes.items()}
         if changed != codes:
             first = next(iter(changed))
-            definition = _definition(
-                rotated=rotated,
-                stretched=stretched,
-                smoothing=smoothing,
-                compatible=compatible,
-                vertical=vertical,
-                symmetric=symmetric,
-            )
+            definition = _definition(rotated=rotated, stretched=stretched, gray=smoothing == "gray")
             changed[first] = definition + changed[first]
             font["maxp"].maxInstructionDefs += 1
             font["maxp"].maxStackElements += STACK
         if smoothing == "gray":
             changed["prep"] = changed.get("prep", b"") + bytes((PUSHB + 1, 4, 3, INSTCTRL))
             font["maxp"].maxStackElements += 2
-        if smoothing == "cleartype" and "glyf" in font:
-            # Letters are fitted to the widths of text without smoothing, unless they are made bold.
-            em = font["head"].unitsPerEm
-            widened = bold_strength(em) / em if bold and large else 0
-            corrected = compatible and not bold
-            changed = _across(font, changed, vertical=vertical, corrected=corrected, widened=widened, grids=grids)
         if changed == codes:
             return None
         for tag, code in changed.items():
@@ -165,68 +180,6 @@ def answering(
                 font[tag].program = Program()
             font[tag].program.fromBytecode(code)
         return _file(font)
-
-
-def _across(font, programs, *, vertical, corrected, widened, grids) -> dict[str, bytes]:
-    """Give the font's glyphs programs that move points across ClearType's stripes as Windows does, and return its
-    other programs with what those need."""
-    data, maxp = font.reader["glyf"], font["maxp"]
-    glyphs = [data[start:end] for start, end in pairwise(font["loca"].locations)]
-    places = {i: place for i, glyph in enumerate(glyphs) if (place := glyph_program(glyph))[0] < place[1]}
-    if not programs and not places:
-        return programs
-    points = Composites(glyphs.__getitem__, len(glyphs))
-    # Nothing else of a variable font would fit more glyphs and control values.
-    parted, holders, held = holding(points, glyphs) if "fvar" not in font else ({}, [], [])
-    lenders, followers = points.lenders()
-    controls = font.reader["cvt "] if "cvt " in font else b""
-    result = adapted(
-        programs,
-        [
-            (glyphs[i][first:last], points.size(i)[1], i in lenders, i in followers)
-            for i, (first, last) in places.items()
-        ],
-        storage=maxp.maxStorage,
-        twilight=maxp.maxTwilightPoints,
-        vertical=vertical,
-        corrected=corrected,
-        variable="fvar" in font,
-        widened=widened,
-        held=[(size, offset, grids, contours) for offset, contours, size in held],
-        control=len(controls) // 2,
-    )
-    if result is None:
-        return programs
-    changed, codes, definitions = result
-    longest = max(map(len, codes), default=0)
-    if longest > 0xFFFF:
-        return programs
-    for i, glyph in parted.items():
-        glyphs[i] = glyph
-        if i in places:
-            places[i] = glyph_program(glyph)
-    for (i, (first, last)), code in zip(places.items(), codes, strict=False):
-        glyph = glyphs[i]
-        size = int.from_bytes(glyph[first - 2 : first], "big") + len(code) - (last - first)
-        glyphs[i] = glyph[: first - 2] + size.to_bytes(2, "big") + code + glyph[last:]
-        glyphs[i] += bytes(-len(glyphs[i]) % 4)
-    for holder, code in zip(holders, codes[len(places) :], strict=True):
-        glyph = holder + len(code).to_bytes(2, "big") + code
-        glyphs.append(glyph + bytes(-len(glyph) % 4))
-    if holders:
-        maxp.numGlyphs = len(glyphs)
-        maxp.maxComponentDepth += 1
-        font["cvt "] = DefaultTable("cvt ")
-        font["cvt "].data = controls[: len(controls) // 2 * 2] + bytes(2)
-    font["glyf"] = DefaultTable("glyf")
-    font["glyf"].data = b"".join(glyphs)
-    font["loca"].locations = array("I", accumulate(map(len, glyphs), initial=0))
-    maxp.maxStorage += len(SLOTS)
-    maxp.maxTwilightPoints += 1
-    maxp.maxInstructionDefs += definitions
-    maxp.maxStackElements = min(maxp.maxStackElements + ADAPTED_STACK, 0xFFFF)
-    maxp.maxSizeOfInstructions = max(maxp.maxSizeOfInstructions, longest)
-    return changed
 
 
 def _decision(*, rotated: bool, stretched: bool) -> str:

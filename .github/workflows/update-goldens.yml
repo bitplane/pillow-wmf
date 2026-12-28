@@ -154,6 +154,7 @@ on:
           - postscript-text
           - postscript-stems
           - postscript-faces
+          - truetype-faces
           - emfplus-recording
           - emfplus-dual
           - emfplus-text
