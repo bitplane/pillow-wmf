@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import ceil, floor, hypot, inf, isfinite, sqrt
+from operator import sub
 
 import freetype as ft
 
@@ -147,14 +148,8 @@ def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
     return all(low < high for low, high in extent)
 
 
-# How far in pixels the bitmap of a glyph on its side goes past its box off the axes before the ink counts as longer. This
-# was measured: with more or less, more of the runs end elsewhere than on Windows.
-PAST_CELL = 1.86
-
-
-def _sixteenths(value: float) -> float:
-    """A length in pixels, to the nearest sixteenth."""
-    return floor(value * 16 + 0.5) / 16
+# How often at most the ink of a glyph off the axes is made longer.
+MOST_LONGER = 2000
 
 
 @dataclass
@@ -210,6 +205,7 @@ class TransformedFont(OutlineFont):
     _frame: object = field(default=None, repr=False)
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
+    _slants: dict = field(default_factory=dict, repr=False, compare=False)
     _plain: "TransformedFont | None" = field(default=None, repr=False, compare=False)
 
     def reflected(self, across: bool, down: bool) -> "TransformedFont":
@@ -231,6 +227,7 @@ class TransformedFont(OutlineFont):
                     _frame=None,
                     _glyphs=GlyphCache(),
                     _reflections={},
+                    _slants={},
                     _plain=None,
                 )
             return self._reflections[key]
@@ -249,6 +246,7 @@ class TransformedFont(OutlineFont):
                     _frame=None,
                     _glyphs=GlyphCache(),
                     _reflections={},
+                    _slants={},
                 )
             return self._plain
 
@@ -430,21 +428,12 @@ class TransformedFont(OutlineFont):
                 return empty
             pitch = (1 if gray else 3) * width
             pixels = pixels[(first - top) * pitch : (last - top) * pitch]
-            moves = (
-                self._raised(index, axis, at, cut[0])
-                for axis, at, cut in ((0, floor(min(xs) / 64), across), (1, top, down))
-            )
             top, height = first, last - first
-            left, top = (at + by for at, by in zip((left, top), moves, strict=True))
-        if not gray and (b or c) and (a or d):
-            # Off the axes GDI places a ClearType bitmap by its extent's corner over the samples a pixel, rounded. The
-            # extent is that of the outline's points, those off its curves too.
-            _, placed, _ = self._device_contours(index)
-            first, highest = (min(point[axis] for contour in placed for point, _ in contour) for axis in (0, 1))
-            extent = floor((samples * first + 31) / 64)
-            left += rounded_over(extent, samples) - extent // samples
-            extent = floor((-rows * highest + 32) / 64)
-            top += -(-extent // rows) - rounded_over(extent, rows)
+            if not self._off_axes():
+                left += self._raised(index, 0, floor(min(xs) / 64), across[0])
+                top += self._raised(index, 1, first, low)
+        if self._off_axes():
+            left, top = (at + by for at, by in zip((left, top), self._slanted(index)[0], strict=True))
         return (width, height), (left, top), pixels
 
     def _outline_box(self, index, *, level):
@@ -645,23 +634,17 @@ class TransformedFont(OutlineFont):
     def _shift(self, index) -> tuple:
         """By the height of the glyph's cell above its baseline, and the font's descent across the run.
 
-        Off the axes every glyph starts at the font's ascent, further on the narrower the angle between the axes is, and
-        the sum is rounded instead of its parts. PostScript outlines are not moved by whole pixels.
+        Off the axes every glyph starts at the font's ascent, and the sum is rounded instead of its parts. PostScript
+        outlines are not moved by whole pixels.
         """
-        if self.postscript:
-            return self._corner(self.matrix)
-        a, b, c, d = map(Fraction, self.matrix)
-        level = not (b or c) or not (a or d)
-        if level:
-            a, b, c, d = map(_fixed, (a, b, c, d))
+        if self.postscript or self._off_axes():
+            right, down = self._corner(self.matrix)
+            return (right, down) if self.postscript else (rounded(right), -rounded(-down))
+        a, b, c, d = map(_fixed, self.matrix)
+        _, top = self.turned.cell(index)
+        top *= self._room()
         descent = self.turned.descent
-        if level:
-            _, top = self.turned.cell(index)
-            top *= self._room()
-            return tuple(half_away(along * top) - half_away(up * descent) for along, up in ((a, b), (c, d)))
-        area = abs(a * d - b * c)
-        top = self.turned.ascent * (hypot(a, c) * hypot(b, d) / float(area) if area else 1)
-        return tuple(half_away(float(along) * top - float(up * descent)) for along, up in ((a, b), (c, d)))
+        return tuple(half_away(along * top) - half_away(up * descent) for along, up in ((a, b), (c, d)))
 
     def _room(self) -> Fraction:
         """The share of its em that a glyph on its side is drawn at, which leaves room for simulated bold."""
@@ -673,7 +656,7 @@ class TransformedFont(OutlineFont):
 
         Simulated italic shears them about the baseline, below which the descent lies.
         """
-        a, b, c, d = map(_fixed, leaned(matrix, self.slant))
+        a, b, c, d = map(_fixed, leaned(matrix, self.slant if self.postscript else 0))
         return a * self.turned.ascent - b * self.turned.descent, c * self.turned.ascent - d * self.turned.descent
 
     def _cleartype(self) -> bool:
@@ -698,7 +681,7 @@ class TransformedFont(OutlineFont):
                 return set()
             limits.append((low, high))
             moves.append(self._raised(index, axis, first, low))
-        ((x0, x1), (y0, y1)), (dx, dy) = limits, moves
+        ((x0, x1), (y0, y1)), (dx, dy) = limits, self._slanted(index)[0] if self._off_axes() else moves
         return {(x + dx, y + dy) for x, y in pixels if x0 <= x < x1 and y0 <= y < y1}
 
     def _placed_sideways(self, index) -> bool:
@@ -706,66 +689,101 @@ class TransformedFont(OutlineFont):
         return not self.postscript and self._sideways(index)
 
     def _raised(self, index, axis, first, low) -> int:
-        """How far across or down a glyph on its side is moved, whose ink starts at ``first`` and is cut at ``low``.
-
-        What the cut leaves starts where the whole glyph would. Off the axes that is no sooner than the box that is as
-        long as the glyph and as high as the font, which is measured from the top of the glyph's cell.
-        """
+        """How far across or down a glyph on its side along the axes is moved, whose ink starts at ``first`` and is cut
+        at ``low``: what the cut leaves starts where the whole glyph would."""
         if not self._placed_sideways(index):
             return 0
-        a, b, c, d = map(float, self.matrix)
-        if not (b or c) or not (a or d):
-            return min(0, first - low) if low > -inf else 0
-        box = floor(self._cell_box(index)[axis][0]) - 1
-        return max(first, box) - max(first, low)
+        return min(0, first - low) if low > -inf else 0
 
-    def _cell_box(self, index) -> list[tuple[float, float]]:
-        """The least and most across and down of the box that is as long as a glyph on its side and as high as the font,
-        measured from the top of the glyph's cell."""
-        turned, margin = self.turned, self.units_per_em >> 6
-        a, b, c, d = map(float, self.matrix)
-        bottom, top = turned.level.ink_heights[index]
-        _, above = turned.cell(index)
-        run, height = hypot(a, c), hypot(b, d)
-        # Edges count in sixteenths of a pixel, and the sides are whole pixels long.
-        spans = [
-            (floor(_sixteenths(low * size)) / size, ceil(_sixteenths(high * size)) / size)
-            for low, high, size in (
-                (above - top, above - bottom, run),
-                (self.bounds[1] - margin, self.bounds[3] + margin, height),
+    def _off_axes(self) -> bool:
+        """Whether the outlines are TrueType's and run along neither the rows nor the columns."""
+        a, b, c, d = self.matrix
+        return not self.postscript and bool(b or c) and bool(a or d)
+
+    def _bitmap_edges(self, index) -> list[tuple[int, int, int]]:
+        """The driver's bitmap of a glyph off the axes, across and down: its first pixel, the one past its last, and the
+        pixel that it is placed at.
+
+        The bitmap is that of the outline's points, those off its curves too, in samples, and then of the whole pixels
+        around them. ClearType is placed by the exact corner and shift, rounded together.
+        """
+        _, contours, _ = self._device_contours(index)
+        cleartype = self._cleartype()
+        if cleartype:
+            scales = CLEARTYPE_SAMPLES, self.cleartype_rows
+        else:
+            scales = (GRAY_SAMPLES if self.smoothing == "gray" else 1,) * 2
+        diagonal = self._glyph_scaler(index).diagonal  # Moved right before it is scanned.
+        shift = self._corner(self.matrix) if self._sideways(index) else (0, 0)
+        whole = self._shift(index) if self._sideways(index) else (0, 0)
+        edges = []
+        for axis, samples in enumerate(scales):
+            up = -1 if axis else 1  # Rounded with y up.
+            nudge = 0 if axis else diagonal
+            values = [up * samples * point[axis] + nudge for contour in contours for point, _ in contour]
+            first, last = floor((min(values) + 31) / 64), floor((max(values) + 32) / 64)
+            last += first == last
+            corner, place = (last, -(-last // samples)) if axis else (first, first // samples)
+            if cleartype:
+                place = rounded_over(corner - up * samples * whole[axis], samples, up * shift[axis])
+            pixels = first // samples, -(-last // samples)
+            edges.append((-pixels[1], -pixels[0], -place) if axis else (*pixels, place))
+        return edges
+
+    def _slanted(self, index) -> tuple[tuple[int, int], tuple[int, int]]:
+        """How far the bitmap of a glyph off the axes is moved from where its pixels lie, and where its ink counts as
+        starting and ending along the run, 28.4.
+
+        The glyph's black box along the run and the font's cell across it make a box on the device, its corners cut off
+        to 28.4. The bitmap starts no sooner than a pixel before that box. While it goes more than a pixel past the
+        box's end, the ink is made a pixel longer both ways.
+        """
+        if index not in self._slants:
+            self._slants[index] = self._computed_slant(index)
+        return self._slants[index]
+
+    def _computed_slant(self, index):
+        if not self._device_contours(index)[1]:
+            return (0, 0), (0, 16)
+        starts, sizes, places = [], [], []
+        limits = [(-inf, inf, inf)] * 2 if self.bounds is None else self.bitmap_box(index)
+        for (first, last, place), (low, high, _) in zip(self._bitmap_edges(index), limits, strict=True):
+            starts.append(max(first, low))
+            sizes.append(min(last, high) - starts[-1])
+            places.append(place)
+        if min(sizes) <= 0:
+            return (0, 0), (0, 16)
+        # Along the glyph's own baseline, which the run need not follow.
+        a, _, c, _ = self.unit_matrix_entries()
+        base, length = self.unit(a, c), unit_vector(16 * a, 16 * c)[0]
+        span = self.ink_spans.get(index, (0, 0))
+        if self.oblique and index in self.ink_spans and not self._sideways(index):
+            span = (
+                x + int(Fraction(self.slant * y, 0x10000)) for x, y in zip(span, self.ink_heights[index], strict=True)
             )
-        ]
-        box = []
-        for along, up in ((a, b), (c, d)):
-            edges = [_sixteenths(along * x + up * y) for x in spans[0] for y in spans[1]]
-            box.append((min(edges), max(edges)))
-        return box
+        start, end = (half_away(float32(edge * length)) for edge in span)
+        if self.embolden:
+            end += 16 * (self._strength() + 1)
+        start, end = start & ~15, (end + 15) & ~15
+        frame = self.frame()
+        sides = [[int(float32(up * across)) for across in (frame.ascent, -frame.descent)] for up in frame.side]
+        for _ in range(MOST_LONGER):
+            fits = True
+            for axis, (along, side) in enumerate(zip(base, sides, strict=True)):
+                corners = [int(float32(along * reach)) + across for reach in (start, end) for across in side]
+                places[axis] = max(places[axis], (min(corners) >> 4) - 1)
+                fits &= places[axis] + sizes[axis] <= ((max(corners) + 15) >> 4) + 1
+            if fits:
+                break
+            start, end = start - 16, end + 16
+        return tuple(map(sub, places, starts)), (start, end)
 
     def slanted_ink(self, index) -> tuple[int, int] | None:
-        """Where the ink of a glyph on its side starts and ends along a run off the axes, 28.4; None for other glyphs.
-
-        By as much as the bitmap goes past the right or the bottom of the box it belongs in (see ``_cell_box``), the ink
-        counts as longer at both ends.
-        """
-        a, b, c, d = self.matrix
-        if not self._placed_sideways(index) or index not in self.ink_spans or not (b or c) or not (a or d):
+        """Where the ink of a glyph of TrueType outlines starts and ends along a run off the axes, 28.4 (see
+        ``_slanted``); None for other glyphs."""
+        if index not in self.ink_spans or not self._off_axes():
             return None
-        _, contours, _ = self._device_contours(index)
-        run = hypot(a, c)
-        # The bitmap has the rows and columns that simulated bold adds past the font's box, though nothing shows there.
-        excess, bold = 0, self._strength() if self.embolden else 0
-        for axis, ((low, high, _), (_, edge), along) in enumerate(
-            zip(self.bitmap_box(index), self._cell_box(index), (a, c), strict=True)
-        ):
-            if not along:
-                continue
-            values = [point[axis] for contour in contours for point, _ in contour]
-            first, last = (min(values) + 31) // 64, (max(values) + 32) // 64
-            past = min(last, high + bold) + self._raised(index, axis, first, low) - edge - PAST_CELL
-            excess = max(excess, past * run / abs(along))
-        start, end = self.ink(index)
-        excess = half_away(16 * excess)
-        return start - excess, end + excess
+        return self._slanted(index)[1]
 
     def bitmap_box(self, index):
         """The font-wide bitmap's first and past-last pixels across and down, and how far beyond them a glyph may
@@ -777,13 +795,9 @@ class TransformedFont(OutlineFont):
             (low, high, most), rows = self._outline_box(index, level=level)
             return (low, high + self._repeats() * self.embolden, most), rows
         box = []
-        if self._placed_sideways(index):
-            if level:
-                return self._level_box(index)
-            # The font's box stands upright, around the glyph as it lies at the font's ascent.
-            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em)
-        else:
-            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, slant=self.slant)
+        if level and self._placed_sideways(index):
+            return self._level_box(index)
+        extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, slant=self.slant)
         for axis, (low, high) in enumerate(extent):
             size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
             box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))

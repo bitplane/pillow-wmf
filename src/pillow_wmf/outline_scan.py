@@ -848,17 +848,14 @@ def smoothed_mask(
     return cleartype_levels(runs, rows, bold, window)
 
 
-def rounded_over(extent, samples):
-    """A turned glyph's bitmap corner in whole pixels, as the driver gives it to GDI: the extent in finer samples
-    over ``samples`` in 16.16 (half added, truncated), then rounded half up.
+def rounded_over(extent, samples, moved=0):
+    """The pixel that a turned glyph's ClearType bitmap is placed at: the extent in finer samples over ``samples`` in
+    16.16 (half added, truncated), with what the glyph is ``moved`` by, in pixels, rounded half up.
 
-    The driver's ClearType bitmap starts at the pixel holding the extent's corner: across, its left edge rounded
-    down; down, the top edge of the outline's extent, rounded half up, y up, over the rows a pixel rounded up. For a
-    glyph turned off the axes GDI places it by this quotient instead, which can put it a pixel to the right or a row
-    lower."""
+    The bitmap itself starts at the pixel holding the corner of the extent, which can be another one."""
     quotient = extent * 65536 + samples // 2
     quotient = quotient // samples if quotient >= 0 else -(-quotient // samples)
-    return ((quotient >> 15) + 1) >> 1
+    return floor((quotient + round(65536 * moved) + 32768) / 65536)
 
 
 def touched_runs(contours, scale=(1, 1)):
