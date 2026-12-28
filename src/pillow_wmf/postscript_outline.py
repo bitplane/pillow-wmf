@@ -166,13 +166,22 @@ def path_commands(outline, matrix, *, shift=(0, 0)):
     """The contours of an outline in font units as figures of a path in 28.4: the start, then lines and cubic curves.
 
     It goes through a ``matrix`` as in ``OutlineFont`` and moves by ``shift`` pixels. The points are in 65536ths of a
-    pixel, y down, and lose what is below a 16th.
+    pixel, y down, as is each product, and lose what is below a 16th.
     """
     a, b, c, d = map(fix, matrix)
     right, down = (half_away(65536 * Fraction(pixels)) for pixels in shift)
     figures = []
     for contour in raw_contours(outline, 0):
-        points = [(((a * u + b * v + right) // 4096, (c * u + d * v + down) // 4096), on) for (u, v), on in contour]
+        points = [
+            (
+                (
+                    half_away(a * u) + half_away(b * v) + right >> 12,
+                    half_away(c * u) + half_away(d * v) + down >> 12,
+                ),
+                on,
+            )
+            for (u, v), on in contour
+        ]
         start = at = points[0][0]
         rest, commands = iter(points[1:] + points[: not points[-1][1]]), []
         for point, on in rest:

@@ -337,12 +337,13 @@ class TransformedFont(OutlineFont):
         if not self.postscript:
             return super()._scan_contours(index, rows, gray=gray)
         samples = GRAY_SAMPLES if self.smoothing else 1
-        index, outline, through, shift = self._driver_outline(index, samples)
+        index, outline, through, shift = self._driver_outline(index, samples, self._touched())
         return index, postscript_contours(outline, through, self.units_per_em, samples, shift=shift)
 
-    def _driver_outline(self, index, samples=1) -> tuple:
+    def _driver_outline(self, index, samples=1, touched=False) -> tuple:
         """A glyph's number, its PostScript outline with the stems where they belong for that many ``samples`` a pixel,
-        the matrix that it goes through, and the pixels that it then moves by."""
+        the matrix that it goes through, and the pixels that it then moves by. The stems of a bitmap that covers all
+        that they ``touched`` stay; those of a path go to the pixels at any size."""
         through, shift, corner = self._driver_matrix(index), (0, 0), (0, 0)
         if self._sideways(index):
             through, shift = self.turned.matrix(through), self._shift(index)
@@ -352,7 +353,7 @@ class TransformedFont(OutlineFont):
             index, outline = self._loaded_outline(index)
             if not a or not d:
                 a, b, c, d = c, d, a, b  # On its side.
-            if not self._touched() and not (b and c):
+            if not touched and not (b and c):
                 # The hints are for the glyph as it stands, also where it lies on its side, and before it is sheared.
                 outline = self.stem_hints.fitted(
                     index,
