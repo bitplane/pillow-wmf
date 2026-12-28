@@ -17,6 +17,7 @@ from .font_requests import DEFAULT_FONT, StockFont
 from .font_scaler import default_em_height, without_traces
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
+from .linked_font import link_request
 from .mapping import CONVERSION_LIMIT, rounded
 from .numeric import float32
 from .raster_state import DrawingState
@@ -430,17 +431,22 @@ class TextRealization:
         # along the escapement; compatible records use the escapement for both.
         return request, (m11, m12, m21, m22), em_width, notional_matrix
 
-    def link_request(self, request, face):
-        """The request for a font linked to an outline ``face``: it has the em of that in whole pixels, not its cell."""
-        if request.height <= 0:
-            return request
-        em = self._logical_em(request, face)[0]
-        m11, m12, m21, m22 = self._linear_transform()
-        if request.orientation % 900 or ((m11 or m22) and (m12 or m21)):
-            # Off the axes GDI takes the cell's leading off it a second time.
-            em = em * face.units_per_em / face.cell_height
-        scale = Fraction(math.hypot(m21, m22)) or 1
-        return replace(request, height=-Fraction(max(1, rounded(em * scale))) / scale)
+    def link_request(self, request, face, link):
+        """The request for ``link``, a font linked to an outline ``face``, by the size that this is realized in."""
+        framed, _, _, notional_matrix = self._glyph_frame(request, face)
+        font = self._transformed_font(framed, face, notional_matrix)
+        frame = font.frame()
+        units = self._units_along(frame.side)
+        em = Fraction(math.hypot(*map(float, font.matrix[1::2]))) * face.units_per_em
+        return link_request(request, face, link, Fraction(frame.ascent + frame.descent, 16) * units, em * units)
+
+    def _units_along(self, direction) -> Fraction:
+        """The logical units to a device pixel along a unit vector on the device."""
+        m11, m12, m21, m22 = (float(value) for value in self._linear_transform())
+        if self._compatible_text() and m22 and not (self.font_xform and all(self.font_xform)):
+            return Fraction(1 / abs(m22))
+        x, y = direction
+        return Fraction(math.hypot(x * m22 - y * m21, y * m11 - x * m12) / abs(m11 * m22 - m12 * m21))
 
     def device_em(self):
         """The selected font's request and face, and in device pixels an em across, an em up and a logical unit along
@@ -477,16 +483,10 @@ class TextRealization:
         fallbacks = self.fonts.fallback_faces(request, face, missing) if missing else ()
         if not self.fonts.named_links:
             missing = {c for c in missing if not private_use(ord(c))}
-        same = self.link_request(request, face) if fallbacks else request
         for fallback in fallbacks:
-            asked = same
             if not fallback.outline:
                 continue
-            if fallback.symbol:
-                # A linked symbol face's cell is as high as the run's em.
-                asked = replace(request, height=self._logical_em(request, face)[0], width=0)
-            elif not fallback.average_width:
-                asked = replace(same, width=0)
+            asked = self.link_request(request, face, fallback)
             if not self._font_realizes(asked, fallback):
                 continue
             for character in tuple(missing):

@@ -389,6 +389,12 @@ class LanguagePackText(TextRuns):
             return round_away(unscaled(device, along))
 
         advances = [glyph.advance for glyph in font.shape(characters, self.max_bitmap_pixels)]
+        if face.outline and request.escapement % 1800:
+            # The size of a linked font goes by that of the turned one, not of the upright one.
+            for index, letter in enumerate(map(self._stand_in_letters(request, face, characters).get, characters)):
+                if letter:
+                    drawn, glyph = letter
+                    advances[index] = rounded(Fraction(drawn.glyph_advance(glyph)[0], 16))
         if face.raster:
             overhang = sum(font.background_overhang)
             cached = [

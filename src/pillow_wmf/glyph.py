@@ -66,6 +66,8 @@ class Glyph:
     # How ``pixels`` blend: None for coverage, 0 to 255 a channel; "cleartype" or "gray" for GDI's levels of that
     # ink (see ``smoothing``).
     smoothing: str | None = None
+    # The pixels that a linked font's glyph was moved down by, to where the font's cell begins.
+    dropped: int = 0
 
     @classmethod
     def pending(cls, mask: PendingMask, **fields):
@@ -91,6 +93,14 @@ class Glyph:
         glyph.__dict__.update(self.__dict__ | changes)
         return glyph
 
+    def lowered(self, down):
+        """The glyph moved down by whole pixels."""
+        if not down:
+            return self
+        left, top = self.bearing
+        outline = self.outline and tuple([(x, y + 16 * down) for x, y in polygon] for polygon in self.outline)
+        return replace(self, bearing=(left, top + down), outline=outline, dropped=self.dropped + down)
+
     def fits(self, max_pixels) -> bool:
         """Whether the mask has at most so many pixels."""
         mask = self.__dict__.get("_mask")
@@ -114,7 +124,7 @@ class Glyph:
         path_source = self.path_source and self.path_source.reflected(across, down)
         if self.source is not None:
             drawn = self.source.reflected(across, down).glyph(self.index, 4 * self.size[0] * self.size[1] + 1024)
-            return replace(
+            glyph = replace(
                 self,
                 size=drawn.size,
                 bearing=drawn.bearing,
@@ -122,7 +132,9 @@ class Glyph:
                 outline=drawn.outline,
                 source=None,
                 path_source=path_source,
+                dropped=0,
             )
+            return glyph.lowered(-self.dropped if down else self.dropped)
         (width, height), (left, top) = self.size, self.bearing
         pitch = max(1, width * self.channels)
         rows = [self.pixels[start : start + pitch] for start in range(0, len(self.pixels), pitch)]
@@ -133,7 +145,9 @@ class Glyph:
         outline = self.outline and tuple(
             [(-x if across else x, -y if down else y) for x, y in polygon] for polygon in self.outline
         )
-        return replace(self, bearing=(left, top), pixels=b"".join(rows), outline=outline, path_source=path_source)
+        dropped = -self.dropped if down else self.dropped
+        changes = {"bearing": (left, top), "outline": outline, "path_source": path_source, "dropped": dropped}
+        return replace(self, pixels=b"".join(rows), **changes)
 
 
 @dataclass(frozen=True)

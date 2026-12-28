@@ -23,6 +23,7 @@ from .constants import (
 from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, without_traces
 from .freetype_face import UnrealizedFont
+from .linked_font import tops_aligned
 from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
@@ -500,8 +501,11 @@ class TextRuns(TextRealization):
         a, b, c, d = matrix
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
         # Another face's glyphs may be taller than the run's cell, and show whole, as upright.
-        linked = [glyph for glyph, (drawn, _) in zip(placed.glyphs, letters, strict=True) if drawn is not font]
-        glyphs = self._cut(placed.glyphs, placed.glyphs, pixels(cell), baseline_axis, linked)
+        glyphs, linked = placed.glyphs, ()
+        if stand_ins:
+            glyphs = tops_aligned(glyphs, letters, font)
+            linked = [glyph for glyph, (drawn, _) in zip(glyphs, letters, strict=True) if drawn is not font]
+        glyphs = self._cut(glyphs, glyphs, pixels(cell), baseline_axis, linked)
         background = None
         if self.state.opaque_background:
             if self.measuring and (explicit or not extra):

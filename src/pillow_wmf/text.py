@@ -37,6 +37,7 @@ from .font_requests import (
 )
 from .font_weight import mapper_class_cost, mapper_slant_cost, mapper_weight_cost, usual_place
 from .glyph import Glyph
+from .linked_font import link_request
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
 from .numeric import Linear, Number, Scale
@@ -407,16 +408,16 @@ class FontCollection:
             if shaping is not None or not links:
                 missing = self._language_pack_face(request, face, strike, scale, shaping)
             return FontRun(strike, links, control_fallback, missing)
-        options = {"missing_glyph": self.missing_glyph, "advanced": advanced, "aspect": aspect, "reflect": reflect}
+        plain = {"missing_glyph": self.missing_glyph}
+        options = plain | {"advanced": advanced, "aspect": aspect, "reflect": reflect}
         primary = face.realize(request, scale, **options)
         faces = self._linked_faces(request, face)
-        em = Fraction(primary.pixels_per_em) / abs(scale[1])
-        # A link has the em of the font, also where that was asked for by the height of its cell.
-        same = replace(request, height=-em) if request.height > 0 else request
+        cell = primary.alignment_cell or (primary.ascent, primary.descent)
+        cell = Fraction(sum(cell)) / abs(scale[1])
+        # The em before hinting rounds it to pixels.
+        em = abs(face.em_height(request.height)) or Fraction(primary.pixels_per_em) / abs(scale[1])
         linked = tuple(
-            f.realize(same, scale, **options)
-            if _shapes(f)
-            else f.realize(replace(request, height=em, width=0), scale, missing_glyph=self.missing_glyph)
+            f.realize(link_request(request, face, f, cell, em), scale, **(options if f.outline else plain))
             for f in faces
         )
         fallback_faces = [f for f in faces if _shapes(f)]
@@ -1226,7 +1227,7 @@ class FontRun:
                 # GDI's linked-font lookup rejects zero-advance candidates,
                 # even when their cmap contains the requested character.
                 if glyph.advance:
-                    return glyph
+                    return self._aligned(glyph, fallback)
         if replacement is not None:
             # Raw GDI output retries the linking chain with the default link
             # character (Katakana middle dot) before using the base .notdef.
@@ -1237,6 +1238,18 @@ class FontRun:
                     if glyph.advance:
                         return glyph
         return self.primary.glyph(character, max_pixels)
+
+    def _aligned(self, glyph, link):
+        """The glyph of a link moved to where the font's cell begins, as GDI draws it if both cells are as high."""
+        if not (isinstance(self.primary, RasterFont) and isinstance(link, RasterFont)):
+            return glyph
+        (above, below), (link_above, link_below) = (
+            font.alignment_cell or (font.ascent, font.descent) for font in (self.primary, link)
+        )
+        down = link_above - above
+        if not down or down != below - link_below:
+            return glyph
+        return glyph.lowered(int(down))
 
 
 def _text_run_kind(character):

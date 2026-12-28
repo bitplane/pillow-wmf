@@ -117,7 +117,8 @@ def test_control_fallback_preserves_cell_then_links_at_replacement_em(face, heig
     fonts = FontCollection([base, face, link], fallbacks={base.family: (face.family, link.family)})
     run = fonts.realize(Font(height=height, quality=3), base, scale)
     assert run.primary.font.size.y_ppem == 18
-    assert run.fallbacks[0].font.size.y_ppem == 18
+    # The link's cell is as high as the base's em, and its own em 5/6 of that.
+    assert run.fallbacks[0].font.size.y_ppem == 15
     assert run.control_fallback.primary.font.size.y_ppem == 17
     assert run.control_fallback.fallbacks[0].font.size.y_ppem == 17
     assert (run.ascent, run.descent) == (16, 5)
