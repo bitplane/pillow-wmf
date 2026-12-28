@@ -517,7 +517,6 @@ class RasterFont(RealizedFont):
             compatible=cleartype and not self.natural_widths,
             symmetric=cleartype and self.cleartype_rows > 1,
             stretched=not self.square_em,
-            level=smoothing is not None,
         )
         return self.instructions.fitted(index, scale.per_em, kind, self._offset_grids(), bold=self.synthetic_bold)
 

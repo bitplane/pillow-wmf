@@ -30,7 +30,7 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..instructions import Fitted, FontPrograms, Kind
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
+from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_contours, scan_outline, sign
 from ..postscript_outline import LARGE, PlainOutline, bent_lines, stem_darkening
 from ..postscript_scan import ScanRules
 from ..stem_hints import StemHints
@@ -584,15 +584,11 @@ class GlyphSource(OutlineFont):
         They are scanned as the pixels of unsmoothed text are, with the font's dropout control in both directions,
         in a bitmap with room for the points off the outline's curves.
         """
-        points = [point for contour in contours for point, _ in contour]
-        arcs = [contour for contour in map(turning_arcs, contours) if contour]
+        arcs = scan_contours(contours)
+        points = arcs.points
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        return scan_outline(
-            arcs,
-            points=points,
-            **self._dropout_control(index),
-        )
+        return scan_outline(arcs, points=points, **self._dropout_control(index))
 
     def _sampled(self, index: int, max_pixels: int) -> Glyph:
         """A glyph as a mask of samples, which its positions within a pixel share."""

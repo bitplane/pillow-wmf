@@ -72,8 +72,6 @@ class Kind:
     gray: bool = False
     rotated: bool = False
     stretched: bool = False
-    # Whether the glyph is upright and smoothed, whose scaled parts Windows rounds once.
-    level: bool = False
 
     @property
     def unsmoothed(self) -> "Kind":
@@ -400,8 +398,9 @@ class _Size:
         through it in 64ths of font units."""
         xx, yx, xy, yy = matrix
         if sizes is not None:
-            nearest = self.kind.level
-            own, wanted = ([fine_scales(em, self.font.units_per_em, nearest=nearest) for em in ems] for ems in sizes)
+            own, wanted = (
+                [fine_scales(em, self.font.units_per_em, nearest=self.kind.gray) for em in ems] for ems in sizes
+            )
             xs, ys = (list(map(back, axis)) for (back, _), axis in zip(own, (xs, ys), strict=True))
         points = list(zip(xs, ys, strict=True))
         moved = (

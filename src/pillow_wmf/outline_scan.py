@@ -555,6 +555,7 @@ def scan_rows(
     scale=(1, 1),
     points=(),
     room=(0, 0),
+    step=1,
 ):
     """The columns of the pixels in each row that a TrueType outline of 26.6 device points covers, y down.
 
@@ -573,7 +574,7 @@ def scan_rows(
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
     ``room`` is which way along each axis simulated bold widens the finished glyph, as signs: its bitmap has room there,
-    but a pixel that dropout control puts in it is lost.
+    but a pixel that dropout control puts in it is lost. The bitmap starts at a multiple of ``step`` columns.
     """
     points = points or getattr(contours, "points", ())
     covered = defaultdict(set)
@@ -603,6 +604,7 @@ def scan_rows(
     right, top = (max(xs) + half) // whole - 1, (min(ys) + 31 * unit) // whole
     stubs = stubs or right < left or bottom < top
     right, top = max(left, right), min(bottom, top)
+    left -= left % step
 
     @cache
     def crossed(axis, line):
@@ -677,7 +679,8 @@ def smoothed_mask(
     ``bold`` (see ``sampled_bold``), that of PostScript outlines by ``repeats`` pixels to the right, and it is cut to
     a ``window`` of columns (see ``cleartype_levels``). ``covering`` is for ``gray_levels``."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if smoothing == "gray" else (CLEARTYPE_SAMPLES, rows)
-    runs = covered_runs(contours, scale=(across, down), **control)
+    # A gray glyph's bitmap starts with a whole pixel.
+    runs = covered_runs(contours, scale=(across, down), step=GRAY_SAMPLES if smoothing == "gray" else 1, **control)
     if repeats:
         runs = smeared_samples(runs, repeats)
     if smoothing == "gray":
