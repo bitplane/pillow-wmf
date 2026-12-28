@@ -146,6 +146,13 @@ def test_vertical_faces_take_other_forms(make, features, truetype, postscript, c
     assert [order[vertical.cmap[FORMS[name][0]]] for name in names] == expected
 
 
+def test_a_form_before_its_glyph_is_drawn(make):
+    """In a font with PostScript outlines Windows draws the glyph for missing characters."""
+    glyphs = {name: FORMS[name] for name in ("mark.vrt2", "mark")}
+    features = KANA + "feature vrt2 { sub mark by mark.vrt2; } vrt2;"
+    assert make(glyphs, features, pages=JAPANESE, cff=True).vertical_face.cmap[0x3001] == 1
+
+
 def test_only_the_first_feature_for_vertical_text_counts(face):
     # The font's first one is for Hangul and lists the glyph of one mark, as a difference; later ones list the comma.
     assert face.vertical_face.cmap == face.cmap
