@@ -89,6 +89,7 @@ from kerning_font import (
     UPRIGHT_CFF,
     UPRIGHT_HEIGHTS,
     UPRIGHT_JOINS,
+    UPRIGHT_PLAIN_CFF,
     UPRIGHT_POSITIONS,
     UPRIGHT_SHAPES,
     UPRIGHT_VERT,
@@ -847,6 +848,20 @@ def upright_cff(sheet):
     sheet.hint(FITTED)
     glyphs = CHARACTERS | DriverStringOption.VERTICAL | ADVANCE
     sheet.text("\u4e00\u3042\u30fc", (100, 70), 9.6, options=glyphs, family=UPRIGHT_CFF, style=ITALIC)
+
+
+def upright_plain_cff(sheet):
+    """The font with PostScript outlines and no table for vertical text, in each style: across the top fitted to the
+    grid and unfitted, across the bottom smoothed and in lines from right to left."""
+    text, flags = "\u4e00\u3042\u30fc\uac00", VERTICAL | Flag.NO_FONT_FALLBACK
+    styles = 0, ITALIC, BOLD, BOLD | ITALIC
+    cells = [(FITTED, style, 12.4, 0) for style in styles] + [(UNFITTED, style, 12.4, 0) for style in styles]
+    cells += [(CLEAR, style, 11.3, 0) for style in styles] + [(SMOOTH_FITTED, ITALIC, 11.3, 0)]
+    cells += [(FITTED, style, 9.6, LEFTWARD) for style in styles[1:]]
+    for index, (hint, style, size, more) in enumerate(cells):
+        sheet.hint(hint)
+        rect = 1 + 16 * (index % 8), 2 + 63 * (index // 8), 14, 60
+        sheet.string(text, rect, size, family=UPRIGHT_PLAIN_CFF, style=style, flags=flags | more)
 
 
 def upright_lean(sheet):
@@ -2880,6 +2895,44 @@ def curved_bold(sheet):
     _place(sheet, letters)
 
 
+def _small_letters(sheet, style):
+    """Letters of Liberation Sans, whose instructions fit them to the pixels, at 9 to 12 pixels per em: in two
+    columns, the left one in ClearType and the right one in gray."""
+    for row, size in enumerate((9, 9.75, 10, 10.5, 11, 11.5, 11.75, 12)):
+        text = "Hamburg 12" if size < 11 else "Hamb 12"
+        for column, hint in enumerate((CLEAR, SMOOTH_FITTED)):
+            sheet.hint(hint)
+            place = 64 * column - 2, 16 * row, 0, 0
+            sheet.string(text, place, size, family="Liberation Sans", style=style, corners=False)
+
+
+def small_letters(sheet):
+    _small_letters(sheet, 0)
+
+
+def small_bold(sheet):
+    _small_letters(sheet, BOLD)
+
+
+def small_italic(sheet):
+    _small_letters(sheet, ITALIC)
+
+
+def small_bold_italic(sheet):
+    _small_letters(sheet, BOLD | ITALIC)
+
+
+def touched_samples(sheet):
+    """Bold letters so large that they paint every sample they touch, with flat tips that stick out of a stem."""
+    sheet.hint(CLEAR)
+    letters = (("B", 82, 0, 2), ("B", 80, 30, 2), ("B", 72, 58, 2), ("B", 56, 84, 2), ("B", 64, 102, 2))
+    letters += (("A", 82, 0, 34), ("A", 76, 32, 34), ("A", 60, 60, 34), ("q", 82, 82, 34), ("o", 68, 106, 34))
+    letters += (("k", 78, 0, 66), ("q", 74, 30, 66), ("A", 79, 56, 66), ("n", 82, 86, 66))
+    letters += (("B", 78, 0, 98), ("k", 66, 30, 98), ("q", 60, 54, 98), ("A", 68, 76, 98), ("B", 76, 100, 98))
+    for letter, size, x, y in letters:
+        sheet.text(letter, (x, y + 24), size, family=CURVED_POSTSCRIPT_FAMILY, style=BOLD, options=CHARACTERS)
+
+
 def turned_curved_bold(sheet):
     """The same fonts at angles, on their side and in large letters."""
     letters = (
@@ -3135,6 +3188,7 @@ SHEETS = {
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,
+    "upright-plain-cff": upright_plain_cff,
     "upright-lean": upright_lean,
     "upright-smooth": upright_smooth,
     "upright-cff-origins": upright_cff_origins,
@@ -3226,6 +3280,11 @@ SHEETS = {
     "curved-bold": curved_bold,
     "turned-curved-bold": turned_curved_bold,
     "stems-on-side": stems_on_side,
+    "small-letters": small_letters,
+    "small-bold": small_bold,
+    "small-italic": small_italic,
+    "small-bold-italic": small_bold_italic,
+    "touched-samples": touched_samples,
     "varied-driver-text": varied_driver_text,
     "wide-spaces": wide_spaces,
 }

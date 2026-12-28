@@ -122,6 +122,7 @@ STRING_FONTS = [
         "indic-widths.ttf",
         "hangul-more.ttf",
         "upright-cff.otf",
+        "upright-plain-cff.otf",
         "styles.ttf",
         "styles.otf",
         "bends.ttf",

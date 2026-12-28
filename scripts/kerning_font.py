@@ -81,6 +81,7 @@ MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 LOOSE_ACCENTS = "Pillow WMF Loose Accents"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
+UPRIGHT_PLAIN_CFF = "Pillow WMF Upright Plain CFF"
 UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
 UPRIGHT_JOINS = "Pillow WMF Upright Joins"
 UPRIGHT_VERT = "Pillow WMF Upright Vert"
@@ -1312,6 +1313,12 @@ def khmer_myanmar_font_bytes():
     return font_bytes(KHMER_MYANMAR, KHMER_MYANMAR_GLYPHS, KHMER_MYANMAR_FEATURES)
 
 
+def upright_plain_cff_font_bytes():
+    """Without the tables for vertical text."""
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240)}
+    return font_bytes(UPRIGHT_PLAIN_CFF, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, cff=True, **options)
+
+
 def upright_cff_font_bytes():
     options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": UPRIGHT_CELLS}
     return font_bytes(UPRIGHT_CFF, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, cff=True, **options)
@@ -1744,6 +1751,7 @@ FILES = {
     "any-marks.ttf": any_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
     "upright-cff.otf": upright_cff_font_bytes,
+    "upright-plain-cff.otf": upright_plain_cff_font_bytes,
     "upright-positions.ttf": upright_positions_font_bytes,
     "upright-anchors.ttf": upright_anchors_font_bytes,
     "upright-joins.ttf": upright_joins_font_bytes,
