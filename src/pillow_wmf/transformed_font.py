@@ -473,7 +473,7 @@ class TransformedFont(OutlineFont):
             return None
         a, b, c, d = self._driver_matrix(index)
         # The driver measures stems along the letter's own line, which goes across the text where it lies on its side.
-        return covering_samples(self.standard_stems[index], hypot(b, d) if self._sideways(index) else hypot(a, c))
+        return covering_samples(self.standard_stems[index], *((b, d) if self._sideways(index) else (a, c)))
 
     def _scan_rules(self, index):
         matrix = self._driver_matrix(index)
