@@ -1116,18 +1116,22 @@ class TransformedFont(OutlineFont):
     def turned_samples(self) -> bool:
         """Whether ClearType samples the glyphs along the run as it would upright.
 
-        So it does turned by a quarter or a half. GDI samples each glyph
-        CLEARTYPE_SAMPLES times a pixel along the run: see ``cleartype_end``.
+        So it does turned by a quarter or a half: see ``cleartype_end``. A quarter turn takes the run down the page,
+        where a pixel has as many samples as the ink has rows of them.
         """
         a, b, c, d = self.matrix
         return self._cleartype() and (not a and not d or not b and not c and a < 0 < d)
+
+    def _samples_along(self) -> int:
+        """How many samples ClearType takes of a pixel along a run on the page's axes."""
+        return CLEARTYPE_SAMPLES if self.matrix[0] else self.cleartype_rows
 
     def _span(self, index: int) -> tuple[Fraction, Fraction]:
         """Where the glyph's ink starts and ends along the run, in pixels from its origin.
 
         The ink is the outline's control box, sheared for italic. Turned by
-        a quarter, its ends are in 28.4, the driver's units; turned by a half,
-        they are exact. The caller holds the font's lock.
+        a quarter, its ends are in 26.6, as the rasterizer has them; turned by
+        a half, they are exact. The caller holds the font's lock.
         """
         face = self._ft_face()
         face.load_glyph(index if 0 <= index < face.num_glyphs else 0, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
@@ -1140,7 +1144,7 @@ class TransformedFont(OutlineFont):
         length = self.frame().base_length
         if self.matrix[0]:
             return min(xs) * Fraction(length) / 16, max(xs) * Fraction(length) / 16
-        return tuple(Fraction(half_away(float32(float(x) * length)), 16) for x in (min(xs), max(xs)))
+        return tuple(Fraction(half_away(float32(float(x) * length * 4)), 64) for x in (min(xs), max(xs)))
 
     def _sampled_end(self, index: int) -> int:
         end = self._span(index)[1] + self.embolden
@@ -1148,7 +1152,7 @@ class TransformedFont(OutlineFont):
             # The font-wide bitmap leaves no room for simulated bold.
             right = self.bounds[2] + half_away(Fraction(self.slant * self.bounds[3], 0x10000))
             end = min(end, Fraction(half_away(abs(Fraction(self.matrix[2])) * right * 16), 16))
-        return cleartype_end(end)
+        return cleartype_end(end, self._samples_along())
 
     def sampled_end(self, index: int) -> int:
         """The whole pixels along the run from the origin that ClearType's samples of the glyph's ink cover.
@@ -1161,7 +1165,7 @@ class TransformedFont(OutlineFont):
     def sampled_start(self, index: int) -> int:
         """The first whole pixel along the run from the origin that ClearType's samples of the glyph's ink cover."""
         with self._lock:
-            return cleartype_start(self._span(index)[0])
+            return cleartype_start(self._span(index)[0], self._samples_along())
 
     def ink(self, index: int) -> tuple[int, int]:
         """The glyph's black-box start and end along the baseline, 28.4."""
