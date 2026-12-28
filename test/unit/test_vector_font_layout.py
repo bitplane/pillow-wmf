@@ -63,6 +63,7 @@ import vector_font
 
 from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.constants import ETO_IGNORELANGUAGE
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import EncodedText, GlyphIndices, UnicodeText
 from pillow_wmf.rendering import render
@@ -323,6 +324,31 @@ def test_a_width_over_a_zero_average_width_draws_nothing():
         assert (dc.image.convert("L").getextrema() != (255, 255)) is drawn
 
 
+@pytest.mark.parametrize(
+    ("height", "weight", "width", "spans"),
+    (
+        # What Windows fills of each column of pixels, as its first and last row from the baseline.
+        (10, 400, 4, ((-7, 0), (-6, 0))),
+        (11, 700, 4, ((-7, 0), (-7, 0), (-9, 0), (-9, 0))),
+        (14, 700, 6, ((-9, 0), (-9, 0), (-11, 1), (-11, 1))),
+    ),
+)
+def test_a_width_is_scaled_by_the_page_without_rounding(height, weight, width, spans):
+    fonts = FontCollection(BitmapFontFace.from_bytes((Path(__file__).parents[1] / "fonts/vector.fon").read_bytes()))
+    dc = RasterContext(32, 32, fonts=fonts)
+    dc.set_map_mode(8)
+    dc.set_window_extent(1000, 100)
+    dc.set_viewport_extent(100, 100)
+    dc.set_viewport_origin(5, 20)
+    dc.set_text_alignment(25)
+    dc.select_object(dc.create_font(FontRequest(height, width, weight=weight, face_name="Pillow WMF Several")))
+    for text in "AB", "|":
+        dc.text_out(0, 0, text.encode())
+    image = dc.image.convert("L")
+    ink = {(x - 5, y - 20) for y in range(32) for x in range(32) if image.getpixel((x, y)) < 128}
+    assert ink == {(x, y) for x, (top, bottom) in enumerate(spans) for y in range(top, bottom + 1)}
+
+
 def _ink(glyph):
     width, height = glyph.size
     left, top = glyph.bearing
@@ -484,6 +510,26 @@ def test_runs_against_their_glyphs_measure_alike_on_mirrored_pages(signs, escape
 
     assert len(measured(1, 1)) == 2
     assert measured(*signs) == measured(1, 1)
+
+
+@pytest.mark.parametrize("quality", (0, 5))
+@pytest.mark.parametrize("escapement", (0, 900, 1800, 2700))
+def test_strokes_are_placed_alike_in_text_that_skips_the_language_pack(fonts, escapement, quality):
+    # Strokes go by their own widths in either.
+    font = FontRequest(
+        20, escapement=escapement, orientation=escapement, quality=quality, face_name="Pillow WMF Vector Tail"
+    )
+    pictures, records = [], []
+    for options in (0, ETO_IGNORELANGUAGE):
+        for dc in (RasterContext(96, 96, fonts=fonts), Recorder(fonts=fonts)):
+            dc.select_object(dc.create_font(font))
+            dc.ext_text_out(48, 48, UnicodeText("AB A"), options, None, ())
+            if isinstance(dc, RasterContext):
+                pictures.append(dc.image.tobytes())
+            else:
+                records.append(dc.metafile().header.bounds)
+    assert pictures[0] == pictures[1]
+    assert records[0] == records[1]
 
 
 def _runs(fonts, *steps):

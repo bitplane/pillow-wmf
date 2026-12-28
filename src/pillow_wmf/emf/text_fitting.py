@@ -264,7 +264,7 @@ def _changes(moves, order, misses, letters):
     # What is beside the letters moves the whole of a text that is not aligned to the left.
     beside = [index for index in range(len(moves)) if index not in spacing and moves[index][first]]
     if beside:
-        rest = [miss - move for miss, move in zip(misses, moved, strict=True)][:letters]
+        rest = [miss - move for miss, move in zip(misses, moved, strict=True)][: letters or None]
         change(max(beside, key=lambda index: abs(moves[index][first])), median(rest), first)
     return changes
 

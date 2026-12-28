@@ -92,9 +92,9 @@ class TextRun:
 
     @property
     def whole_advances(self):
-        """Whether its letters go by their own device advances: in a face that goes by whole pixels when level, and in
-        a text that skips the language pack."""
-        return self.face.whole_advances or bool(self.options & ETO_IGNORELANGUAGE)
+        """Whether the letters of an outline font go by their own device advances: in a face that goes by whole pixels
+        when level, and in a text that skips the language pack."""
+        return self.face.outline and (self.face.whole_advances or bool(self.options & ETO_IGNORELANGUAGE))
 
     @property
     def pixel(self):
