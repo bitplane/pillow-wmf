@@ -1736,8 +1736,6 @@ def postscript_cells(d):
     d.add(fixed.SetBkMode(OPAQUE))
     for number, (matrix, face) in enumerate(itertools.product((sheared, leaning, turned, back), faces)):
         for half in range(2):
-            if (number, half) == (5, 0):
-                continue  # Its paper is a pixel off in one row, for a reason not found.
             column, row = number % 6, 2 * (number // 6) + half
             height = 11 + (5 * number + 7 * half) % 13
             d.add(fixed.SetWorldTransform(*matrix, float(d.u(6 + 21 * column)), float(d.u(6 + 32 * row))))

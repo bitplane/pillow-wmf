@@ -348,6 +348,62 @@ SLANTED_TIES = (
 )
 
 
+# PostScript outlines, whose paper follows their own ends, and a text that begins with the paper of a glyph without ink.
+CURVES = (
+    (21, 25, OVER_CURVED, False, 13, 1650, IDEOGRAPH + " ", 5, 400, 0),
+    (6, 17, INSIDE, True, 12, 450, COMMA + COMMA, 3, 400, 0),
+    (13, 25, OVER_CURVED, True, 14, 1200, COMMA, 4, 400, 0),
+    (9, 14, OUTLINES, True, 12, 450, COMMA, 3, 400, 0),
+    (20, 25, OVER_CURVED, True, 14, 1650, COMMA, 4, 700, 0),
+    (3, 17, OVER_CURVED, False, 18, 600, IDEOGRAPH, 4, 400, 1),
+    (15, 7, OVER_CURVED, False, 12, 3300, IDEOGRAPH, 5, 700, 1),
+    (25, 14, OVER_CURVED, True, 13, 2400, COMMA, 3, 400, 0),
+    (5, 12, INSIDE, True, 14, 150, COMMA + COMMA, 4, 400, 0),
+    (6, 11, INSIDE, True, 18, 300, COMMA, 3, 400, 1),
+    (8, 6, INSIDE, True, 14, 3450, COMMA + COMMA, 3, 400, 0),
+    (11, 25, INSIDE, True, 17, 1200, COMMA, 5, 700, 0),
+    (8, 6, INSIDE, True, 15, 3450, COMMA + COMMA, 5, 400, 0),
+    (14, 29, OUTLINES, True, 16, 1200, COMMA + COMMA, 3, 400, 1),
+    (7, 15, OUTLINES, True, 11, 300, COMMA + COMMA, 4, 400, 0),
+    (8, 28, OVER_CURVED, True, 14, 900, COMMA + IDEOGRAPH, 3, 400, 0),
+)
+
+# Texts that a sign as wide as an ideograph parts into items, each of which lies at a whole place.
+SIGNS = (
+    (7, 6, OVER_CURVED, True, 13, 3450, COMMA + "A", 4, 400, 0),
+    (19, 5, OVER, True, 14, 2850, "A" + COMMA, 3, 700, 0),
+    (27, 19, OVER_CURVED, True, 12, 1950, COMMA + IDEOGRAPH, 5, 400, 0),
+    (7, 8, OVER, False, 12, 3450, COMMA + "A", 5, 700, 1),
+    (28, 25, INSIDE, True, 12, 1650, COMMA + IDEOGRAPH + COMMA, 3, 400, 0),
+    (30, 17, OVER_CURVED, False, 15, 2100, COMMA + "A", 3, 700, 0),
+    (4, 7, OVER_CURVED, True, 11, 3450, COMMA + IDEOGRAPH + COMMA, 5, 400, 0),
+    (25, 25, INSIDE, True, 12, 1650, "A" + COMMA, 4, 700, 0),
+    (28, 8, INSIDE, True, 14, 2400, COMMA + "A", 4, 700, 1),
+    (2, 23, OVER_CURVED, True, 15, 600, IDEOGRAPH + COMMA, 3, 700, 1),
+    (5, 12, INSIDE, True, 12, 150, IDEOGRAPH + COMMA, 4, 400, 0),
+    (23, 3, OUTLINES, True, 14, 2700, "A" + COMMA, 4, 700, 0),
+    (1, 20, INSIDE, True, 16, 450, "A" + COMMA, 4, 400, 0),
+    (28, 26, LARGE, False, 13, 1800, IDEOGRAPH + COMMA, 3, 400, 0),
+    (26, 19, OVER, True, 12, 1950, IDEOGRAPH + COMMA, 4, 400, 0),
+    (14, 0, OUTLINES, True, 12, 3000, IDEOGRAPH + COMMA + IDEOGRAPH, 5, 400, 1),
+)
+
+# Ideographs in fonts asked for by the height of the cell, whose em is about half a pixel more than a whole one.
+HEIGHTS = tuple(
+    (2, 1, family, vertical, -height, 0, IDEOGRAPH, 3, 400, 0)
+    for family, vertical, heights in (
+        (OUTLINES, True, (12, 20, 28)),
+        (INSIDE, True, (16, 17, 27)),
+        (LARGE, True, (18, 21, 24)),
+        (OVER_CURVED, False, (16, 28)),
+        (OVER_CURVED, True, (17,)),
+        (VERTICAL, True, (16, 27)),
+        (OVER, False, (17, 28)),
+    )
+    for height in heights
+)
+
+
 def _slanted(cells):
     return _clipped(
         (
@@ -447,6 +503,9 @@ def emf_cases():
         "slanted-italic": _slanted(SLANTED_ITALIC),
         "slanted-samples": _slanted(SLANTED_SAMPLES),
         "slanted-ties": _slanted(SLANTED_TIES),
+        "slanted-curves": _slanted(CURVES),
+        "signs": _slanted(SIGNS),
+        "heights": _slanted(HEIGHTS),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)
