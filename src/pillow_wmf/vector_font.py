@@ -37,13 +37,13 @@ from .bitmap_font import (
     DEFAULT_HEIGHT,
     BitmapFontFace,
     CodedGlyphs,
+    declared_class,
     font_break_character,
     font_characters,
     font_codepage,
-    pitch_family_cost,
 )
 from .constants import TA_BASELINE, TA_BOTTOM
-from .font_weight import simulates_bold
+from .font_weight import mapper_class_cost, simulates_bold
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
 from .glyph import Glyph, GlyphCache, StrokedPath
@@ -106,7 +106,7 @@ class VectorFontFace(BitmapFontFace):
 
     def font_for(self, pitch_and_family=0):
         """The font GDI's mapper takes: they differ to it only by pitch and family, then by module order."""
-        return min(self.strikes, key=lambda font: pitch_family_cost(font, pitch_and_family))
+        return min(self.strikes, key=lambda font: mapper_class_cost(declared_class(font), pitch_and_family))
 
     def realize(
         self,

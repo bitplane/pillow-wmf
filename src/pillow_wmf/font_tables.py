@@ -124,11 +124,19 @@ class ListedNames(table__n_a_m_e):
         self.names = names
 
 
+class ListedPanose(NamedTuple):
+    bFamilyType: int
+    bSerifStyle: int
+    bProportion: int
+
+
 class ListedClasses(NamedTuple):
     usWeightClass: int
     usWidthClass: int
     sFamilyClass: int
+    panose: ListedPanose
     fsSelection: int
+    ulCodePageRange1: int = 0
 
 
 class ListedFont:
@@ -139,7 +147,7 @@ class ListedFont:
     that is not as it should be.
     """
 
-    NAMES = frozenset((1, 2, 16, 17, 21, 22))
+    NAMES = frozenset((1, 2, 4, 16, 17, 21, 22))
     # The length of OS/2 by its version.
     CLASSES = {0: 78, 1: 86, 2: 96, 3: 96, 4: 96, 5: 100}
 
@@ -207,7 +215,9 @@ class ListedFont:
     def _classes(self, data):
         if self.CLASSES.get(int.from_bytes(data[:2])) != len(data):
             raise ValueError("The classes are not as long as their version is")
-        return ListedClasses(*struct.unpack_from(">2H22xh30xH", data, 4))
+        weight, width, kind, *panose, selection = struct.unpack_from(">2H22xh2BxB26xH", data, 4)
+        codepages = int.from_bytes(data[78:82])
+        return ListedClasses(weight, width, kind, ListedPanose(*panose), selection, codepages)
 
 
 # What is read when some text needs it, after the face has been accepted.

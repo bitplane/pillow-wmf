@@ -25,7 +25,7 @@ from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .dbcs import DecodedText
 from .font import FontFace, StyledFace
-from .font_family import SEPARATOR, FontNames, Member, family_name
+from .font_family import SEPARATOR, FontNames, Member, family_name, pitch_and_family
 from .font_requests import OUTLINE_PRECISIONS
 from .font_tables import (
     ListedFont,
@@ -48,7 +48,19 @@ from .font_weight import (
 from .gdi import UnsupportedOperation
 from .numeric import Linear, Number, Scale
 from .objects import FontRequest, FormatFont
-from .text import FontCollection, FontRun, Relations, TextFace, hinted_category, keeps_family, symbol_substitute
+from .text import (
+    FontCollection,
+    FontRun,
+    Relations,
+    TextFace,
+    class_cost,
+    goes_by,
+    hinted_category,
+    hints,
+    keeps_family,
+    own_name,
+    symbol_substitute,
+)
 from .text_encoding import decode_codepage, private_use
 
 # Windows raster font modules and bare raster fonts.
@@ -72,6 +84,7 @@ class FontFiles:
     def __init__(self, files: Iterable[Path | str]):
         self._files = tuple(files)
         self._said = False
+        # By the full names of fonts too.
         self._families: dict[str, list[str]] = {}
         self._beginnings: dict[str, set[str]] = {}
         self._unsaid: set[str] = set()
@@ -84,7 +97,9 @@ class FontFiles:
         files = cls(dict.fromkeys(os.fsdecode(name) for name, *_ in rows if name))
         for name, variable, *families in rows:
             path = os.fsdecode(name)
-            families = [name for family in families if (name := _squeezed(family.decode(errors="replace")))]
+            # LOGFONT has room for 31 characters of a name.
+            whole = [family.decode(errors="replace") for family in families]
+            families = [*filter(None, dict.fromkeys(_squeezed(name) for each in whole for name in (each, each[:31])))]
             if not families or os.path.splitext(path)[1].lower() in RASTER_SUFFIXES:
                 files._unsaid.add(path)
             for family in families:
@@ -99,7 +114,8 @@ class FontFiles:
         return tuple(_in_order({Path(path) for path in self._files}))
 
     def named(self, family: str) -> tuple[Path, ...] | None:
-        """The files that can have a family, or None if any can. The named styles of a variable font add to its name."""
+        """The files that can have a family or a font of a name, or None if any can. The named styles of a variable font
+        add to its name."""
         if not self._tells(family):
             return None
         name = _squeezed(family)
@@ -121,7 +137,8 @@ class FontFiles:
 
 
 # With the elements named, Fontconfig leaves out the rest of each font, which takes it longer than these.
-LISTING = "fc-list", "--format=%{file}\x1f%{variable}%{[]family{\x1f%{family}}}\x1e", ":", "file", "family", "variable"
+NAMED = "%{[]family{\x1f%{family}}}%{[]fullname{\x1f%{fullname}}}"
+LISTING = "fc-list", f"--format=%{{file}}\x1f%{{variable}}{NAMED}\x1e", ":", "file", "family", "fullname", "variable"
 
 REGISTERED_FONTS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
 # Windows's kinds of drives for removable and fixed disks, CDs and RAM disks, without unknown ones and servers.
@@ -270,6 +287,9 @@ class InstalledFace:
     bold_from: float = inf
     # What a face maps that has been read already, as raster faces are with their whole module.
     characters: Coverage | None = field(default=None, repr=False, compare=False)
+    # What GDI finds a face by besides its family, and what it takes it for; see ``FontFace``.
+    full_name: str = ""
+    pitch_and_family: int = 2
     # The entry of the variable font that a named style belongs to. They all map the same.
     font: "InstalledFace | None" = field(default=None, repr=False, compare=False)
 
@@ -337,6 +357,7 @@ def _raster_faces(path):
             face.symbol,
             category,
             raster=True,
+            pitch_and_family=face.pitch_and_family,
             characters=_raster_coverage(strike.codes, font_codepage(face.charset), face.symbol),
         )
 
@@ -374,6 +395,8 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             postscript="glyf" not in font,
             bold_from=font_bold_from(font),
             names=None if named else names,
+            full_name=names.full,
+            pitch_and_family=pitch_and_family(font),
         )
         styles = tuple(
             replace(
@@ -386,6 +409,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
                 font=face,
                 names=names,
                 style=style,
+                full_name=f"{family} {style.name}",
             )
             for style in named
         )
@@ -584,13 +608,17 @@ class SystemFontCollection(FontCollection):
         return self._entries(self._files.paths)
 
     def _family(self, name: str) -> tuple[InstalledFace, ...]:
-        """The entries of a casefolded family, in inventory order. Few files are read for it if the rest is unread."""
+        """The entries that go by a casefolded name, those of the family first, in inventory order.
+
+        Few files are read for it if the rest is unread.
+        """
         if name not in self._known:
             paths = None if "inventory" in vars(self) else self._files.named(name)
             if paths is None:
-                self._known[name] = self._families.get(name, ())
+                found = (*self._families.get(name, ()), *self._own_names.get(name, ()))
             else:
-                self._known[name] = tuple(entry for entry in self._entries(paths) if entry.family.casefold() == name)
+                found = [entry for entry in self._entries(paths) if goes_by(entry, name)]
+            self._known[name] = tuple(sorted(found, key=lambda entry: entry.family.casefold() != name))
         return self._known[name]
 
     @cached_property
@@ -600,6 +628,15 @@ class SystemFontCollection(FontCollection):
         for entry in self.inventory:
             families.setdefault(entry.family.casefold(), []).append(entry)
         return {name: tuple(entries) for name, entries in families.items()}
+
+    @cached_property
+    def _own_names(self):
+        """The inventory's entries by a casefolded name of their own, where that is not the family's."""
+        named = {}
+        for entry in self.inventory:
+            if (name := own_name(entry)) and name != entry.family.casefold():
+                named.setdefault(name, []).append(entry)
+        return named
 
     @staticmethod
     def clear_cache() -> None:
@@ -636,13 +673,14 @@ class SystemFontCollection(FontCollection):
                     weight=face.weight,
                     italic=face.italic,
                     bold_from=face.bold_from,
+                    full_name=face.full_name,
                     names=font.names if named or not font.styles else None,
                     style=face.style if named else None,
                 )
                 entries.append(entry)
                 carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
         carrying._carried = (*entries, *self._carried)
-        for known in "inventory", "_families":
+        for known in "inventory", "_families", "_own_names":
             vars(carrying).pop(known, None)
         return carrying
 
@@ -662,7 +700,12 @@ class SystemFontCollection(FontCollection):
     def slanted_alike(self, face: FontFace, request: FontRequest) -> FontFace:
         family, italic = face.family.casefold(), bool(request.italic)
         for entry in () if face.italic == italic else self._nearest(family, request):
-            if entry.italic == italic and not entry.raster and (found := self._load(entry)):
+            if (
+                entry.italic == italic
+                and entry.family.casefold() == family
+                and not entry.raster
+                and (found := self._load(entry))
+            ):
                 return found
         return face
 
@@ -678,7 +721,7 @@ class SystemFontCollection(FontCollection):
         """All that the order of the inventory for a request depends on."""
         family = self._name(request).casefold()
         category = hinted_category(request.pitch_and_family, self._charset(request))
-        return family, category, bool(request.italic), request.weight or 400
+        return family, category, bool(request.italic), request.weight or 400, hints(request)
 
     def _ranked(self, request):
         return self._ranking(*self._ranking_key(request))
@@ -701,17 +744,19 @@ class SystemFontCollection(FontCollection):
             names = [name for name in names if name not in CLONES]
         return tuple(name and name.casefold() for name in names)
 
-    def _rank(self, family, category, italic, weight):
+    def _rank(self, family, category, italic, weight, hinted):
         first = tuple(dict.fromkeys((family, *filter(None, self._preferred(family, category)))))
 
         def others():
             yield from (entry for name, entries in self._families.items() if name not in first for entry in entries)
 
         def rank(face):
+            named = goes_by(face, family)
             return (
-                face.category != category,
+                not named and face.category != category,
                 mapper_weight_cost(face.weight, weight, bold_from=face.bold_from)
-                + mapper_slant_cost(face.italic, italic),
+                + mapper_slant_cost(face.italic, italic)
+                + (class_cost(face, hinted) if named else 0),
                 face.italic != italic,
                 usual_place(face) if face.style is None else 0,
                 weight_cost(face.weight, weight, bold_from=face.bold_from),
@@ -737,8 +782,18 @@ class SystemFontCollection(FontCollection):
             self._loaded[entry] = copy(self._loaded[entry].face)
         return self._loaded[entry]
 
-    def supplied_face(self, request: FontRequest | None, *, outline: bool = False) -> TextFace:
-        """The face ``resolve`` gives: the host's faces and the bundled ones are all supplied."""
+    def supplied_face(
+        self, request: FontRequest | None, *, outline: bool = False, own_names: bool = True
+    ) -> TextFace | None:
+        """The face ``resolve`` gives: the host's faces and the bundled ones are all supplied.
+
+        Without ``own_names`` it is None for one that has the name asked for as its own, not as its family's.
+        """
+        if not own_names:
+            name = self._name(self._request(request)).casefold()
+            entries = self._family(name)
+            if entries and all(entry.family.casefold() != name for entry in entries):
+                return None
         return self.resolve(request, outline=outline)
 
     def resolve(self, request: FontRequest | None, *, outline: bool = False, scale: Scale | None = None) -> TextFace:
@@ -834,9 +889,9 @@ class SystemFontCollection(FontCollection):
     def _outranks_bundled(self, entry, request):
         """Whether an installed face stands in for a request before the bundled Liberation Sans does."""
         name = entry.family.casefold()
-        family, category, _, weight = self._ranking_key(request)
+        family, category, _, weight, _ = self._ranking_key(request)
         preferred = self._preferred(family, category)
-        if name == family or BUNDLED not in preferred or name in preferred[: preferred.index(BUNDLED)]:
+        if goes_by(entry, family) or BUNDLED not in preferred or name in preferred[: preferred.index(BUNDLED)]:
             return True
         if letter := UNBUNDLED_LETTERS.get(self._encoding_for(self._charset(request))[0]):
             return letter in entry.coverage
@@ -851,7 +906,7 @@ class SystemFontCollection(FontCollection):
         symbols = charset == 2 or name in {"wingdings", "symbol", "webdings"}
         for entry in self._nearest(name, request) if symbols else self._ranked(request):
             # A raster face stands in for no other family.
-            if entry.raster and (not raster or entry.family.casefold() != name):
+            if entry.raster and (not raster or not goes_by(entry, name)):
                 continue
             # Symbol encodings have font-specific byte meanings, not ordinary
             # Unicode coverage. Only an exact family or a bundled fallback works.
@@ -862,13 +917,13 @@ class SystemFontCollection(FontCollection):
             # host face that merely shares its name counts as not installed.
             if (charset == 2 or name == "symbol") and not entry.symbol:
                 continue
-            if entry.symbol and entry.family.casefold() != name:
+            if entry.symbol and not goes_by(entry, name):
                 continue
             if not self._outranks_bundled(entry, request):
                 continue
             # Nor does an icon or single-script face that has no letters for
             # ordinary text. Asked last, as this reads the face's character map.
-            if entry.family.casefold() != name and ord("A") not in entry.coverage:
+            if not goes_by(entry, name) and ord("A") not in entry.coverage:
                 continue
             if face := self._load(entry):
                 return face
@@ -878,7 +933,7 @@ class SystemFontCollection(FontCollection):
         name = self._name(request).casefold()
         charset = self._charset(request)
         if face := self._installed_choice(request, raster):
-            if name and face.family.casefold() != self.face_name(request).casefold():
+            if name and not goes_by(face, self.face_name(request).casefold()):
                 self._report(request, face, "family")
             elif (face.weight, face.italic) != (request.weight or 400, bool(request.italic)):
                 self._report(request, face, "style")
@@ -973,7 +1028,7 @@ class SystemFontCollection(FontCollection):
         if not face.outline:
             return super().decode_run(request, face, data)
         charset = self._charset(request)
-        if charset in (1, 2) and face.family.casefold() == self.face_name(request).casefold():
+        if charset in (1, 2) and goes_by(face, self.face_name(request).casefold()):
             charset = self._realized_charset(replace(request, charset=1), face)
         elif charset == 2:
             charset = 1

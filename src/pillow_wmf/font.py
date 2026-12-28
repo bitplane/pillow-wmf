@@ -20,7 +20,7 @@ from .budget import recall
 from .components import offset_grids
 from .embolden import postscript_repeats
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
-from .font_family import FontNames, family_name
+from .font_family import FontNames, family_name, pitch_and_family
 from .font_queries import answering
 from .font_scaler import (
     OBLIQUE,
@@ -186,6 +186,8 @@ class FontFace:
             if not self.family:
                 raise FormatError("The font has no family name")
             self.names = FontNames.read(font, styled=bool(style or self.styles))
+            self.full_name = self.names.full if style is None else f"{self.family} {style.name}"
+            self.pitch_and_family = pitch_and_family(font)
             self.member = style.member(self.names) if style is not None else self.names.member()
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
@@ -1133,6 +1135,7 @@ class StyledFace:
 
     def __init__(self, font: FontFace, style: NamedStyle):
         self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
+        self.full_name, self.pitch_and_family = f"{font.family} {style.name}", font.pitch_and_family
         self.truetype, self.member = font.truetype, style.member(font.names)
         self.bold_from = style.bold_from(font.truetype)
         self._font, self._number, self.style = font, style.number, style

@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 
 from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
-from .font_weight import mapper_slant_cost, mapper_weight_cost, simulates_bold
+from .font_weight import mapper_class_cost, mapper_slant_cost, mapper_weight_cost, simulates_bold
 from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, RealizedFont
 from .mapping import rounded
@@ -61,7 +61,6 @@ ASPECT_COST = 30
 # The cell height of the default (zero) request, in device pixels.
 DEFAULT_HEIGHT = 16
 # The family an unspecified request maps as.
-FF_SWISS = 0x20
 # A request quality that disables raster scaling.
 PROOF_QUALITY = 2
 OEM_CHARSET, SYMBOL_CHARSET = 255, 2
@@ -131,24 +130,10 @@ def character_height(font):
     return font.pixel_height - max(0, font.internal_leading)
 
 
-def pitch_family_cost(font, requested):
-    """The mapper's cost of a font's pitch and family against a request's lfPitchAndFamily.
-
-    An unspecified pitch barely prefers a variable one and FIXED_PITCH all but
-    requires a fixed one; an unspecified family means FF_SWISS unless the
-    font declares none.
-    """
-    if font.vector:
-        fixed = not font.pitch_and_family & 0x0F
-    else:
-        fixed = bool(font.pixel_width)
-    pitch, family, wanted = requested & 3, font.pitch_and_family & 0x70, requested & 0x70
-    cost = int(fixed) if not pitch else 15000 * (not fixed) if pitch == 1 else 350 * fixed
-    if not wanted and family:
-        wanted = FF_SWISS
-    if wanted != family:
-        cost += 8000 if not family else 9000 + 50 * ((wanted > 0x30) != (family > 0x30))
-    return cost
+def declared_class(font) -> int:
+    """The pitch and family of one raster or vector font, with FIXED_PITCH or VARIABLE_PITCH for its pitch."""
+    fixed = not font.pitch_and_family & 0x0F if font.vector else bool(font.pixel_width)
+    return font.pitch_and_family & 0x70 | (1 if fixed else 2)
 
 
 def height_cost(size, height):
@@ -250,6 +235,7 @@ class BitmapFontFace:
         self.italic = first.italic
         self.charset = first.charset
         self.family_bits = first.pitch_and_family & 0xF0
+        self.pitch_and_family = declared_class(first)
         self.symbol = first.charset == SYMBOL_CHARSET
         # The language pack leaves runs in other charsets to the font.
         self.scripted = first.charset in SINGLE_BYTE_CHARSETS or first.charset == 254
@@ -315,7 +301,7 @@ class BitmapFontFace:
         for font in self.strikes:
             offer = _strike_cost(font, height, width, character, scaling)
             if offer is not None:
-                cost = offer[0] + pitch_family_cost(font, pitch_and_family)
+                cost = offer[0] + mapper_class_cost(declared_class(font), pitch_and_family)
                 if best is None or cost < best[0]:
                     best = cost, font, *offer[1:]
         return best

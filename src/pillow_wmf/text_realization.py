@@ -20,7 +20,7 @@ from .gdi_math import sincos_degrees
 from .mapping import CONVERSION_LIMIT, rounded
 from .numeric import float32
 from .raster_state import DrawingState
-from .text import FontCollection
+from .text import FontCollection, goes_by
 from .text_encoding import private_use
 from .text_math import glyph_rotation
 from .transformed_font import (
@@ -161,8 +161,8 @@ class TextRealization:
         return self.fonts.realized_request(self.state.text_state.font or self.fonts.default_font or DEFAULT_FONT)
 
     def _named(self, request, face):
-        """Whether ``face`` is of the family a request names, rather than one that stands in for it."""
-        return face.family.casefold() == self.fonts.face_name(request).casefold()
+        """Whether ``face`` is what a request names, rather than one that stands in for it."""
+        return goes_by(face, self.fonts.face_name(request).casefold())
 
     def _logical_font(self, request, face):
         """A stock font as an ordinary font of the logical size that the page makes what Windows draws; any other

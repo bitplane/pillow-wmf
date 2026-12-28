@@ -4,10 +4,12 @@ import re
 import string
 from dataclasses import dataclass
 
-from .font_tables import NumberedFont
+from .font_tables import NumberedFont, post_header
 
 ITALIC, SETTLED, OBLIQUE = 1, 0x100, 0x200  # Flags in OS/2 fsSelection.
 ENGLISH = 0x409
+MONOSPACED = 9  # A proportion in PANOSE.
+EAST_ASIAN = 0x3E0000  # The code pages of Japanese, Chinese and Korean in OS/2 ulCodePageRange1.
 SEPARATOR, SEPARATORS = r"[\s._-]", string.whitespace + "._-"
 
 
@@ -71,6 +73,21 @@ def family_names(font: NumberedFont, *, styled: bool = False) -> tuple[str, ...]
     return tuple(dict.fromkeys(name for name in (family_name(font, styled=styled), *names) if name))
 
 
+def pitch_and_family(font: NumberedFont) -> int:
+    """What GDI's mapper takes a font for, as in lfPitchAndFamily: PANOSE tells, and ``post`` that it is monospaced."""
+    os2 = font["OS/2"]
+    kind, serif, proportion = (getattr(os2.panose, name) for name in ("bFamilyType", "bSerifStyle", "bProportion"))
+    eastern = getattr(os2, "ulCodePageRange1", 0) & EAST_ASIAN
+    fixed = post_header(font)[1] or proportion == MONOSPACED and eastern
+    if kind in (3, 4):
+        family = 0x40 if kind == 3 else 0x50
+    elif proportion == MONOSPACED:
+        family = 0x30
+    else:
+        family = 0x10 if 2 <= serif <= 10 else 0x20 if 11 <= serif <= 15 else 0
+    return family | (1 if fixed else 2)
+
+
 @dataclass(frozen=True)
 class Member:
     """What a font is in its family. Fonts of one width and slope are there for each other's bold."""
@@ -108,6 +125,8 @@ class FontNames:
     settled: bool = False
     # Whether the names of GDI's family are the other two together.
     whole: bool = False
+    # The name of the font by itself, by which GDI finds it too.
+    full: str = ""
 
     @classmethod
     def read(cls, font: NumberedFont, *, styled: bool = False) -> "FontNames":
@@ -121,7 +140,9 @@ class FontNames:
             place, settled = 16 if names.get(16) else 1, styled or flagged or not english
         family, style = names.get(place, ""), names.get(place + 1) or names.get(2, "")
         whole = 2 in names and 17 in names and f"{names.get(16)} {names[17]}" == first
-        return cls(family, style, os2.usWeightClass, os2.usWidthClass, os2.fsSelection, settled, whole)
+        return cls(
+            family, style, os2.usWeightClass, os2.usWidthClass, os2.fsSelection, settled, whole, names.get(4, "")
+        )
 
     def member(self) -> Member:
         """The place that the names give the font, or its classes where they say nothing or agree well enough."""
@@ -170,7 +191,7 @@ def _primary(table) -> dict[int, str]:
         if 1 in entries and entries[1].toUnicode(errors="replace"):
             names = {number: entry.toUnicode(errors="replace") for number, entry in entries.items()}
             return names | {0: not kind[1]}
-    return {0: True} | {number: name for number in (1, 2, 16, 17) if (name := table.getDebugName(number))}
+    return {0: True} | {number: name for number in (1, 2, 4, 16, 17) if (name := table.getDebugName(number))}
 
 
 def _taken(name: str, known: tuple[tuple[int, re.Pattern], ...]) -> tuple[str, int | None]:
