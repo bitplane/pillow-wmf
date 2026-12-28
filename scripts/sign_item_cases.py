@@ -98,6 +98,26 @@ BREAKS = (
     (2, 8, "Upright", 10, 0, "A\u200d A", 5, 400, 1, (1, 4), ()),
     (2, 2, "Samples Row", 8, 0, "A\tb\tA", 4, 400, 0, (1, 4), ()),
 )
+# Justified runs of letters: beside signs, where the last letter's end is cut to a whole pixel but the run's is rounded,
+# and with joiners, which GDI measures like spaces.
+BREAKS_BESIDE = (
+    (3, 8, "Kerned Signs", 8, 0, "A \u201c \u2026A", 3, 400, 0, (2, 5), ()),
+    (12, 26, "Upright", 8, 900, "A\u200d A", 5, 700, 0, (3, 7), ()),
+    (2, 8, "Upright", 7, 0, "A \u200c", 5, 400, 0, (2, 5), ()),
+    (29, 26, "Signs", 9, 1800, "b\u200c A", 3, 700, 1, (2, 3), ()),
+    (20, 2, "Signs", 8, 2700, "\u200cA A", 3, 400, 1, (2, 5), ()),
+    (2, 8, "Kerned Signs", 9, 0, "\u2013A \u2605", 3, 400, 1, (2, 5), ()),
+    (8, 29, "Kerned Signs", 9, 900, "A\u200c \u2605\u200c", 5, 400, 0, (2, 5), ()),
+    (29, 26, "Upright", 10, 1800, "A\u200d  \u200c", 3, 700, 1, (1, 5), ()),
+    (2, 8, "Kerned Signs", 7, 0, "\u200cAA A", 5, 700, 1, (2, 3), ()),
+    (29, 26, "Kerning", 10, 1800, "AA \u200d", 3, 400, 1, (1, 5), ()),
+    (2, 8, "Signs", 7, 0, "A \u201c A\u200d", 5, 400, 0, (2, 5), ()),
+    (8, 29, "Upright", 9, 900, "A \u200d\u200c", 5, 700, 0, (3, 7), ()),
+    (29, 26, "Signs", 7, 1800, "b\u200c A", 3, 400, 1, (2, 5), ()),
+    (20, 2, "Signs", 10, 2700, "\u200d A", 3, 400, 0, (2, 5), ()),
+    (20, 4, "Kerned Signs", 10, 2700, "\u2026 \u2013", 5, 400, 0, (1, 4), ()),
+    (8, 27, "Kerned Signs", 11, 900, "\u2026 A", 5, 400, 0, (2, 3), ()),
+)
 PAIRED = {"options": 0x2000}
 # ClearType text on its side: by paired advances, and along another direction than its own. Then signs that read from
 # right to left, and in a font for vertical text that kerns them.
@@ -162,4 +182,5 @@ def emf_cases():
         yield f"emf-sign-items-{start // whole + 1}", sheet(RUNS[start : start + whole])
     yield "emf-sign-kerning", sheet(KERNED)
     yield "emf-sign-breaks", sheet(BREAKS)
+    yield "emf-sign-breaks-beside", sheet(BREAKS_BESIDE)
     yield "emf-text-sideways-paper", sheet(SIDEWAYS)

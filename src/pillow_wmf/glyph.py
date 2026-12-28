@@ -185,24 +185,24 @@ class RealizedFont:
 GLYPH_CACHE_BYTES = 4 << 20
 
 
-def cleartype_end(right) -> int:
+def cleartype_end(right, samples=CLEARTYPE_SAMPLES) -> int:
     """The pixel after the last that ClearType samples cover of ink ending ``right`` pixels from the origin.
 
     GDI samples ClearType ink CLEARTYPE_SAMPLES times a pixel across, at the
     samples' centres (see ``smoothing``), so ink that passes a pixel's edge by less than half a sample covers nothing there. The
     ink ends at its outline's control box, curves' off-curve points included,
-    however its end is shaped.
+    however its end is shaped. Down the page GDI takes another number of ``samples``.
     """
     # The last sample whose centre lies inside the ink.
-    last = ceil(right * CLEARTYPE_SAMPLES - Fraction(1, 2)) - 1
-    return last // CLEARTYPE_SAMPLES + 1
+    last = ceil(right * samples - Fraction(1, 2)) - 1
+    return last // samples + 1
 
 
-def cleartype_start(left) -> int:
+def cleartype_start(left, samples=CLEARTYPE_SAMPLES) -> int:
     """The first pixel that ClearType samples cover of ink starting ``left`` pixels from the origin; see ``cleartype_end``."""
     # The first sample whose centre lies inside the ink.
-    first = floor(left * CLEARTYPE_SAMPLES - Fraction(1, 2)) + 1
-    return first // CLEARTYPE_SAMPLES
+    first = floor(left * samples - Fraction(1, 2)) + 1
+    return first // samples
 
 
 class GlyphCache(dict):

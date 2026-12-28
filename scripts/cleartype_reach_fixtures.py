@@ -28,6 +28,7 @@ italic and bold italic.
 ``near`` draws, in rows, bars turned by a half, then bars of
 ``test/fonts/reach-near.ttf``, whose ink starts before their origins, turned
 by a half and upright, and, in columns, those turned a quarter left and right.
+``quarter`` draws, in columns, more of these at other ems.
 ``half-styles`` draws, in rows, bars turned by a half in simulated bold,
 italic and bold italic, then bars starting before their origins in bold
 and italic.
@@ -86,6 +87,44 @@ HALF_STYLES = (
     (700, 1, (0, 8, 43, 44, 64, 107, 108, 128)),
 )
 HALF_NEAR = ((700, 0, (1, 5, 6, 64, 65, 70)), (400, 1, (1, 5, 6, 64, 65, 70)))
+
+# The quarter sheet's ems, the bars' reaches and whether that is before their origins.
+QUARTER = (
+    *(
+        (em, start, True)
+        for em, start in (
+            (14, 6),
+            (17, 5),
+            (11, 8),
+            (15, 6),
+            (12, 8),
+            (16, 70),
+            (17, 6),
+            (13, 8),
+            (14, 8),
+            (15, 8),
+            (16, 8),
+            (17, 8),
+            (16, 6),
+        )
+    ),
+    *(
+        (em, reach, False)
+        for em, reach in (
+            (16, 4),
+            (15, 22),
+            (13, 65),
+            (14, 43),
+            (9, 96),
+            (15, 24),
+            (10, 63),
+            (17, -8),
+            (12, 96),
+            (12, 11),
+            (10, 65),
+        )
+    ),
+)
 
 
 def font(height, slot=1, *, family=FAMILY, weight=400, italic=0, escapement=0):
@@ -264,6 +303,22 @@ def near():
     return records
 
 
+def quarter():
+    """Bars turned a quarter left, going up, then right, going down, whose ink just covers a pixel's first sample or not."""
+    records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE)]
+    slot = 0
+    for half, escapement in enumerate((900, 2700)):
+        for index, (em, amount, starts) in enumerate(QUARTER):
+            slot += 1
+            family, name = (NEAR_FAMILY, near_letter) if starts else (FAMILY, letter)
+            records += font(em, slot, family=family, escapement=escapement)
+            column, row = divmod(index, 8)
+            x = 17 + 21 * column if half == 0 else 68 + 21 * column
+            y = 12 + 16 * row if half == 0 else 3 + 16 * row
+            records += cell(row + column, x, y, name(amount))
+    return records
+
+
 def half_styles():
     """Rows of bars turned by a half in simulated styles, each run going left from its origin."""
     records = [fixed.SetBkMode(OPAQUE), fixed.SetTextAlign(TA_BASELINE)]
@@ -282,6 +337,7 @@ def cases():
     sheets = ("whole", whole()), ("page", page()), ("world", world())
     sheets += ("shapes", shapes()), ("bold", bold()), ("turned", turned())
     sheets += ("turned-styles", turned_styles()), ("near", near()), ("half-styles", half_styles())
+    sheets += (("quarter", quarter()),)
     for name, records in sheets:
         yield f"emf-text-cleartype-reach-{name}", Metafile.build(records, frame=frame, device=REFERENCE_DEVICE)
     for name, records in (("fine", fine()), ("ahead", ahead())):
