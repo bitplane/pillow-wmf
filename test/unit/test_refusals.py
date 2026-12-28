@@ -52,8 +52,6 @@ REFUSALS = {
         "TextRealization._selected",
         "GDI cannot realize the outline face standing in for a raster one",
     ): UNREALIZED,
-    ("font.py", "FontFace.check_outline", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
-    ("raster_font.py", "RasterFont._glyph_index", "Glyph {} has more points or contours than maxp allows"): UNREALIZED,
     (
         "text_runs.py",
         "TextRuns._transformed_text",

@@ -51,7 +51,7 @@ from .font_tables import (
 )
 from .font_variations import NamedStyle, bent_default, named_styles, styled
 from .font_weight import font_bold_from, simulates_bold
-from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
+from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
 from .numeric import Linear, Number, Scale, float32
@@ -142,9 +142,9 @@ class FontFace:
 
     Windows draws no text at all, not even its opaque cell, with a TrueType
     face whose font-wide box has no width (head xMax not past xMin; its
-    height does not matter); see ``draws_text``. Text with a glyph that has
-    more points or contours than maxp allows draws nothing; text without
-    one draws.
+    height does not matter); see ``draws_text``. GDI also draws nothing of a
+    text with a glyph that has more points or contours than maxp allows, and
+    GDI+ leaves out that glyph. The glyph is sound, so we draw it on purpose.
     """
 
     data: bytes
@@ -221,8 +221,6 @@ class FontFace:
             first = font["OS/2"].usFirstCharIndex
             self.break_character = first + 2 if first <= 1 else first if first <= 0xFF else 32
             self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
-            # Glyphs with more points or contours than maxp allows; text with one draws nothing.
-            self.overflowing = frozenset()
             self.composites = self.standard_stems = self.stem_hints = None
             # What scales TrueType outlines and runs their instructions, if they have any.
             self.instructions = None
@@ -231,9 +229,6 @@ class FontFace:
                 self.hinted = "fpgm" in font or boxes.instructed()
                 self.composites = boxes.composites()
                 self.instructions = boxes.programs(font, style.coordinates if style is not None else ())
-                maxp = font["maxp"]
-                if maxp.tableVersion >= 0x10000:
-                    self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
             else:
                 opened = OpenedOutlines(self.data, self.index)
                 boxes = OutlineBoxes(opened, self.family, outlines)
@@ -363,11 +358,6 @@ class FontFace:
     def draws_text(self) -> bool:
         """Whether Windows draws any text with the face; see ``FontFace``."""
         return not self.truetype or self.bounds[2] > self.bounds[0]
-
-    def check_outline(self, index: int) -> None:
-        """Raise ``UnrealizedFont`` for a glyph with more points or contours than maxp allows; see ``FontFace``."""
-        if index in self.overflowing:
-            raise UnrealizedFont(f"Glyph {index} has more points or contours than maxp allows")
 
     def __getstate__(self):
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
@@ -1031,7 +1021,6 @@ class FontFace:
             turned_masks=turned_masks,
             ink_window=self._ink_window(size, mask_width),
             gray_window=self._gray_window(across, size),
-            overflowing=self.overflowing,
             # The same scaler as the glyphs'.
             path_outlines=outlines or self._transformed(size, fitted),
             decorations=self._rules(size, underline, strikeout),

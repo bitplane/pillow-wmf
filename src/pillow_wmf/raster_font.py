@@ -17,7 +17,6 @@ from .font_scaler import OBLIQUE, lines_per_em, scaler
 from .freetype_face import (
     FREETYPE,
     Face,
-    UnrealizedFont,
     dropout_control,
     hinting_target,
     load_fitted,
@@ -154,8 +153,6 @@ class RasterFont(RealizedFont):
     turned_masks: object = None
     # The transformed font whose outlines text adds to a path.
     path_outlines: object = None
-    # Glyphs with more points or contours than maxp allows; see ``FontFace``.
-    overflowing: frozenset = frozenset()
     # Where the components of composite glyphs go, for a TrueType face that has any.
     composites: object = None
     # What fits the glyphs, for a TrueType face.
@@ -194,8 +191,6 @@ class RasterFont(RealizedFont):
         # The copy of a font that ClearType uses may have more glyphs than the font.
         if not 0 <= index < (self.composites.count if self.composites else self.font.num_glyphs):
             index = 0
-        if index in self.overflowing:
-            raise UnrealizedFont(f"Glyph {index} has more points or contours than maxp allows")
         glyph = self._glyphs.lookup(index)
         if glyph is None:
             glyph = self._drawn(index, max_pixels)

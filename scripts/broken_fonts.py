@@ -246,7 +246,7 @@ CLIPS = {
 }
 
 HEAD_BOX = tuple(("head", name) for name in ("xMin", "yMin", "xMax", "yMax"))
-# Each face's head, hhea or maxp fields that a face saved without measuring its glyphs leaves 0.
+# Each face's head or hhea fields that a face saved without measuring its glyphs leaves 0.
 BOUNDS = {
     "zero-box.ttf": ("Pillow WMF Zero Box", HEAD_BOX),
     "zero-box-height.ttf": ("Pillow WMF Zero Box Height", (("head", "yMin"), ("head", "yMax"))),
@@ -255,19 +255,6 @@ BOUNDS = {
     "zero-extents.ttf": (
         "Pillow WMF Zero Extents",
         (("hhea", "minLeftSideBearing"), ("hhea", "minRightSideBearing"), ("hhea", "xMaxExtent")),
-    ),
-    "zero-points.ttf": ("Pillow WMF Zero Points", (("maxp", "maxPoints"), ("maxp", "maxContours"))),
-    "zero-max-points.ttf": ("Pillow WMF Zero Max Points", (("maxp", "maxPoints"),)),
-    "zero-max-contours.ttf": ("Pillow WMF Zero Max Contours", (("maxp", "maxContours"),)),
-}
-
-# Each face's maxp fields, below the ring face's measured 8 points in 2 contours.
-SHORT = {
-    "short-points.ttf": ("Pillow WMF Short Points", (("maxp", "maxPoints", 7),)),
-    "short-contours.ttf": ("Pillow WMF Short Contours", (("maxp", "maxContours", 1),)),
-    "short-composite.ttf": (
-        "Pillow WMF Short Composite",
-        (("maxp", "maxCompositePoints", 7), ("maxp", "maxCompositeContours", 1)),
     ),
 }
 
@@ -297,7 +284,10 @@ BROKEN = {
         (unmeasured(("head", "xMax", 51)), ("OS/2", "xAvgCharWidth", 0)),
     ),
     "ring.ttf": ("Pillow WMF Ring", (ring,)),
-    **{name: (family, (ring, unmeasured(*fields))) for name, (family, fields) in SHORT.items()},
+    "short-composite.ttf": (
+        "Pillow WMF Short Composite",
+        (ring, unmeasured(("maxp", "maxCompositePoints", 7), ("maxp", "maxCompositeContours", 1))),
+    ),
     "strikes.ttf": ("Pillow WMF Strikes", (strikes(),)),
     "strikes-unlent.ttf": ("Pillow WMF Strikes Unlent", (strikes(lent=False),)),
     "strikes-drawn.ttf": ("Pillow WMF Strikes Drawn", (strikes(outlines=True),)),
@@ -322,7 +312,7 @@ MEASURED = (
     "sliver-box.ttf",
     "sliver-average.ttf",
     "ring.ttf",
-    *SHORT,
+    "short-composite.ttf",
     "strikes.ttf",
     "strikes-unlent.ttf",
     "strikes-drawn.ttf",
@@ -459,10 +449,11 @@ def strike_sheet(d, family):
 
 
 def damaged_sheet(d, family):
-    """On baselines: ABA, then AA, at an em of 24 pixels, and AA turned 45 degrees from 80, 104. Then a box."""
+    """On a baseline AA at an em of 24 pixels, and AA turned 45 degrees from 80, 104. Then a box. Windows draws
+    nothing of a text with B, which we leave out alone."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(TA_BASELINE))
     select(d, family, -24)
-    d.add(ext_text_w(d, 4, 24, "ABA"), ext_text_w(d, 4, 56, "AA"))
+    d.add(ext_text_w(d, 4, 56, "AA"))
     select(d, family, -24, escapement=450)
     d.add(ext_text_w(d, 80, 104, "AA"))
     d.brush(0, 0)
@@ -661,7 +652,7 @@ SHEETS = {
     "sliver-box.ttf": space_sheet,
     "sliver-average.ttf": space_sheet,
     "ring.ttf": ring_sheet,
-    **dict.fromkeys(SHORT, ring_sheet),
+    "short-composite.ttf": ring_sheet,
     "strikes.ttf": strike_sheet,
     "strikes-unlent.ttf": strike_sheet,
     "strikes-drawn.ttf": strike_sheet,

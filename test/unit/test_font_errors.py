@@ -22,7 +22,7 @@ from pillow_wmf import (
     play,
     render,
 )
-from pillow_wmf.objects import FontRequest, GlyphIndices, UnicodeText
+from pillow_wmf.objects import FontRequest, UnicodeText
 
 LAYOUT = Path(__file__).resolve().parents[1] / "fonts/layout.ttf"
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
@@ -55,9 +55,6 @@ WINDOWS_LOADED = {
     "zero-box-span.ttf": ("ce3dbde8ac97f5a93447c9211a589e35d264876bf5a52673c61d8cba335a1e51", 1),
     "zero-advance-max.ttf": ("9878d133874b58c463ff3b29153963dc266390a6c1679a90172cea5c58e54725", 1),
     "zero-extents.ttf": ("586a70c5cb078d17d51242618be752b204f565d0fc9f3420653832d4ad6834a1", 1),
-    "zero-points.ttf": ("48661669a1cf3a9087e30d6b8486a41cdfe2fb6bcee656a587fb9c8b3691cb85", 1),
-    "zero-max-points.ttf": ("ce9e80c5d1cb70890fb7969b9f44e309ab1cdcd4dc65a1b66a3789352ad1ebc1", 1),
-    "zero-max-contours.ttf": ("d32906e360f568527fa19f26851daf56af0aff04853f26d0beb86514dfe23fef", 1),
     "zeroed.ttf": ("50588a7441bf48473ac6485608660f8a2b0d1536e4e2e120d601a1213c635e70", 1),
     "zero-average-empty.ttf": ("7db193636ee950fcd69828e0240afc40f8d7ca1c57d7a18b329662a088ef7a87", 1),
     "zero-average-odd.ttf": ("5ce452f2c1f89d448a99d1d1d8a40cc03816aeded5f0a25e2ce69f9fc5e3f042", 1),
@@ -65,8 +62,6 @@ WINDOWS_LOADED = {
     "sliver-box.ttf": ("2f24f7220ef9b6e92a7c90436cc404f47f1f2b58d727bb21f8dcf7cf25867815", 1),
     "sliver-average.ttf": ("21fcf3b238ba51de78fca395880511cec74d424fe72883fe77a179692f0a21ac", 1),
     "ring.ttf": ("8a717de6183a6d5a8ddc9f93c1d1282bc15a654f295fc66a5e4383f0bb263298", 1),
-    "short-points.ttf": ("677b51691ebf547f71a0f780c308e5f2a23ab2e2c2a316e1fc82ec8847b36d2e", 1),
-    "short-contours.ttf": ("a3373fceff1ce9b57272f39e158df313e65a11aa2c0e3aa762296caa57e67d22", 1),
     "short-composite.ttf": ("84501118e1b2604e6333e2e2602d45b8e718c8f83d205f5b8f7694516f1c80ba", 1),
     "fpgm-fault.ttf": ("cb7d3e0b60dede60f10a94682c3d8869ae72d36a7fd475b08fdc9bd30d12e4e5", 1),
     "prep-fault.ttf": ("8a8e557c175f378ec2a00718c5fd2e378ce1c2e9fad0feec9fa96e4db3c8f1ca", 1),
@@ -204,13 +199,14 @@ def test_failing_font_programs_leave_glyphs_unhinted(name, quality, escapement):
 
 
 @pytest.mark.parametrize("quality", [0, 3, 4, 5, 6])
-@pytest.mark.parametrize("escapement", [0, 450, 900, 1800])
-def test_text_with_a_glyph_whose_outline_cannot_be_read_draws_nothing(quality, escapement):
-    """Not even its opaque cell, as Windows' sheet shows; text without that glyph draws."""
-    face = FontFace.from_path(BROKEN / "damaged-glyph.ttf")
-    blank = [(64 * 64, (255, 255, 255))]
-    assert _text(face, b"ABA", quality=quality, escapement=escapement).getcolors() == blank
-    assert _text(face, b"AA", quality=quality, escapement=escapement).getcolors() != blank
+def test_text_leaves_out_only_the_glyph_whose_outline_cannot_be_read(quality):
+    """The text lacks the ink of a B and nothing else. Windows draws nothing of it, which we don't copy."""
+    faces = [FontFace.from_path(BROKEN / name) for name in ("damaged-glyph.ttf", "intact.ttf")]
+    alone, within = (
+        ImageChops.difference(*(_text(face, text, quality=quality) for face in faces)) for text in (b"B", b"ABA")
+    )
+    assert alone.getbbox()
+    assert sorted(alone.getcolors()) == sorted(within.getcolors())
 
 
 @pytest.mark.parametrize("name", ["zero-box.ttf", "zero-box-span.ttf", "zeroed.ttf", "zero-average-empty.ttf"])
@@ -236,36 +232,6 @@ def test_faces_draw_text_whatever_their_box_height_and_hhea_extents(name):
         ).getbbox()
 
 
-@pytest.mark.parametrize("name", ["zero-points.ttf", "zero-max-points.ttf", "zero-max-contours.ttf"])
-@pytest.mark.parametrize("quality", [3, 4, 5])
-@pytest.mark.parametrize("escapement", [0, 450, 900])
-def test_text_with_a_glyph_past_maxp_draws_nothing(name, quality, escapement):
-    """Text with an outline draws nothing, not even its opaque cell; text of spaces draws its cell."""
-    face = FontFace.from_path(BROKEN / name)
-    assert face.draws_text
-    assert face.overflowing == {0, 2, 3}  # .notdef, A and B; not the space.
-    blank = [(64 * 64, (255, 255, 255))]
-    assert _text(face, b"AB", quality=quality, escapement=escapement).getcolors() == blank
-    assert _text(face, b"  ", quality=quality, escapement=escapement).getcolors() != blank
-
-
-@pytest.mark.parametrize("glyphs", [False, True])
-def test_text_with_a_glyph_past_maxp_draws_nothing_under_a_turned_world(glyphs):
-    face = FontFace.from_path(BROKEN / "zero-points.ttf")
-    images = []
-    for text in ("AB", "  "):
-        dc = RasterContext(64, 64, fonts=FontCollection([face]))
-        dc.set_graphics_mode(2)
-        dc.set_world_transform(0.8, 0.6, -0.6, 0.8, 16, 8)
-        dc.set_background_mode(2)
-        dc.set_background_color(0xC0C0C0)
-        dc.select_object(dc.create_font(FontRequest(height=-24, quality=3, face_name=face.family)))
-        dc.ext_text_out(0, 0, GlyphIndices([face.cmap[ord(c)] for c in text]) if glyphs else UnicodeText(text))
-        images.append(dc.image.getcolors())
-    assert images[0] == [(64 * 64, (255, 255, 255))]
-    assert images[1] != images[0]
-
-
 @pytest.mark.parametrize("name", ["cff.otf", "styles.otf"])
 def test_a_glyph_past_the_count_of_a_font_has_no_width(name):
     """PostScript outlines have a count of their own, and damage can leave ``maxp`` with fewer."""
@@ -279,15 +245,6 @@ def test_a_glyph_past_the_count_of_a_font_has_no_width(name):
     assert _text(face, b"BA") == ImageChops.darker(_text(face, b"A"), _text(face, b"B"))
     for quality in (3, 4, 5):
         assert _text(face, b"BA", quality=quality) != _text(face, b"A", quality=quality)
-
-
-@pytest.mark.parametrize(("name", "drawn"), [("ring.ttf", ["AB", "AA", "AC"]), ("short-points.ttf", ["AA", "AC"])])
-def test_maxp_bounds_simple_glyphs_alone(name, drawn):
-    """B has 8 points in 2 contours, as does the composite C; maxp allows the ring face exactly that, and
-    short-points one point fewer, for simple glyphs alone."""
-    face = FontFace.from_path(BROKEN / name)
-    blank = [(64 * 64, (255, 255, 255))]
-    assert [text for text in ("AB", "AA", "AC") if _text(face, text.encode()).getcolors() != blank] == drawn
 
 
 @pytest.mark.parametrize("advanced", [False, True])
