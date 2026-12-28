@@ -62,6 +62,7 @@ REFUSALS = {
     ): UNREALIZED,
     ("outline_font.py", "OutlineFont._loaded_outline", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
+    ("vector_font.py", "VectorStrike.driver_frame", "The glyphs' base and side are parallel"): UNREALIZED,
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     (
         "emfplus/decoding.py",

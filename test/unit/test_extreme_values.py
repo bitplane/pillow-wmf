@@ -1227,6 +1227,29 @@ def test_an_escapement_needs_the_glyph_axes_apart_unless_it_follows_the_orientat
     assert bool(ink(dc)) is drawn
 
 
+def stroke_text(text, world, advances=(), escapement=0):
+    dc = advanced(*world, 30, 30, size=60, fonts=faces("vector.fon"))
+    dc.select_object(dc.create_font(FontRequest(-12, 0, escapement, quality=3, face_name="Pillow WMF Several")))
+    dc.set_text_alignment(24)
+    dc.set_background_mode(1)
+    dc.ext_text_out(0, 0, UnicodeText(text), 0, None, advances)
+    return ink(dc)
+
+
+def test_advances_of_stroke_letters_that_a_world_makes_infinite_count_for_nothing():
+    """The inverse of a nearly singular world can lose the direction of the letters, whose logical unit then has
+    no end. GDI makes zero of what is too large for an integer."""
+    world = -0.5076350569725037, 0.6841818690299988, -1.2071986198425293, 1.6270418167114258
+    run = stroke_text("AB", world, advances=(40, 40))
+    assert run and run == stroke_text("A", world) | stroke_text("B", world)
+
+
+def test_an_escapement_needs_the_axes_of_stroke_letters_apart():
+    world = -1.9580247402191162, 0.7246902585029602, -1.9580247402191162, 0.7246901988983154
+    assert stroke_text("A", world)
+    assert not stroke_text("A", world, escapement=300)
+
+
 @pytest.mark.parametrize(
     "escapement,transform,unit",
     [

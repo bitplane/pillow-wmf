@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
-from math import ceil, copysign, cos, floor, hypot, radians, sin
+from math import ceil, copysign, cos, floor, hypot, inf, radians, sin
 from typing import TYPE_CHECKING
 
 from .binary import ResourceLimitError
@@ -47,8 +47,8 @@ from .font_weight import mapper_class_cost, simulates_bold
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
 from .glyph import Glyph, GlyphCache, StrokedPath
-from .mapping import rounded
-from .numeric import efloat_sqrt, float32, round_away
+from .mapping import round_half_away, rounded
+from .numeric import efloat_sqrt, float32
 from .stroke import cosmetic_line
 from .text_encoding import BLANK_CONTROLS
 from .text_math import glyph_spaces
@@ -65,7 +65,7 @@ _QUARTERS = ((0, 1), (1, 0), (0, -1), (-1, 0))
 
 def _turned(length, vector):
     """A 28.4 length along a unit vector, each axis rounded half away from zero."""
-    return round_away(float32(length * vector[0])), round_away(float32(length * vector[1]))
+    return round_half_away(float32(length * vector[0])), round_half_away(float32(length * vector[1]))
 
 
 def _length(x, y):
@@ -96,7 +96,9 @@ def _scale_along(mapping, vector, product=float32):
     m11, m12, m21, m22 = (float32(value / determinant) for value in (m22, -m12, -m21, m11))
     x = float32(product(m11 * vector[0]) + product(m21 * vector[1]))
     y = float32(product(m12 * vector[0]) + product(m22 * vector[1]))
-    return float32(1 / float32(_length(x, y) * 0.0625))
+    length = float32(_length(x, y) * 0.0625)
+    # A nearly singular mapping can lose the vector. GDI takes its infinite products for none.
+    return float32(1 / length) if length else inf
 
 
 class VectorFontFace(BitmapFontFace):
@@ -580,7 +582,7 @@ class VectorStrike(CodedGlyphs):
         scale = _scale_along(tuple(map(float, transform)), unit, product=float)
         quad = tuple(int(axis * 2**32) / 2**32 for axis in unit)
         advances = [int(float32(width * self._axes.along_length)) for width in widths]
-        each, shared = (round_away(float32(value * scale)) for value in (extra, break_extra))
+        each, shared = (round_half_away(float32(value * scale)) for value in (extra, break_extra))
         steps = glyph_spaces(advances, breaks, each, break_count, shared)
         return [(step, (quad[0] * step, quad[1] * step)) for step in steps]
 
@@ -604,7 +606,7 @@ class VectorStrike(CodedGlyphs):
         length = efloat_sqrt(
             float32(float32(float32(total[1] * 0.0625) ** 2) + float32(float32(total[0] * 0.0625) ** 2))
         )
-        right = round_away(float32(length * 16)) + max(high - pen, 0)
+        right = round_half_away(float32(length * 16)) + max(high - pen, 0)
         ascent, descent = axes.ascent, axes.descent
 
         corners = []
@@ -758,13 +760,13 @@ class VectorStrike(CodedGlyphs):
             along_unit = cosine * kx / norm, -sine * ky / norm
 
         def across(length):
-            return round_away(length * across_unit[0]), round_away(length * across_unit[1])
+            return round_half_away(length * across_unit[0]), round_half_away(length * across_unit[1])
 
         def along(length):
-            return round_away(length * along_unit[0]), round_away(length * along_unit[1])
+            return round_half_away(length * along_unit[0]), round_half_away(length * along_unit[1])
 
         def turn(pen):
-            return round_away(pen * table_cosine * kx), round_away(-pen * table_sine * ky)
+            return round_half_away(pen * table_cosine * kx), round_half_away(-pen * table_sine * ky)
 
         up, down = across(ascent), across(descent)
         vertical = alignment.vertical
@@ -781,9 +783,9 @@ class VectorStrike(CodedGlyphs):
             if spacing is not None:
                 pen += spacing[index]
         # A spaced run moves back by the sum of its steps, others by their length along the baseline.
-        end = turn(pen) if spacing is not None else along(round_away(hypot(*turn(pen))))
+        end = turn(pen) if spacing is not None else along(round_half_away(hypot(*turn(pen))))
         back = alignment.back(end)
-        extent = round_away(hypot(*turn(max(pen, reach))))
+        extent = round_half_away(hypot(*turn(max(pen, reach))))
         origins = tuple((lift[0] - back[0] + dx, lift[1] - back[1] + dy) for dx, dy in pens)
         run = along(extent + sum(self._driver_overhang()))
         top = {0: (0, 0), TA_BOTTOM: (-up[0] - down[0], -up[1] - down[1]), TA_BASELINE: (-up[0], -up[1])}[vertical]
@@ -826,7 +828,7 @@ class VectorStrike(CodedGlyphs):
         pens, total = [], 0
         for advance in [0, *advances]:
             total += advance
-            pens.append(round_away(float32(float32(total) * unit)))
+            pens.append(round_half_away(float32(float32(total) * unit)))
         end = _turned(pens[-1], base)
         shift = alignment.back(end)
         start = lift[0] - shift[0], lift[1] - shift[1]
@@ -859,8 +861,8 @@ class VectorStrike(CodedGlyphs):
         inverse = float32(1 / unit)
         pen, extents = 0, []
         for index, width in enumerate(widths):
-            pen += self._driver_advance(width) + (round_away(spacing[index]) if spacing is not None else 0)
-            extents.append(round_away(float32(pen * inverse)))
+            pen += self._driver_advance(width) + (round_half_away(spacing[index]) if spacing is not None else 0)
+            extents.append(round_half_away(float32(pen * inverse)))
         return tuple(extents)
 
     def paired_origins(self, widths, escapement, alignment, *, steps, rises, frame=None):
@@ -988,6 +990,8 @@ class VectorStrike(CodedGlyphs):
             return float32(float32(u[0] * v[1]) - float32(u[1] * v[0]))
 
         determinant = cross(side, base)
+        if not determinant:
+            raise UnrealizedFont("The glyphs' base and side are parallel")
         along = float32(cross(side, escape) / determinant)
         across = float32(cross(escape, base) / determinant)
         return _DriverFrame(escape, along, across, self_length, rise_length)
@@ -1017,7 +1021,7 @@ class VectorStrike(CodedGlyphs):
 
         def logical(length, scale):
             # A 28.4 logical length along the escapement or vertical, in device 28.4.
-            return round_away(float32(float32(length / 16) * scale))
+            return round_half_away(float32(float32(length / 16) * scale))
 
         axis = not by and not base[1] and not side[0]
         pad = int(ascent / 16)
@@ -1027,7 +1031,7 @@ class VectorStrike(CodedGlyphs):
                 return abs(height)
             term = float32(float32(along / half) ** 2)
             norm = efloat_sqrt(float32(float32(float32(across / height) ** 2) + term))
-            return round_away(float32(1 / norm))
+            return round_half_away(float32(1 / norm))
 
         def extent(width):
             # The 28.4 advance, its vector, and the radii behind and ahead.
@@ -1052,7 +1056,7 @@ class VectorStrike(CodedGlyphs):
         start = (0, 0)
         if vertical != TA_BASELINE:
             drop = ascent if vertical == 0 else descent
-            start = -round_away(float32(drop * side[0])), -round_away(float32(drop * side[1]))
+            start = -round_half_away(float32(drop * side[0])), -round_half_away(float32(drop * side[1]))
 
         pen, total, rise, risen, origins, centres, pens = 0, 0, 0, 0, [], [], []
         for index, width in enumerate(widths):
@@ -1096,8 +1100,8 @@ class VectorStrike(CodedGlyphs):
         right_angle = (not base[0] and not side[1]) or (not base[1] and not side[0])
         for width, (centre, rise) in zip(widths, centres, strict=True):
             cell = self._driver_advance(width)
-            origin = round_away(float32(centre * frame.along)) - int(cell / 2)
-            lift = round_away(float32(centre * frame.across)) + rise
+            origin = round_half_away(float32(centre * frame.along)) - int(cell / 2)
+            lift = round_half_away(float32(centre * frame.across)) + rise
             low = origin - 4 if low is None else min(low, origin - 4)
             reach = origin + cell + 4 + italic + (0 if right_angle or not include_bold else bold)
             high = reach if high is None else max(high, reach)
