@@ -1843,7 +1843,7 @@ class ComplexRun:
         end = self._end() if self.total else (0, 0)
         start = tuple(map(sub, self.origin, placed.back(end)))
         position = None
-        if placed.moves:
+        if placed.updates:
             # Drawing leaves the current position in logical units.
             position = end if self.alignment.half_centered else tuple(map(add, self.origin, placed.onward(end)))
         alignment = TextAlignment(vertical=self.alignment.vertical).mirrored(mirrored)

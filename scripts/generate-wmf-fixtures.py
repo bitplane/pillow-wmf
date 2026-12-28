@@ -111,6 +111,7 @@ def all_cases():
     for name, recorder in text_option_cases.placement_cases():
         if name in {
             "glyph-explicit",
+            "pdy-center-moving",
             "pdy-overlap",
             "pdy-quarter-decorated",
             "pdy-quarter-opaque",

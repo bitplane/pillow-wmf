@@ -27,6 +27,7 @@ embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments
 embedded-emf-native
 text-glyph-explicit
+text-pdy-center-moving
 text-pdy-overlap
 text-pdy-quarter-decorated
 text-pdy-quarter-opaque

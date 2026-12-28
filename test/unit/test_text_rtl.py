@@ -52,11 +52,7 @@ def test_native_rtl_current_position(face, alignment, options, angle, extent, po
     layout, _ = dc.prepare_text(text_arguments(options))
     # GetCurrentPositionEx exposes integer logical coordinates. The renderer
     # retains the fractional inverse mapping for subsequent device placement.
-    if alignment == 31:
-        assert layout.position is None
-        assert dc._state.position == position
-    else:
-        assert tuple(int(value) for value in layout.position) == position
+    assert tuple(int(value) for value in layout.position) == position
     assert dc._state.position == (45, 65)
 
 
