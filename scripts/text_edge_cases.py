@@ -1,5 +1,5 @@
 """Where the paper of bold ClearType text ends, how dark thin stems of slanted PostScript text are, and texts that
-stand on a space or in mirrored vertical faces."""
+stand on a space or in mirrored vertical faces, or lie on their side."""
 
 import sign_item_cases
 
@@ -47,9 +47,19 @@ RARE = (
     (26, 8, "Vertical Low", 13, 0, "\u4e00A", 5, 400, 0, (0, 0), (), VERTICAL | {"world": (-1, 0, 0, 1)}),
     (4, 14, "Vertical Low", 14, 300, "\u4e00A", 3, 400, 0, (0, 0), (), VERTICAL | {"world": (1, 0, 0, -1)}),
 )
+# Letters on their side whose ink starts in the left or the right half of a pixel, as they stand and mirrored.
+SIDEWAYS = (
+    *((6, 5, "Turned Signs", em, 0, "\u2013", 5, 700, 0, (0, 0), (), VERTICAL) for em in (7, 8, 9, 12, 13, 16, 17, 18)),
+    *((6, 5, "Turned Signs", em, 0, "\u2013", 5, 400, 0, (0, 0), (), VERTICAL) for em in (19, 20, 21, 22)),
+    *(
+        (29, 5, "Vertical", em, 0, "\u4e00A", 5, 400, 0, (0, 0), (), VERTICAL | {"world": (-1, 0, 0, 1)})
+        for em in (10, 11, 12, 16)
+    ),
+)
 
 
 def emf_cases():
     yield "emf-text-bold-ends", sign_item_cases.sheet(BOLD)
     yield "emf-text-slanted-stems", sign_item_cases.sheet(STEMS)
     yield "emf-text-rare-places", sign_item_cases.sheet(RARE)
+    yield "emf-text-sideways-starts", sign_item_cases.sheet(SIDEWAYS)

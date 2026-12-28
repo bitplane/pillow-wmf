@@ -425,6 +425,10 @@ class TransformedFont(OutlineFont):
             top, height = first, last - first
             if not self._off_axes():
                 left += self._raised(index, 0, floor(min(xs) / 64), across[0])
+                if not gray and self.matrix[0] and self._placed_sideways(index):
+                    # The bitmap starts at the pixel edge nearest to its first sample, not at the one before it.
+                    start = Fraction(min(xs)) / 64
+                    left += cleartype_start(start + Fraction(1, 2)) - cleartype_start(start)
                 top += self._raised(index, 1, first, low)
         if self._off_axes():
             left, top = (at + by for at, by in zip((left, top), self._slanted(index)[0], strict=True))
