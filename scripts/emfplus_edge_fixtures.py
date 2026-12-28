@@ -145,7 +145,29 @@ def strokes(sheet):
         row(sheet, hint, (x + 2, 124), "ADG", 12.0, (9, 0), family=SMART, matrix=(0.17, 0.1, -0.5, 0.8, 0.0, 0.0))
 
 
-CASES = {"gray": gray, "cleartype": cleartype, "turned": turned, "strokes": strokes}
+def leaning(hint, matrix):
+    """Letters of a font with programs, at sizes that are no whole number of pixels once ``matrix`` has had its part."""
+
+    def draw(sheet):
+        for index, size in enumerate((10.0, 12.0, 15.0, 19.0)):
+            sheet.hint(hint)
+            at, step = (4, 12 + 24 * index), (size + 1, 0)
+            sheet.text("naBgeS", at, size, options=CHARACTERS, step=step, family="Liberation Sans", matrix=matrix)
+
+    return draw
+
+
+STRETCHED = (1.3, 0.0, 0.0, 0.8, 0.0, 0.0)
+CASES = {
+    "gray": gray,
+    "cleartype": cleartype,
+    "turned": turned,
+    "strokes": strokes,
+    "rising": leaning(CLEAR, (1.0, 0.45, 0.0, 1.0, 0.0, 0.0)),
+    "tilted": leaning(CLEAR, turn(20)),
+    "stretched": leaning(CLEAR, STRETCHED),
+    "stretched-plain": leaning(SMOOTH_FITTED, STRETCHED),
+}
 
 
 def cases():
