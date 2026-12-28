@@ -831,12 +831,12 @@ class _Run:
 
     def push(self, values):
         self.stack += values
-        if len(self.stack) > MOST_STEPS:
-            raise ProgramError("A stack without end")
+        if len(self.stack) > self.size.font.most_on_stack:
+            raise ProgramError("More on the stack than the font asks room for")
 
     @_handles(0x20)
     def dup(self, _):
-        self.stack.append(self.stack[-1])
+        self.push([self.stack[-1]])
 
     @_handles(0x21)
     def pop(self, _):
@@ -858,7 +858,7 @@ class _Run:
 
     @_handles(0x24)
     def depth_of_stack(self, _):
-        self.stack.append(len(self.stack))
+        self.push([len(self.stack)])
 
     def _above(self) -> int:
         above = self.stack.pop()
@@ -885,8 +885,15 @@ class _Run:
             raise ProgramError("A definition in a glyph")
         following, known = value
         opcode = self.program.code[self.program.offsets[self.at]]
-        definitions = self.size.functions if opcode == FDEF else self.size.definitions
-        definitions[self.stack.pop()] = self.program, self.at + 1, following - self.at, known
+        number, font = self.stack.pop(), self.size.font
+        if opcode == FDEF:
+            definitions, fits = self.size.functions, 0 <= number < font.functions
+        else:
+            definitions = self.size.definitions
+            fits = number in definitions or len(definitions) < font.definitions
+        if not fits:
+            raise ProgramError("More definitions than the font asks room for")
+        definitions[number] = self.program, self.at + 1, following - self.at, known
         return following
 
     @_handles(ENDF)
@@ -1076,7 +1083,7 @@ class _Run:
 
     @_handles(0x0C, ("projection", "freedom"))
     def vector(self, name):
-        self.stack += getattr(self, name)
+        self.push(getattr(self, name))
 
     @_handles(0x0E)
     def freedom_to_projection(self, _):
@@ -1169,7 +1176,7 @@ class _Run:
 
     @_handles(0x4B, (1, 64))
     def size_of_em(self, units):
-        self.stack.append(self._pixels_per_em() * units)
+        self.push([self._pixels_per_em() * units])
 
     @_handles(0x88)
     def info(self, _):
@@ -1194,7 +1201,7 @@ class _Run:
         if not self.size.font.coordinates:
             self.defined(0x91)
         else:
-            self.stack += self.size.font.coordinates
+            self.push(self.size.font.coordinates)
 
     # Values
 
@@ -1580,14 +1587,19 @@ class FontPrograms:
         controls=(),
         storage: int = 0,
         twilight: int = 0,
+        stack: int = 0xFFFF,
+        functions: int = 0xFFFF,
+        definitions: int = 0xFFFF,
         coordinates: tuple[int, ...] = (),
     ):
         """``glyph`` gives the data of each of ``count`` glyphs, and ``metrics`` are their widths and left side
-        bearings. ``coordinates`` are the place of a variable font's style, in 2.14."""
+        bearings. ``storage`` to ``definitions`` are the room that the font asks for, and programs that need more fail.
+        ``coordinates`` are the place of a variable font's style, in 2.14."""
         self._glyph, self.count, self._metrics = glyph, count, metrics
         self.units_per_em = units_per_em
         self.font_program, self.control_program = font_program, control_program
         self.controls, self.storage, self.twilight = tuple(controls), storage, twilight
+        self.most_on_stack, self.functions, self.definitions = max(stack, 1), functions, definitions
         self.coordinates = coordinates
         self._sizes: OrderedDict = OrderedDict()
         self._lock = Lock()

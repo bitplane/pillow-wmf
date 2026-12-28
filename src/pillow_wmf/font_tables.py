@@ -577,6 +577,7 @@ class TrueTypeBoxes(_Boxes):
         """The font's instructions; ``coordinates`` are the place of its style on the axes of a variable font."""
         controls = font.reader["cvt "] if "cvt " in font else b""
         codes = [font[tag].program.getBytecode() if tag in font else b"" for tag in ("fpgm", "prep")]
+        room = font["maxp"]
         return FontPrograms(
             self._glyph,
             len(self._starts) - 1,
@@ -585,8 +586,11 @@ class TrueTypeBoxes(_Boxes):
             font_program=codes[0],
             control_program=codes[1],
             controls=[value for (value,) in struct.iter_unpack(">h", controls[: len(controls) & ~1])],
-            storage=getattr(font["maxp"], "maxStorage", 0),
-            twilight=getattr(font["maxp"], "maxTwilightPoints", 0),
+            storage=getattr(room, "maxStorage", 0),
+            twilight=getattr(room, "maxTwilightPoints", 0),
+            stack=getattr(room, "maxStackElements", 0),
+            functions=getattr(room, "maxFunctionDefs", 0),
+            definitions=getattr(room, "maxInstructionDefs", 0),
             coordinates=coordinates or (0,) * (len(font["fvar"].axes) if "fvar" in font else 0),
         )
 
