@@ -850,7 +850,7 @@ def upright_cff(sheet):
     sheet.text("\u4e00\u3042\u30fc", (100, 70), 9.6, options=glyphs, family=UPRIGHT_CFF, style=ITALIC)
 
 
-def upright_plain_cff(sheet):
+def upright_untabled_cff(sheet):
     """The font with PostScript outlines and no table for vertical text, in each style: across the top fitted to the
     grid and unfitted, across the bottom smoothed and in lines from right to left."""
     text, flags = "\u4e00\u3042\u30fc\uac00", VERTICAL | Flag.NO_FONT_FALLBACK
@@ -3188,7 +3188,7 @@ SHEETS = {
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,
-    "upright-plain-cff": upright_plain_cff,
+    "upright-untabled-cff": upright_untabled_cff,
     "upright-lean": upright_lean,
     "upright-smooth": upright_smooth,
     "upright-cff-origins": upright_cff_origins,
