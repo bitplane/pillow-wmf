@@ -284,7 +284,7 @@ SLANTED = (
     (3, 8, BARE, True, 20, 100, IDEOGRAPH, 4, 700, 0),
     (0, 15, VERTICAL, True, 26, 450, LETTER, 4, 700, 0),
     (12, 2, VERTICAL, True, 20, 3300, COMMA, 5, 400, 0),
-    (-2, 18, BARE, True, 26, 450, IDEOGRAPH, 5, 400, 0),
+    (4, 15, VERTICAL, True, 18, 450, IDEOGRAPH, 5, 400, 0),
     (-1, 22, VERTICAL, True, 26, 600, IDEOGRAPH, 5, 700, 0),
     (13, 30, VERTICAL, False, 20, 1200, LETTER, 3, 700, 0),
 )
@@ -325,6 +325,26 @@ SLANTED_SAMPLES = (
     (19, -3, BARE, True, 26, 3000, LETTER, 3, 400, 1),
     (-10, 9, VERTICAL, True, 40, 300, IDEOGRAPH, 3, 400, 1),
     (36, 25, VERTICAL, True, 40, 2100, LETTER, 3, 400, 1),
+)
+
+# ClearType whose outline ends exactly halfway between two samples.
+SLANTED_TIES = (
+    (23, 25, VERTICAL, True, 18, 1750, IDEOGRAPH, 5, 400, 0),
+    (1, 20, VERTICAL, True, 22, 600, COMMA, 5, 400, 1),
+    (5, 8, BARE, True, 17, 50, IDEOGRAPH, 5, 400, 0),
+    (12, 26, BARE, True, 16, 1100, IDEOGRAPH, 5, 400, 1),
+    (1, 15, BARE, True, 19, 400, IDEOGRAPH, 5, 400, 0),
+    (30, 10, BARE, True, 21, 2400, COMMA, 5, 400, 1),
+    (26, 22, BARE, True, 17, 1850, LETTER, 5, 400, 0),
+    (8, 24, VERTICAL, True, 17, 950, IDEOGRAPH, 5, 400, 1),
+    (20, 2, VERTICAL, True, 20, 2950, COMMA, 5, 700, 0),
+    (24, 20, BARE, True, 14, 1950, LETTER, 5, 400, 0),
+    (-2, 18, BARE, True, 26, 450, IDEOGRAPH, 5, 400, 0),
+    (3, 16, BARE, True, 17, 450, IDEOGRAPH, 5, 400, 1),
+    (22, 8, VERTICAL, True, 14, 2750, IDEOGRAPH, 5, 400, 0),
+    (22, 16, VERTICAL, True, 12, 2300, LETTER, 5, 400, 1),
+    (18, 5, BARE, True, 14, 3000, LETTER, 5, 700, 0),
+    (25, 22, VERTICAL, True, 16, 1900, COMMA, 5, 400, 0),
 )
 
 
@@ -426,6 +446,7 @@ def emf_cases():
         "slanted": _slanted(SLANTED),
         "slanted-italic": _slanted(SLANTED_ITALIC),
         "slanted-samples": _slanted(SLANTED_SAMPLES),
+        "slanted-ties": _slanted(SLANTED_TIES),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)
