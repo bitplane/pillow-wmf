@@ -113,12 +113,18 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         face_name=font.family.split("\0", 1)[0][:31],
     )
     for family in (request.face_name, *GENERIC_FAMILIES):
-        face = fonts.supplied_face(replace(request, face_name=family), own_names=False)
+        wanted = replace(request, face_name=family)
+        face, named = fonts.supplied_face(wanted, own_names=False), None
+        if face is None:
+            # GDI may have the name for a style by itself where GDI+ has it for a family.
+            face, named = fonts.supplied_face(wanted), family
         # The vertical faces are GDI's: to GDI+ their names are those of missing families.
-        if face and face.outline and face.turned is None:
-            face = fonts.slanted_alike(face, replace(request, face_name=family))
+        if face and face.outline and face.turned is None and fonts.alike(face, named or face.family):
+            named = named or face.family
+            slanted = fonts.slanted_alike(face, wanted)
+            face = slanted if fonts.alike(slanted, named) else face
             bold = request.weight > MEDIUM
-            face = _of_one_name(fonts, face, bold, request.italic)
+            face = _of_one_name(fonts, face, bold, request.italic, named)
             if request.italic:
                 face = _bold_italic(fonts, face) if bold else _italic(face)
             return request, face
@@ -136,9 +142,10 @@ STYLES = {
 }
 
 
-def _of_one_name(fonts: FontCollection, face: FontFace, bold: bool, italic: bool) -> FontFace:
+def _of_one_name(fonts: FontCollection, face: FontFace, bold: bool, italic: bool, family: str = "") -> FontFace:
     """The face that GDI+ has for a style of several with one name: the first in the family's order that comes nearest.
 
+    GDI may have the face by the name of another ``family``.
     If it is not bold but should be, the lines are those of the one that is made bold.
     """
     styles = STYLES[bold, italic]
@@ -147,7 +154,7 @@ def _of_one_name(fonts: FontCollection, face: FontFace, bold: bool, italic: bool
         member = kind[0]
         return styles.index((member.weight > MEDIUM, member.slope > 0)), member.place
 
-    face = fonts.face_alike(face, min(fonts.alike(face), key=rank))
+    face = fonts.face_alike(face, min(fonts.alike(face, family), key=rank), family)
     heavy = _emboldened(fonts, face, italic) if bold and face.member.weight <= MEDIUM else None
     return face if heavy in (None, face) else face.in_line_with(heavy)
 

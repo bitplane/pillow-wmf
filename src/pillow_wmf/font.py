@@ -184,6 +184,8 @@ class FontFace:
             self.family = family_name(font, styled=bool(style or self.styles))
             if not self.family:
                 raise FormatError("The font has no family name")
+            # The name of its family for GDI+, which a named style may have in another one.
+            self.listed_family = self.family
             self.names = FontNames.read(font, styled=bool(style or self.styles))
             self.full_name = self.names.full if style is None else f"{self.family} {style.name}"
             self.family_alias = self.names.alias if style is None else ""
@@ -1121,6 +1123,7 @@ class StyledFace:
 
     def __init__(self, font: FontFace, style: NamedStyle):
         self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
+        self.listed_family = style.listed_family(font.family)
         self.full_name, self.family_alias = f"{font.family} {style.name}", ""
         self.pitch_and_family = font.pitch_and_family
         self.truetype, self.member = font.truetype, style.member(font.names)
@@ -1132,7 +1135,7 @@ class StyledFace:
     def _made(self) -> FontFace:
         face = copy(self._font.design(self._number))
         face.family, face.weight, face.italic = self.family, self.weight, self.italic
-        face.bold_from = self.bold_from
+        face.bold_from, face.listed_family = self.bold_from, self.listed_family
         return face
 
     @property

@@ -232,11 +232,36 @@ def test_the_designs_of_gdi_plus(name, style, expected):
         ("thrice", " Middling", ["450 450", "600 600", "450/ 450", "600/ 600"]),
         # Both are bold, though the name stands for a weight that is not.
         ("limit", " Middling", ["540 540", "540 540", "400/ 540", "540/ 540"]),
+        # The bold one is that of weight 682, whose name counts as Bold does. That of 726 does not.
+        ("bent-fine", "", ["400 400", "790 790", "400/ 400", "790/ 790"]),
+        ("bent-fine", " W444", ["476 480", "400+ 480", "476/ 480", "400+ 480"]),
+        ("bent-fine", " W726", ["814 810", "814 810", "400/ 810", "814/ 810"]),
     ],
 )
 def test_the_styles_that_gdi_plus_takes_for_each_others_bold_and_italic(build, key, style, expected):
     font = FontFace(build(key))
     assert designs(FontCollection([font]), font.family + style) == expected
+
+
+def test_gdi_plus_has_styles_near_regular_and_bold_in_the_family_of_these(build, tmp_path):
+    """The rest have families of their own, even one that is called Bold."""
+
+    def rename(font):
+        for name in font["name"].names:
+            if name.toUnicode() == "W842":
+                name.string = "Bold"
+
+    font = FontFace(edited(build("bent-fine"), rename))
+    family, listed = font.family, {style.weight: style.listed_family("") for style in font.styles}
+    assert [weight for weight, name in listed.items() if not name] == [400, 420, 682]
+    assert (listed[373], listed[444], listed[726], listed[842]) == (" W373", " W444", " W726", " Bold")
+    (tmp_path / "fine.ttf").write_bytes(font.data)
+    for fonts in FontCollection([font]), SystemFontCollection(paths=[tmp_path / "fine.ttf"]):
+        assert designs(fonts, family)[1] == "790 790"
+        assert designs(fonts, f"{family} Bold")[0] == "872 870"
+    # GDI+ knows no family of this name, though GDI does.
+    assert resolve(fonts, Font(20.0, 0, 0, f"{family} W682"))[1].family != f"{family} W682"
+    assert fonts.resolve(request(f"{family} W682")).weight == 682
 
 
 @pytest.mark.parametrize(
