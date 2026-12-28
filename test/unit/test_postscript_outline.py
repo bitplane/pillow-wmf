@@ -261,6 +261,15 @@ def test_a_pixel_is_covered_by_as_many_samples_as_the_standard_stem(stem, em, sa
     assert covering_samples(stem, em / 1000) == samples
 
 
+# The parts of a slanted unit are rounded each on its own, which decides about stems of exactly half a pixel.
+@pytest.mark.parametrize(
+    ("along", "samples"),
+    [((536.68, 375.787), 8), ((421.169, 501.931), 7), ((327.593, 567.406), 7), ((655.36, 0), 7)],
+)
+def test_the_standard_stem_of_slanted_text_follows_the_rounded_matrix(along, samples):
+    assert covering_samples(50, *(part / 65536 for part in along)) == samples
+
+
 # As much of a pixel up to half a pixel's stem and between one and 1.75 pixels, and less in between and beyond.
 @pytest.mark.parametrize(
     ("stem", "pixels", "part"),

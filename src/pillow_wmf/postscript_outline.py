@@ -7,7 +7,7 @@ smoothing makes up for stems thinner than a pixel.
 from fractions import Fraction
 from functools import partial
 from itertools import pairwise
-from math import ceil, floor
+from math import ceil, hypot
 from typing import NamedTuple
 
 from .font_scaler import fix, lines_per_em
@@ -161,10 +161,12 @@ def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0
     return contours
 
 
-def covering_samples(stem, across) -> int:
-    """How many of a pixel's samples make it as good as covered: as many as the font's standard ``stem`` covers, at
-    ``across`` pixels per font unit, but at least two. See ``gray_levels``."""
-    return max(2, min(GRAY_SAMPLES**2, floor(GRAY_SAMPLES**2 * stem * Fraction(fix(across), 65536))))
+def covering_samples(stem, *along) -> int:
+    """How many of a pixel's samples make it as good as covered: as many as the font's standard ``stem`` covers, but at
+    least two. ``along`` is how far a font unit of its width goes on the device, along both axes if the text slants.
+    See ``gray_levels``."""
+    width = round(stem * hypot(*map(fix, along)))
+    return max(2, min(GRAY_SAMPLES**2, GRAY_SAMPLES**2 * width >> 16))
 
 
 def stem_darkening(stem, units_per_em: int, pixels: int) -> Fraction:

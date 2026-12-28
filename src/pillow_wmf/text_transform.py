@@ -324,7 +324,7 @@ def _run_reach(run):
 
 def _earliest_ink(letters, lengths):
     """Where the ink of a run first starts, in 28.4 from its origin; its letters lie at ``lengths``."""
-    position = earliest = 0
+    earliest = 0
     for (own, index), length in zip(letters, lengths, strict=True):
         slanted = own.slanted_ink(index)
         exact = slanted or own.outline_ink(index)
@@ -335,12 +335,7 @@ def _earliest_ink(letters, lengths):
             # lie across these bounds.
             low, high = (half_away(float32(units * base_length)) for units in own.bounds[::2])
             start = max(start, low) if max(start, low) < min(end, high) else 0
-        earliest = min(earliest, position + start)
-        position += half_away(float32(own.design_advances.get(index, 0) * base_length))
-        if length < 0:
-            # Letters that step back behind the start widen the cell there.
-            ink = own.ink(index)[0] if own.smoothing != "cleartype" else 16 * own.sampled_start(index)
-            earliest = min(earliest, length + ink)
+        earliest = min(earliest, length + start)
     return earliest
 
 
@@ -378,11 +373,14 @@ def _drawn_reach(font, run, letters, explicit):
             -16 if own.blank_begins_before(i) else start for (own, i), (start, _) in zip(letters, reaches, strict=True)
         ]
     else:
+        # Only a blank glyph's bitmap is a pixel wide; the ink of a mark may end before its origin.
         ends = [
-            max(16, exact[1] if exact else (ink[1] + 15) & ~15)
-            for ink, exact in ((own.slanted_ink(i) or own.ink(i), own.outline_ink(i)) for own, i in letters)
+            (exact[1] if exact else (ink[1] + 15) & ~15) if i in own.ink_spans else 16
+            for own, i, ink, exact in (
+                (own, i, own.slanted_ink(i) or own.ink(i), own.outline_ink(i)) for own, i in letters
+            )
         ]
-    right = max(_run_reach(run), *map(add, lengths, ends))
+    right = max(0, _run_reach(run), *map(add, lengths, ends))
     if not explicit and not sampled:
         return 0, right
     left = _earliest_ink(letters, lengths) if starts is None else min(0, *map(add, lengths, starts))
