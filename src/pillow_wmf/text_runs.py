@@ -489,7 +489,9 @@ class TextRuns(TextRealization):
         if self.state.opaque_background:
             if self.measuring and (explicit or not extra):
                 logical = {} if explicit or not rotating else {"scale": scale, "spacing": sum(spaces)}
-                cell = recorded_area(font, placed, letters, explicit=explicit and face.whole_advances, **logical)
+                # Text that the language pack lays out has a box of its steps alone.
+                direct = run.whole_advances or bool(self.state.text_state.character_extra)
+                cell = recorded_area(font, placed, letters, explicit=explicit and direct, **logical)
             elif not (explicit or extra or self._covers_ink(run, letters)):
                 cell = drawn_area(font, placed, letters, explicit=False)
             background = pixels(cell)
