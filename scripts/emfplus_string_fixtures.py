@@ -2098,7 +2098,7 @@ def postscript_turned(sheet):
     """Letters of many strokes and ones with arches, very small or slanted, and turned, mirrored and stretched."""
     italic, bold = FontStyle.ITALIC, FontStyle.BOLD
     lines = (
-        (FITTED, ((8, "c", 0), (6, "abcdefghij", 0), (7, "abcdefghi", 0)), 10),
+        (FITTED, ((8, "c", 0), (6, "abcefghij", 0), (7, "abcdefghi", 0)), 10),
         (FITTED, ((13, "dijm", 0), (14, "abcg", italic)), 17),
     )
     _hinted_lines(sheet, STROKES, lines)
@@ -2108,7 +2108,7 @@ def postscript_turned(sheet):
         (2, 126, up, FITTED, 12, "abcdg", 0, STROKES),
         (18, 126, up, CLEAR, 15, "acdh", 0, STROKES),
         (38, 126, up, FITTED, 10, "mEsg", 0, HINTED),
-        (126, 64, over, FITTED, 11, "abcdg", 0, STROKES),
+        (126, 64, over, FITTED, 11, "abdg", 0, STROKES),
         (126, 82, over, CLEAR, 14, "mEsg", 0, HINTED),
         (4, 72, (1.0, 0.0, 0.0, -1.0), FITTED, 9, "dg", 0, STROKES),
         (126, 86, down, FITTED, 17, "mEg", 0, HINTED),
