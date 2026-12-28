@@ -17,9 +17,12 @@ Rect = tuple[int, int, int, int]
 
 
 def gdi_rectangle(rect: Rect) -> Rect:
-    """The rectangle that GDI+ gives to EnumEnhMetaFile for a destination."""
+    """The rectangle that GDI+ gives to EnumEnhMetaFile for a destination: all but its last column and row.
+
+    GDI+ also takes the only column or row away, and GDI then draws nothing. Here a picture keeps that one.
+    """
     left, top, right, bottom = rect
-    return left, top, right - 1, bottom - 1
+    return left, top, right - (right - left != 1), bottom - (bottom - top != 1)
 
 
 def source_axis(header: Header, axis: int) -> tuple[float, float]:

@@ -247,7 +247,7 @@ class LinearGradient:
     def _entries(brush: LinearGradientBrush, blend: Blend, half: int) -> list[int]:
         """The colours from the start of the rectangle to its end, both included."""
         gamma = brush.gamma_corrected
-        start, end = (light(color, gamma) for color in brush_colors(brush)[:2])
+        start, end = (light(color, gamma) for color in brush_colors(brush))
         color, entries = CLEAR, []
         for index in range(half + 1):
             part = index / half
@@ -291,20 +291,15 @@ def saturated(value: float) -> int:
     return 2**31 - 1 if value >= 2.0**31 else rounded(value)
 
 
-def brush_colors(brush: LinearGradientBrush) -> tuple[int, int, int, int]:
-    """The colours of the corners. GDI+ leaves them black if the rectangle or the wrap mode is not valid."""
+def brush_colors(brush: LinearGradientBrush) -> tuple[int, int]:
+    """The start and end colours. GDI+ leaves them black if the rectangle or the wrap mode is not valid.
+
+    It also reads the two reserved colours, and draws nothing if they are not copies of these. Here they are ignored.
+    """
     valid = 0 <= brush.wrap_mode <= WrapMode.CLAMP and brush.rect[2] > 0 and brush.rect[3] > 0
-    return brush.colors if valid else (0xFF000000,) * 4
+    return brush.colors[:2] if valid else (0xFF000000,) * 2
 
 
 def linear_gradient(brush: LinearGradientBrush, matrix: Matrix) -> LinearGradient:
-    """The source of pixels of a brush. ``matrix`` takes the coordinates of the drawing to pixels.
-
-    GDI+ fails to draw with four different corners. It never writes such a
-    brush, but a file has one if the two reserved colours are not copies.
-    """
-    blend = linear_blend(brush)
-    first, second, third, fourth = brush_colors(brush)
-    if not blend.preset and (first != second or third != fourth) and (first != third or second != fourth):
-        raise InvisibleBrush
-    return LinearGradient(brush, blend, brush_matrix(brush.transform, matrix))
+    """The source of pixels of a brush. ``matrix`` takes the coordinates of the drawing to pixels."""
+    return LinearGradient(brush, linear_blend(brush), brush_matrix(brush.transform, matrix))

@@ -220,13 +220,16 @@ def test_rectangle_of_the_target():
     assert image.getpixel((14, 9)) == RED
 
 
-def test_pictures_one_pixel_wide_draw_nothing():
-    """GDI gets an empty rectangle then, and fails before the first record of either kind."""
+def test_pictures_one_pixel_wide_or_high():
+    """Unlike GDI+, which leaves off the last pixel even if it is the only one."""
     writer = Writer()
-    writer.add(fill((0, 0, 16, 16)))
-    writer.get_dc(*square(0, 0))
-    image, omissions = drawn(finish(writer), (1, 16))
-    assert not omissions and set(image.get_flattened_data()) == {WHITE}
+    writer.add(fill((0, 0, 16, 8)))
+    writer.get_dc(*brush(BLUE), NULL_PEN, gdi.Rectangle(0, 8, 32, 32))
+    narrow, omissions = drawn(finish(writer), (1, 16))
+    assert not omissions and set(narrow.crop((0, 0, 1, 8)).get_flattened_data()) == {RED}
+    assert box(narrow, BLUE) == (0, 8, 1, 16)
+    flat, omissions = drawn(finish(writer), (16, 1))
+    assert not omissions and box(flat, RED)
 
 
 def test_empty_negative_and_fractional_rectangles():

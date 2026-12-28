@@ -275,8 +275,8 @@ def _filled(area: Iterable[Outline], clip: Clip | None = None) -> Iterator[Polyg
     return (vertices for piece in area for vertices, _ in polygons(piece, IDENTITY, clip))
 
 
-def _inside(figures: Outline, stage: Stage) -> tuple[Clip, Area, bool]:
-    """The box of figures, and their pixels in it, and whether that is only the part around the clip.
+def _inside(figures: Outline, stage: Stage) -> tuple[Clip, Area]:
+    """The box of figures, and their pixels in it.
 
     What an inset pen draws depends on all pixels of the stroke, also on those outside the clip, as GDI+ smooths the
     steps of its outline from the first one on. They therefore count as generated geometry. Where there are too many,
@@ -285,7 +285,7 @@ def _inside(figures: Outline, stage: Stage) -> tuple[Clip, Area, bool]:
     clip = stage.clip
     inside = [vertices for vertices, _ in polygons(figures, stage.matrix)]
     if not inside:
-        return EMPTY.box, EMPTY, False
+        return EMPTY.box, EMPTY
 
     def pixel(end, axis):
         return end(point[axis] for vertices in inside for point in vertices) >> 4
@@ -294,18 +294,18 @@ def _inside(figures: Outline, stage: Stage) -> tuple[Clip, Area, bool]:
         return ROW_POINTS * (bottom - top - max(min(bottom, clip[3]) - max(top, clip[1]), 0))
 
     left, top, right, bottom = pixel(min, 0), pixel(min, 1), pixel(max, 0) + 1, pixel(max, 1) + 1
-    if cut := not affords_geometry(beyond(top, bottom)):
+    if not affords_geometry(beyond(top, bottom)):
         top, bottom = max(top, clip[1] - NEAR_ROWS), min(bottom, clip[3] + NEAR_ROWS)
         if top >= bottom:
-            return EMPTY.box, EMPTY, True
+            return EMPTY.box, EMPTY
     charge_geometry_points(beyond(top, bottom))
     box = left, top, right, bottom
-    return box, Area.rows(whole_pixels(inside, figures.winding, box)), cut
+    return box, Area.rows(whole_pixels(inside, figures.winding, box))
 
 
-def _inner_pixels(area: Iterable[Outline], box: Clip, inside: Area, cut: bool) -> list[Polygon]:
+def _inner_pixels(area: Iterable[Outline], box: Clip, inside: Area) -> list[Polygon]:
     """The pixels of a wide stroke that are ``inside``, as outlines in sixteenths."""
-    outlines = pixel_outlines(inside.clip(whole_pixels(_filled(area), True, box)), cut=cut)
+    outlines = pixel_outlines(inside.clip(whole_pixels(_filled(area), True, box)))
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 

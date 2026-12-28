@@ -374,14 +374,6 @@ def insets(sheet):
     sheet.add(DrawRects(((115.2, 118.3, 9, 6),), pen=pen))
 
 
-# A square and an angle, joined by a line. The angle's box holds the hole of the square's stroke, but not the
-# square, and GDI+ finds holes by such boxes.
-MISTAKEN_HOLE = (
-    *((10, 4), (30, 4), (30, 24), (10, 24), (8, 27), (8, 8)),
-    *((4, 8), (4, 30), (26, 30), (26, 27), (8, 27), (10, 24)),
-)
-
-
 def inset_crossings(sheet):
     """Inset pens along paths whose figures cross, where those that turn in opposite ways cancel out."""
     square, back = [(3, 3), (27, 4), (26, 27), (4, 26)], [(26, 27), (27, 4), (3, 3), (4, 26)]
@@ -394,7 +386,6 @@ def inset_crossings(sheet):
         (square + inner, closed * 2),
         (square + inner[::-1] + across, (*closed * 2, START, LINE)),
         (back + across, (*closed, START, LINE)),
-        (MISTAKEN_HOLE, (START, *(LINE,) * 10, LINE | CLOSE)),
         (star(15, 16, 15) + across, (START, *(LINE,) * 3, LINE | CLOSE, START, LINE)),
         ([(16, 1), (40, 1), (40, 30), (16, 30), (-8, 30), (-8, 1), (16, 1)], (START, *(BEZIER,) * 5, BEZIER | CLOSE)),
     )

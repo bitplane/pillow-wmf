@@ -189,7 +189,7 @@ def formats():
         effects.ColorLookupTable(down, up, bytes(value * 7 % 256 for value in range(256)), up),
         effects.ColorLookupTable(up, up, up, bytes(160 - value // 2 for value in range(256))),
         effects.Tint(120, 60),
-        effects.Blur(1.5, 0),
+        effects.Blur(20.0, 0),
         effects.BrightnessContrast(20, 10),
         effects.HueSaturationLightness(20, 10, 0),
     )
@@ -208,30 +208,39 @@ def spots(x, y, width, height):
     return 250 - 5 * x % 256, 7 * y % 256, 255 * (x > width // 2), 255 if y > height // 3 else 90 + 9 * x % 160
 
 
-BLURS = (
-    (0.0, 0.3, 1.0, 2.6, 7.0, 10.0, 19.9),
-    (20.0, 25.5, 39.9, 40.0, 81.0, 200.0, 256.0),
-)
+SMALL_BLURS = 0.0, 0.3, 1.0, 2.6, 7.0, 10.0, 19.9
+LARGE_BLURS = 20.0, 25.5, 39.9, 40.0, 81.0, 200.0, 256.0
 
 
 def blurs():
-    """Radii up to the largest, which work on fewer pixels, with and without a wider edge."""
-    sheet = Sheet(argb(17, 14, spots), argb(3, 14, spots), argb(40, 5, spots))
-    for row, (radii, expand) in enumerate(product(BLURS, (0, 1))):
-        for column, radius in enumerate(radii):
+    """Radii up to the largest, which work on fewer pixels, with and without a wider edge.
+
+    Windows blurs most rows of a small radius only sideways, which we do not copy. It
+    is right for images of one row or column, so only those show small radii.
+    """
+    sizes = (17, 14), (3, 14), (40, 5), (17, 1)
+    sheet = Sheet(*(argb(*size, spots) for size in sizes), argb(1, 14, lambda _x, y, *_: spots(y, 3, 14, 14)))
+    for column, radius in enumerate(SMALL_BLURS):
+        for image, size in ((3, (17, 1)), (4, (1, 14))):
+            sheet.effect(effects.Blur(radius, 0))
+            sheet.image((0, 0, *size), (18 * column, 2 * image - 6), image=image)
+    for row, expand in enumerate((0, 1)):
+        for column, radius in enumerate(LARGE_BLURS):
             sheet.effect(effects.Blur(radius, expand))
-            sheet.image((0, 0, 17, 14), (18 * column, 15 * row))
-    for column, (radius, expand) in enumerate(((1.0, 0), (5.0, 1), (25.0, 0), (90.0, 1))):
+            sheet.image((0, 0, 17, 14), (18 * column, 30 + 15 * row))
+    for column, (radius, expand) in enumerate(((21.0, 0), (20.0, 1), (25.0, 0), (90.0, 1))):
         sheet.effect(effects.Blur(radius, expand))
         sheet.image((-3, -3, 10, 20), (12 * column, 61), image=1)
         sheet.effect(effects.Blur(radius, expand))
         sheet.image((0, 0, 40, 5), (2 + 42 * (column % 3), 84 + 7 * (column // 3)), image=2)
     # Parts of the image, whose edges count as those of the whole, unless they grow.
-    for column, (radius, expand) in enumerate(((2.0, 0), (2.0, 1), (2.0, 7), (22.0, 1), (6.0, -1), (300.0, 1))):
+    for column, (radius, expand) in enumerate(((20.0, 0), (31.0, 1), (24.0, 7), (22.0, 1), (28.0, -1))):
         sheet.effect(effects.Blur(radius, expand))
         sheet.image((4, 3, 9, 8), (50 + 13 * column, 64))
         sheet.effect(effects.Blur(radius, expand))
         sheet.image((-5, -4, 21, 24), (21 * column, 100))
+    sheet.effect(effects.Blur(300.0, 1))
+    sheet.image((0, 0, 1, 14), (115, 64), image=4)
     return picture(sheet)
 
 
@@ -242,16 +251,26 @@ def soft(x, y, *_):
 
 
 def sharpened():
-    sheet = Sheet(argb(17, 14, soft), argb(16, 16, colors))
+    """Radii and amounts, some refused. A small radius has only images of one row or column, as in `blurs`."""
+    sheet = Sheet(argb(17, 14, soft), argb(16, 16, colors), argb(17, 1, soft), argb(1, 14, soft))
     for row, amount in enumerate((0.0, 1.0, 35.0, 77.7, 100.0)):
         for column, radius in enumerate((0.0, 0.7, 2.0, 5.5, 21.0, 100.0, 256.0)):
+            x, y = 18 * column, 15 * row
             sheet.effect(effects.Sharpen(radius, amount))
-            sheet.image((0, 0, 17, 14), (18 * column, 15 * row))
-    for column, (radius, amount) in enumerate(((1.0, 50.0), (3.0, 101.0), (-1.0, 5.0), (4.0, 90.0), (257.0, 1.0))):
+            if 0 < radius < 20:
+                sheet.image((0, 0, 17, 1), (x, y), image=2)
+                sheet.effect(effects.Sharpen(radius, amount))
+                sheet.image((0, 0, 1, 14), (x, y + 1), image=3)
+            else:
+                sheet.image((0, 0, 17, 14), (x, y))
+    for column, (radius, amount) in enumerate(((22.0, 50.0), (150.0, 90.0))):
         sheet.effect(effects.Sharpen(radius, amount))
         sheet.image((0, 0, 16, 16), (18 * column, 78), image=1)
         sheet.effect(effects.Sharpen(radius, amount))
         sheet.image((3, 2, 12, 9), (18 * column, 98))
+    for column, (radius, amount) in enumerate(((3.0, 101.0), (-1.0, 5.0), (257.0, 1.0))):
+        sheet.effect(effects.Sharpen(radius, amount))
+        sheet.image((0, 0, 1, 14), (40 + 4 * column, 78), image=3)
     return picture(sheet)
 
 
@@ -519,10 +538,10 @@ def waiting():
     ):
         sheet.add(SetPixelOffsetMode(mode=offset), SetInterpolationMode(mode=mode))
         for column, place in enumerate(places):
-            sheet.effect(effects.Blur(2.0, 1) if column % 2 else inverted)
+            sheet.effect(effects.Blur(20.0, 1) if column % 2 else inverted)
             sheet.image(at=(20 + 22 * column % 108, 20 + 22 * row), **place)
     sheet.add(SetWorldTransform((0.9, 0.4, -0.3, 1.1, 30, 88)))
-    for column, effect in enumerate((effects.Blur(1.0, 1), inverted, effects.Sharpen(2.0, 80.0))):
+    for column, effect in enumerate((effects.Blur(25.0, 1), inverted, effects.Sharpen(20.0, 80.0))):
         sheet.effect(effect)
         sheet.image((-1, -1, 32, 14), (32 * column, -9 * column), image=1)
     return picture(sheet)

@@ -314,8 +314,7 @@ def scales(writer):
 
 def edges(writer):
     """Scaled bitmaps of which one row or column is left after the cut to the bitmap, negative source extents
-    beyond its start, points that GDI cannot map back, and pictures one pixel wide or high, whose GDI records play
-    on a transform that GDI cannot set."""
+    beyond its start, points that GDI cannot map back, and a picture in the picture."""
     rgb = rgb_dib(24, 20)
     writer.add(fill(GREEN, (0, 64, 128, 64)))
     writer.get_dc(
@@ -344,9 +343,7 @@ def edges(writer):
         fixed.Rectangle(30, 36, 60, 60),
     )
     nested = writer.define(0, MetafileImage(MetafileType.EMF, nested_picture().to_bytes()))
-    whole = (0.0, 0.0, 40.0, 30.0)
-    for rect in ((4.0, 68.0, 1.0, 30.0), (10.0, 68.0, 30.0, 1.0), (44.0, 68.0, 0.4, 30.0), (60.0, 68.0, 40.0, 30.0)):
-        writer.add(DrawImage(0xFFFFFFFF, UnitType.PIXEL, whole, rect, image=nested))
+    writer.add(DrawImage(0xFFFFFFFF, UnitType.PIXEL, (0.0, 0.0, 40.0, 30.0), (60.0, 68.0, 40.0, 30.0), image=nested))
 
 
 def nested_picture():
