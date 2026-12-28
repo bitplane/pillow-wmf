@@ -587,6 +587,13 @@ def _truncated(value, divisor) -> int:
 ROUND_DOWN = 64 * 256, 0, 0
 
 
+def _times(first, second) -> int:
+    """The product of two 26.6 values."""
+    product = first * second
+    small = max(abs(first), abs(second)) < 0xB505  # Halves go up while the product fits.
+    return int32(product + 32 >> 6 if small else divide(product, 64))
+
+
 def _along(value, distance) -> int:
     """A distance by a 2.14 value."""
     return (value * distance >> 13) + 1 >> 1
@@ -958,9 +965,7 @@ class _Run:
     @_handles(0x63)
     def multiply(self, _):
         second, first = self.stack.pop(), self.stack.pop()
-        product = first * second
-        small = max(abs(first), abs(second)) < 0xB505  # Halves go up while the product fits.
-        self.stack.append(int32(product + 32 >> 6 if small else divide(product, 64)))
+        self.stack.append(_times(first, second))
 
     @_handles(0x64)
     def absolute(self, _):
@@ -1054,6 +1059,8 @@ class _Run:
     def freedom_to_projection(self, _):
         self.freedom = self.projection
         self._aim()
+        # Exactly, though the product of the rounded parts may be a little off.
+        self.dot = ONE
 
     @_handles(0x10, range(3))
     def set_reference(self, number):
@@ -1247,29 +1254,31 @@ class _Run:
         bdx, bdy = zone_b.x[b1] - bx, zone_b.y[b1] - by
         if self.links is not None and zone is self.glyph:
             # The line that is more upright.
-            first, second = (b0, b1) if abs(bdx * ady) < abs(bdy * adx) else (a0, a1)
+            upright = abs(_times(adx, bdy)) < abs(_times(ady, bdx))
+            first, second = (a0, a1) if upright else (b0, b1)
             self.links.between(first, point, second)
         zone.moved[point] |= MOVED_ACROSS | MOVED_UP
-        if not ady and not bdx:
-            x, y = bx, ay
-        elif not adx and not bdy:
+        # The place is rounded along the first line, a.
+        if not bdy and not adx:
             x, y = ax, by
+        elif not bdx and not ady:
+            x, y = bx, ay
         else:
-            if not ady:
-                share, whole = by - ay, -bdy
-            elif not adx:
-                share, whole = bx - ax, -bdx
-            elif abs(adx) < abs(ady):
-                share = ax - bx + divide((by - ay) * adx, ady)
-                whole = bdx - divide(bdy * adx, ady)
+            if not bdy:
+                share, whole = ay - by, -ady
+            elif not bdx:
+                share, whole = ax - bx, -adx
+            elif abs(bdx) < abs(bdy):
+                share = bx - ax + divide((ay - by) * bdx, bdy)
+                whole = adx - divide(ady * bdx, bdy)
             else:
-                share = by - ay - divide((bx - ax) * ady, adx)
-                whole = divide(bdx * ady, adx) - bdy
+                share = ay - by - divide((ax - bx) * bdy, bdx)
+                whole = divide(adx * bdy, bdx) - ady
             if whole:
-                x, y = bx + divide(bdx * share, whole), by + divide(bdy * share, whole)
+                x, y = ax + divide(adx * share, whole), ay + divide(ady * share, whole)
             else:
-                x = (bdx >> 1) + ax + (adx >> 1) + bx >> 1
-                y = (bdy >> 1) + ay + (ady >> 1) + by >> 1
+                x = (adx >> 1) + bx + (bdx >> 1) + ax >> 1
+                y = (ady >> 1) + by + (bdy >> 1) + ay >> 1
         zone.x[point], zone.y[point] = int32(x), int32(y)
 
     @_handles(0x27)
