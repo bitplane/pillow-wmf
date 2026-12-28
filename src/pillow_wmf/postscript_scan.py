@@ -153,8 +153,8 @@ def _height(one, other, line):
 class _Glyph:
     """The runs of pixels of a glyph, by the crossings that begin and end them: see ``scan`` for the options."""
 
-    def __init__(self, contours, *, every_corner, nonzero, shift, white, turn):
-        self.every_corner, self.nonzero, self.turn = every_corner, nonzero, turn
+    def __init__(self, contours, *, every_corner, shift, white, turn):
+        self.every_corner, self.turn = every_corner, turn
         self.shift = max(ONE, 2 * shift - ONE) if shift else 0
         self.rows, self.leftmost, self.rightmost = {}, [], []
         crossings = []
@@ -234,14 +234,15 @@ class _Glyph:
         while left:
             left.left = True
             right = left.right
-            if self.nonzero:
-                turns = -1 if left.after.y >= left.y else 1
-                while right:
-                    turns += -1 if right.after.y >= right.y else 1
-                    if not turns:
-                        break
-                    right.gone, right = True, right.right
-                left.right = right
+            # Windows leaves holes where parts of a letter overlap, unless its font has a CFF2 table. We fill them on
+            # purpose.
+            turns = -1 if left.after.y >= left.y else 1
+            while right:
+                turns += -1 if right.after.y >= right.y else 1
+                if not turns:
+                    break
+                right.gone, right = True, right.right
+            left.right = right
             if self.shift:
                 left_takes, right_takes = (min(_times(place.taken, self.shift), ONE) for place in (left, right))
                 left.x, right.x = left.x + left_takes, right.x - right_takes
@@ -871,15 +872,13 @@ class ScanRules(NamedTuple):
     """What the driver goes by besides the outline: the matrix from font units to pixels, as in ``OutlineFont``, the
     units an em, and the widths in units of the font's standard upright and level stems, or None.
 
-    GDI+ (``plus``) scans letters from their other end. With ``holes`` letters are empty where their parts overlap.
-    Windows does that to all fonts but those with a CFF2 table, in GDI too, where we fill them on purpose. White gaps
-    are opened in letters that are ``fitted`` to the pixels."""
+    GDI+ (``plus``) scans letters from their other end. White gaps are opened in letters that are ``fitted`` to the
+    pixels."""
 
     matrix: tuple
     units_per_em: int
     stems: tuple[float | None, float | None]
     plus: bool = False
-    holes: bool = False
     fitted: bool = True
 
     @property
@@ -917,7 +916,6 @@ def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:
     found = scan(
         [[(round(x * across * 1024), up * round(y * down * 1024)) for x, y in contour] for contour in contours],
         every_corner=em < FEW_CORNERS,
-        nonzero=not rules.holes,
         shift=round(sum(stems) / len(stems) * ONE) if thin else 0,
         white=rules.fitted and rules.aligned and WHITE_SIZES[0] < em <= WHITE_SIZES[1],
         turn=rules.turn,
@@ -925,14 +923,14 @@ def scan_letters(contours, scale, rules: ScanRules) -> dict[int, set[int]]:
     return {-row - 1: columns for row, columns in found.items()} if up < 0 else found
 
 
-def scan(contours, *, every_corner=True, nonzero=True, shift=0, white=False, turn=(1, 0, 0, -1)) -> dict[int, set[int]]:
+def scan(contours, *, every_corner=True, shift=0, white=False, turn=(1, 0, 0, -1)) -> dict[int, set[int]]:
     """The columns of the pixels in each row, of contours whose points are 16.16 pixels, y up.
 
     ``every_corner`` is for ems of less than ``FEW_CORNERS`` pixels, ``shift`` the width of standard stems, in 16.16,
     if they are too thin for lines to go by the centres of pixels, and ``white`` whether white gaps are opened. By
     ``turn`` columns and rows become places along the line and up in the letter.
     """
-    glyph = _Glyph(contours, every_corner=every_corner, nonzero=nonzero, shift=shift, white=white, turn=turn)
+    glyph = _Glyph(contours, every_corner=every_corner, shift=shift, white=white, turn=turn)
     found = {}
     for row in glyph.rows:
         columns = {column for left, right in glyph._pairs(row) for column in range(left.run, right.run)}

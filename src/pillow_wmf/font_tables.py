@@ -340,8 +340,6 @@ class StandardStems:
     # The width that GDI+ goes by, by dictionary: that of upright stems, whatever the level ones have, or else theirs,
     # or else None.
     upright: tuple[int | None, ...] = (None,)
-    # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
-    overlapping: bool = False
     # Whether its small letters are to be bold; see ``FontFace.forces_bold``.
     bold: bool = False
 
@@ -369,14 +367,14 @@ class StandardStems:
             with reading_font():
                 top = _outline_table(font, tag).cff.topDictIndex[0]
                 if not hasattr(top, "FDArray"):
-                    return cls._stated([top.Private], (), tag == "CFF2")
+                    return cls._stated([top.Private])
                 chosen = tuple(top.FDSelect.gidArray) if getattr(top, "FDSelect", None) is not None else ()
-                return cls._stated([member.Private for member in top.FDArray], chosen, tag == "CFF2")
+                return cls._stated([member.Private for member in top.FDArray], chosen)
         except FormatError:
-            return cls(overlapping=tag == "CFF2")
+            return cls()
 
     @classmethod
-    def _stated(cls, dictionaries, chosen=(), overlapping=False):
+    def _stated(cls, dictionaries, chosen=()):
         dictionaries = list(dictionaries)
         stated = [[*filter(None, _stems(private, "Std{}W"))] for private in dictionaries]
         given, given_plus = [], []
@@ -387,7 +385,7 @@ class StandardStems:
         bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
         upright = tuple(widths[0] if widths else None for widths in stated)
         widths = tuple(min(max(widths), 2 * min(widths)) if widths else STANDARD_STEM for widths in stated)
-        return cls(widths, chosen, tuple(given), tuple(given_plus), upright, overlapping, bold)
+        return cls(widths, chosen, tuple(given), tuple(given_plus), upright, bold)
 
 
 def _number(private, name):

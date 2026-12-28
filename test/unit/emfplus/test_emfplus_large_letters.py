@@ -13,7 +13,7 @@ from pillow_wmf.emfplus.objects import Font
 
 ITALIC = 2
 STEMS, UPRIGHT = "Pillow WMF CFF Stems", "Pillow WMF Upright CFF"
-CURVES, CROSSED = "Pillow WMF Turned Curves CFF", "Pillow WMF Direction CFF"
+CROSSED = "Pillow WMF Direction CFF"
 GRAY, PLAIN = TextRenderingHint.ANTIALIAS, TextRenderingHint.SINGLE_BIT_PER_PIXEL
 FITTED = TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT
 SMOOTH, CLEAR = TextRenderingHint.ANTIALIAS_GRID_FIT, TextRenderingHint.CLEAR_TYPE_GRID_FIT
@@ -66,10 +66,6 @@ def ink(fonts, family, text, style, hint, size, angle=0, middle=(0.45, 0.35)):
         (STEMS, "C", 0, GRAY, 113, 0, (207, 224, 276, 293), 2393724),
         (STEMS, "C", ITALIC, PLAIN, 401, 0, (122, 144, 377, 385), 30375090),
         (STEMS, "C", ITALIC, GRAY, 137, 90, (212, 210, 295, 298), 3523182),
-        # Two shapes that run the same way leave a hole where they overlap, up to 400 samples.
-        (CURVES, "B", 0, GRAY, 100, 0, (213, 271, 234, 292), 188982),
-        (CURVES, "B", 0, GRAY, 100, 90, (221, 213, 242, 234), 188976),
-        (CURVES, "B", 0, PLAIN, 400, 90, (116, 84, 196, 164), 3102075),
     ],
 )
 def test_large_letters(fonts, family, text, style, hint, size, angle, box, darkness):
@@ -77,17 +73,9 @@ def test_large_letters(fonts, family, text, style, hint, size, angle, box, darkn
 
 
 @pytest.mark.parametrize(
-    "family, text, hint, size, box, darkness",
-    [
-        # Crossing bars, one block that begins within another, and one of each that runs the other way.
-        (CROSSED, "n", CLEAR, 60, (250, 250, 264, 262), 44971),
-        (CROSSED, "q", FITTED, 250, (231, 231, 286, 281), 1306620),
-        (CROSSED, "s", FITTED, 250, (231, 231, 286, 281), 1306620),
-        (CURVES, "p", SMOOTH, 60, (250, 250, 261, 263), 72975),
-        (CURVES, "v", CLEAR, 24, (253, 254, 260, 259), 11737),
-        (CURVES, "q", FITTED, 250, (231, 231, 276, 281), 1377000),
-        (CROSSED, "q", FITTED, 500, (206, 206, 316, 306), 5908095),
-    ],
+    "text, size, box, darkness",
+    # A bar that runs the other way than the one that it crosses, and bars that run the same way.
+    [("s", 250, (231, 231, 286, 281), 1306620), ("q", 500, (206, 206, 316, 306), 5908095)],
 )
-def test_overlapping_parts_leave_holes_up_to_400_samples(fonts, family, text, hint, size, box, darkness):
-    assert ink(fonts, family, text, 0, hint, size, middle=(0.12, 0.1)) == (box, darkness)
+def test_crossing_bars(fonts, text, size, box, darkness):
+    assert ink(fonts, CROSSED, text, 0, FITTED, size, middle=(0.12, 0.1)) == (box, darkness)
