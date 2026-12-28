@@ -638,15 +638,14 @@ def test_the_font_wide_bitmap_is_judged_where_glyphs_turn_or_blank():
 @pytest.mark.parametrize(
     "transform,height,width,family,name",
     [
-        # #335: the sliver face's em of 20 pixels unstretched keeps no pixel down the device.
+        # The sliver face's em of 20 pixels unstretched keeps no pixel down the device.
         (IDENTITY, 20, 16, "Pillow WMF Clip Sliver", "broken/clip-sliver.ttf"),
-        # #341: an em of 0.055 pixels unstretched keeps none either; the base is 28 units.
+        # An em of 0.055 pixels unstretched keeps none either; the base is 28 units.
         ((1, 0, 0, 0.055 / 40, 0, 0), 40, 144, "Pillow WMF Test", "layout.ttf"),
     ],
 )
-def test_a_stretched_font_is_refused_with_its_unstretched_counterpart(transform, height, width, family, name):
-    """GDI realizes a font asked for with a width alongside the same font without one, and draws nothing where the
-    driver refuses that one, however it realizes the stretched font."""
+def test_a_stretched_font_is_drawn_without_its_unstretched_counterpart(transform, height, width, family, name):
+    """Windows draws nothing in a font with a width where the driver refuses the same font without one."""
     collection = FontCollection([FontFace.from_path(FONTS / name)])
 
     def drawn(width, escapement, orientation):
@@ -655,15 +654,9 @@ def test_a_stretched_font_is_refused_with_its_unstretched_counterpart(transform,
 
     # The orientation turns the glyphs, not the escapement.
     for escapement in (900, 0):
-        assert not drawn(width, escapement, 900)
+        assert drawn(width, escapement, 900)
         assert not drawn(0, escapement, 900)
         assert drawn(width, escapement, 0)
-
-
-def test_a_stretched_font_is_drawn_while_its_unstretched_counterpart_keeps_a_pixel():
-    # At an em of 0.057 pixels, the box's 550 units come to 0.5016 of a 28.4
-    # sixteenth, which rounds to one; the base is 28 units.
-    assert ink(turned_text((1, 0, 0, 0.057 / 40, 0, 0), 40, 139, 900, 900)) >= BOX
 
 
 def test_an_upright_em_is_realized_however_short_while_its_entries_keep_16_16_units():

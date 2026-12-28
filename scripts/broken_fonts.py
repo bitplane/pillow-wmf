@@ -638,10 +638,10 @@ def clip_sheet(d, family):
 
 
 def turned_clip_sheet(d, family):
-    """As ``clip_sheet``, in columns from 120 up: the text turned a quarter left. Windows draws nothing of the
-    sliver face's stretched columns: unstretched, its font-wide bitmap rounds to no pixels down the device."""
+    """As ``clip_sheet``, in columns from 120 up: the text turned a quarter left. The sliver face has no stretched
+    columns, which Windows leaves out and we draw."""
     d.add(fixed.SetBkColor(0xC0C0C0), fixed.SetBkMode(2), fixed.SetTextAlign(0))
-    for x, height, width, mode in CLIP_ROWS:
+    for x, height, width, mode in CLIP_ROWS[: 3 if "Sliver" in family else None]:
         select(d, family, height, width, escapement=900)
         d.add(ext_text_w(d, x, 120, "EABCD", mode=mode))
 

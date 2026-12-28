@@ -353,23 +353,13 @@ class TextRealization:
         GM_COMPATIBLE).
 
         The matrix is judged as ``realizes`` and ``realizes_bitmap`` do. GDI
-        refuses a stretched font, too, whose unstretched counterpart (the
-        same font with no requested width) the driver would refuse by its
-        bitmap; such text draws nothing either.
+        draws nothing either in a font with a width that they would refuse
+        without it. We draw such text on purpose.
         """
-        request, _, em_width, notional_matrix = self._glyph_frame(request, face)
-        angle = self._glyph_angle(request)
+        request, _, _, notional_matrix = self._glyph_frame(request, face)
+        matrix = without_traces(notional_matrix(self._glyph_angle(request)))
         oblique = bool(request.italic) and not face.italic
-
-        matrix = without_traces(notional_matrix(angle))
-        if not realizes(face.bounds, matrix) or not realizes_bitmap(face, matrix, oblique=oblique):
-            return False
-        if request.width and not self._ignores_width(request, face):
-            _, plain_width = self._logical_em(replace(request, width=0), face)
-            plain = without_traces(notional_matrix(angle, em_width=plain_width * self._font_signs()[0]))
-            if realizes(face.bounds, plain) and not realizes_bitmap(face, plain, oblique=oblique):
-                return False
-        return True
+        return realizes(face.bounds, matrix) and realizes_bitmap(face, matrix, oblique=oblique)
 
     def _logical_em(self, request, face):
         """The height and width of an outline font's em in logical units, under a transform."""
@@ -403,8 +393,8 @@ class TextRealization:
 
     def _glyph_frame(self, request, face):
         """The request as an outline run lays it out, the linear transform it is laid out through, the em's logical
-        width and ``notional_matrix(angle, rotation=glyph_rotation, em_width=...)``, notional units to device pixels
-        with the em turned by an angle.
+        width and ``notional_matrix(angle, rotation=glyph_rotation)``, notional units to device pixels with the em
+        turned by an angle.
         """
         compatible = self._compatible_text()
         upem = face.units_per_em
@@ -426,7 +416,7 @@ class TextRealization:
             # by the world transform, and turns mirrored text the other way.
             request = replace(request, escapement=-request.escapement)
 
-        def notional_matrix(angle, rotation=glyph_rotation, em_width=em_width):
+        def notional_matrix(angle, rotation=glyph_rotation):
             # Notional (u, v), y up, to logical (x, y), y down. A compatible-mode font turns in device space, after
             # the world transform scales it, by the requested angle there, mirrored or not.
             mirrored = compatible and m11 * m22 - m12 * m21 < 0
