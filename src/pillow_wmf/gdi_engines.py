@@ -123,13 +123,13 @@ def hebrew(strike, shaper, text):
     For a face that doesn't place points the engine substitutes nothing, and moves the one that belongs to a letter to
     its middle, where it has no width. Without any layout it takes the presentation forms of letters with points too.
     There a dagesh, holam, rafe or dot of a shin that is in one of the font's forms stands beside a letter that has no
-    form with it, and the point after it is a first one as well.
+    form with it, and the point after it moves to its middle, but is a cluster of its own.
     """
     placed = shaper and shaper.substitutions and shaper.positions
     text, coded = ordered_points(text), not strike.face.outline
     forms = {} if shaper else _forms(strike, text)
     beside = () if shaper else _INSIDE if coded else _beside(strike)
-    shown, letter, points = [], False, ""
+    shown, letter, inside, points, centred = [], False, False, "", set()
     for at, character in enumerate(text):
         joined = letter and is_point(character)
         if placed and is_point(character):
@@ -139,13 +139,15 @@ def hebrew(strike, shaper, text):
                 shown.append(Shown(" ", at))
             shown.append(Shown(character, at, True))
             continue
-        points = ""
-        inside = character in beside and (joined or text[at - 1 : at + 1] != _RAFE_DAGESH)
+        points, after = "", inside
+        inside = at not in forms and character in beside and (joined or text[at - 1 : at + 1] != _RAFE_DAGESH)
+        if joined and not inside:
+            centred.add(at)
         letter = at in forms or inside or "\u05d0" <= character <= "\u05ea"
         if coded and at not in forms:
             # The dots of shin turn into a dagesh before one, and holam into the character after it.
             character = "\u05bc" if text[at : at + 2] in _DOT_DAGESH else character.replace("\u05b9", "\u05ba")
-        shown.append(Shown(character, at, joined))
+        shown.append(Shown(character, at, joined and not after))
     entries = []
     for at, entry in enumerate(_entries(strike.cmap, shaper, shown)):
         if at in forms:
@@ -162,8 +164,7 @@ def hebrew(strike, shaper, text):
     if shaper is None or not shaper.positions:
         width = 0
         for glyph in glyphs:
-            point = shown[glyph.cluster]
-            if point.joined and point.character not in beside:
+            if glyph.cluster in centred:
                 glyph.advances, glyph.right = False, int((width - strike.width(glyph.glyph)) / 2)
             else:
                 width = strike.width(glyph.glyph)
