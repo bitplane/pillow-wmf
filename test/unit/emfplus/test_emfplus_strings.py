@@ -364,6 +364,9 @@ def test_upright_marks_without_anchors_stand_in_the_cell_of_their_base(hint):
     assert reasons == more == []
     assert spans(marked, axis=1)[-1] == spans(alone, axis=1)[-1]
     assert ImageChops.difference(marked, alone).getbbox()[3] <= spans(alone, axis=1)[0][1]
+    # GDI+ leaves it out of text that reads from right to left.
+    alone, marked = (upright_marks(f"\u202e\u30ad{mark}\u202c\u05d0", family, hint)[0] for mark in ("", "\u3099"))
+    assert marked != alone
 
 
 def vert_fonts(*names):
@@ -651,7 +654,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 77
+    assert len(files) == 76
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -1111,11 +1114,10 @@ def test_control_characters():
 
 
 def test_marks_on_dashes_and_joiners():
-    """GDI+ hands these characters to Line Services as runs of their own, and a mark on one draws nothing."""
-    face = FontFace.from_path(FONTS / "controls.ttf")
-    for text in ("A\u2013\u0301B\nA", "A\u200c\u0323B\nA", "A\u00a0\u0323B\nA"):
-        image, reasons = playing(FontCollection([face]), text, (10, 10, 100, 60), family=face.family, **PLAIN)
-        assert reasons == [] and ink(image) is None
+    """The mark is all that is added to the text. GDI+ draws nothing of it."""
+    image = lambda text: marked(f"{text}B\nA", font="controls.ttf", em=20.0, rect=(10, 10, 100, 60))  # noqa: E731
+    for text, mark, box in (("A\u2013", "\u0301", (25, 12, 27, 16)), ("A\u00a0", "\u0323", (26, 29, 27, 31))):
+        assert ImageChops.difference(image(text), image(text + mark)).getbbox() == box
 
 
 def test_points_without_a_letter():

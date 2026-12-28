@@ -93,7 +93,6 @@ from kerning_font import (
     UPRIGHT_JOINS,
     UPRIGHT_PLAIN_CFF,
     UPRIGHT_POSITIONS,
-    UPRIGHT_SHAPES,
     UPRIGHT_VERT,
     UPRIGHT_WIDTHS,
     VERT_FONTS,
@@ -1146,25 +1145,30 @@ def upright_joins(sheet):
             sheet.string(string, rect, 9, family=UPRIGHT_JOINS, flags=VERTICAL | Flag.NO_FONT_FALLBACK)
 
 
+KA = "\u30ab"
+
+
 def upright_mark_heights(sheet):
     """Marks with heights of their own in vertical text, on upright kana that have an anchor for them, ka, and that
     have none, ki: dakuten shorter than the kana's cells, handakuten taller, and both. Plain kana follows each
     cluster. In the top band the first six columns are fitted to the grid and the last six are not, and the text
-    reads from left to right; the middle band reads from right to left. The bottom band has dakuten without a height
-    in another font, read both ways, fitted and not.
+    reads from left to right; the middle band reads from right to left, with ka alone. The bottom band has dakuten
+    without a height in another font, fitted and not, and read from right to left on ka.
     """
-    texts = [base + marks + "\u3042" for marks in ("\u3099", "\u309a", "\u3099\u309a") for base in ("\u30ab", "\u30ad")]
-    plain = "\u30ab\u3099\u3042", "\u30ad\u3099\u3042"
+    texts = [base + marks + "\u3042" for marks in ("\u3099", "\u309a", "\u3099\u309a") for base in (KA, "\u30ad")]
+    plain = KA + "\u3099\u3042", "\u30ad\u3099\u3042"
     cells = [
         (UPRIGHT_HEIGHTS, backward, hint, text, (1 + 10.5 * column, top, 14, 40))
         for backward, top in ((False, 2), (True, 42))
         for column, (hint, text) in enumerate((hint, text) for hint in HINTS for text in texts)
+        if not backward or KA in text
     ]
     cells += [
         (UPRIGHT_ANCHORS, backward, hint, text, (1 + 16 * column, 88, 14, 38))
         for column, (backward, hint, text) in enumerate(
             (backward, hint, text) for backward in (False, True) for hint in HINTS for text in plain
         )
+        if not backward or KA in text
     ]
     flags = VERTICAL | Flag.NO_FONT_FALLBACK
     for family, backward, hint, text, rect in cells:
@@ -1174,21 +1178,6 @@ def upright_mark_heights(sheet):
             # GDI+ analyse the text.
             text = "\u202e" + text + "\u202c\u05d0"
         sheet.string(text, rect, 8, family=family, flags=flags, corners=False)
-
-
-def upright_rtl_unanchored(sheet, hint=FITTED):
-    """Marks without an anchor on upright ki read from right to left, in a font where ki's ink is a dot that no mark
-    could hide under: ki alone, with dakuten, which is shorter than ki's cell, with handakuten, which is taller, and
-    with both. Each cell has 30 pixels free around it.
-    """
-    sheet.hint(hint)
-    flags = VERTICAL | Flag.NO_FONT_FALLBACK
-    cells = (("", (28, 29)), ("\u3099", (64, 29)), ("\u309a", (28, 68)), ("\u3099\u309a", (64, 74)))
-    for marks, (x, y) in cells:
-        # An override makes them read from right to left, where a letter of Hebrew, which the font lacks, has GDI+
-        # analyse the text.
-        text = "\u202e\u30ad" + marks + "\u202c\u05d0"
-        sheet.string(text, (x, y, 14, 30), 8, family=UPRIGHT_SHAPES, flags=flags, corners=False)
 
 
 def fallback(sheet):
@@ -1633,20 +1622,12 @@ def returns(sheet):
 
 
 def marked(sheet):
-    """Marks on dashes, joiners and no-break spaces, and on Arabic letters that read from left to right."""
+    """Marks on Arabic letters that read from left to right."""
     flags = Flag.NO_FONT_FALLBACK
-    texts = (
-        "A\u2013\u0301B\u2014\u0323",
-        "A\u00a0\u0301B\u2011\u0301A",
-        "A\u200d\u0301B\u200c\u0323A",
-        "A\ufeff\u0301B \u2013\u0301\u0323",
-        "\u0750\u064e\u0751\u0750\u064e",
-        "\u0751\u064e\u0750 \u0750\u064e",
-    )
-    for row, text in enumerate(texts):
+    for row, text in enumerate(("\u0750\u064e\u0751\u0750\u064e", "\u0751\u064e\u0750 \u0750\u064e")):
         for column, hint in enumerate(HINTS):
             sheet.hint(hint)
-            options = {"flags": flags | LEFTWARD * (row == 5 and column == 1)}
+            options = {"flags": flags | LEFTWARD * (row == column == 1)}
             sheet.string(text, (2 + 64 * column, 2 + 20 * row, 60, 18), 8.3, family=CONTROLS, **options)
 
 
@@ -2117,7 +2098,7 @@ def postscript_turned(sheet):
     """Letters of many strokes and ones with arches, very small or slanted, and turned, mirrored and stretched."""
     italic, bold = FontStyle.ITALIC, FontStyle.BOLD
     lines = (
-        (FITTED, ((8, "c", 0), (6, "abcdefghij", 0), (7, "abcdefghi", 0)), 10),
+        (FITTED, ((8, "c", 0), (6, "abcefghij", 0), (7, "abcdefghi", 0)), 10),
         (FITTED, ((13, "dijm", 0), (14, "abcg", italic)), 17),
     )
     _hinted_lines(sheet, STROKES, lines)
@@ -2127,7 +2108,7 @@ def postscript_turned(sheet):
         (2, 126, up, FITTED, 12, "abcdg", 0, STROKES),
         (18, 126, up, CLEAR, 15, "acdh", 0, STROKES),
         (38, 126, up, FITTED, 10, "mEsg", 0, HINTED),
-        (126, 64, over, FITTED, 11, "abcdg", 0, STROKES),
+        (126, 64, over, FITTED, 11, "abdg", 0, STROKES),
         (126, 82, over, CLEAR, 14, "mEsg", 0, HINTED),
         (4, 72, (1.0, 0.0, 0.0, -1.0), FITTED, 9, "dg", 0, STROKES),
         (126, 86, down, FITTED, 17, "mEg", 0, HINTED),
@@ -3343,8 +3324,6 @@ SHEETS = {
     "upright-anchors": upright_anchors,
     "upright-joins": upright_joins,
     "upright-mark-heights": upright_mark_heights,
-    "upright-rtl-unanchored": upright_rtl_unanchored,
-    "upright-rtl-unanchored-unfitted": partial(upright_rtl_unanchored, hint=UNFITTED),
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,

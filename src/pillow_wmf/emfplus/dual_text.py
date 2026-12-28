@@ -201,7 +201,7 @@ class Texts(Strokes):
             if string and realization.source is None:
                 points = [item.stage.matrix.mapper()(*point) for point in points]
             if string:
-                run = _Written(item.every, item.characters, item.clusters)
+                run = _Written(item.glyphs, item.characters, item.clusters)
             elif record.options & DriverStringOption.CMAP_LOOKUP:
                 run = _Written(item.glyphs, characters[: len(item.glyphs)], range(len(item.glyphs)))
                 characters = characters[len(item.glyphs) :]
@@ -229,8 +229,6 @@ class Texts(Strokes):
                 shapes = self._run(item, realization, run, points, cells, string, family, color, mode, within, shapes)
                 shapes &= inked
             if shapes:
-                if string:  # GDI+ leaves out some marks.
-                    shapes = {place for place, at in enumerate(item.shown) if at in shapes}
                 self._glyph_shapes(item, realization, shapes, shown, mode, within)
 
     def _square(self) -> bool:

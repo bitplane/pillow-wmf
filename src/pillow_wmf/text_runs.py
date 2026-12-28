@@ -557,18 +557,12 @@ class TextRuns(TextRealization):
 
     def _letters(self, run, font, stand_ins):
         """The font and glyph index that draw each letter of a run; ``font`` draws those that ``stand_ins`` don't."""
-        face = run.face
-        if run.glyph_indices is None:
-            letters = [
-                stand_ins.get(character) or (font, character_glyph(face, character, self.fonts.missing_glyph))
-                for character in run.characters
-            ]
-        else:
-            letters = [(font, index) for index in run.glyph_indices]
-        for drawn, index in letters:
-            if drawn is font:
-                face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
-        return letters
+        if run.glyph_indices is not None:
+            return [(font, index) for index in run.glyph_indices]
+        return [
+            stand_ins.get(character) or (font, character_glyph(run.face, character, self.fonts.missing_glyph))
+            for character in run.characters
+        ]
 
     def _letter_spaces(self, run, font, letters, stand_ins, extra, scale):
         """The 28.4 lengths that character extra and justification add after each letter."""
@@ -605,9 +599,7 @@ class TextRuns(TextRealization):
             if id(stand_in) not in fonts:
                 framed, _, _, notional_matrix = self._glyph_frame(asked, stand_in)
                 fonts[id(stand_in)] = self._transformed_font(framed, stand_in, notional_matrix)
-            index = stand_in.cmap[ord(character)]
-            stand_in.check_outline(index)
-            letters[character] = fonts[id(stand_in)], index
+            letters[character] = fonts[id(stand_in)], stand_in.cmap[ord(character)]
         return letters
 
     def _transformed_font(self, request, face, notional_matrix):

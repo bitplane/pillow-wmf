@@ -86,7 +86,6 @@ UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
 UPRIGHT_JOINS = "Pillow WMF Upright Joins"
 UPRIGHT_VERT = "Pillow WMF Upright Vert"
 UPRIGHT_HEIGHTS, UPRIGHT_WIDTHS = "Pillow WMF Upright Mark Heights", "Pillow WMF Upright Widths"
-UPRIGHT_SHAPES = "Pillow WMF Upright Mark Shapes"
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL, HANGUL_MORE = "Pillow WMF Hangul", "Pillow WMF Hangul More"
 # The files and families that a family links to, in order.
@@ -612,13 +611,6 @@ table GDEF {
 } GDEF;
 """
 )
-# The same with ki's ink a dot that no mark could hide under, and marks whose ink is wide: a bar and a square.
-SHAPES_GLYPHS = HEIGHTS_GLYPHS | {
-    "dakuten": (0x3099, 0, (-900, 700, -100, 900)),
-    "handakuten": (0x309A, 0, (-700, 100, -300, 500)),
-    "ki": (0x30AD, 1000, (440, 260, 560, 380)),
-}
-SHAPES_CELLS = HEIGHTS_CELLS | {"handakuten": (1300, 220), "ki": (1000, 400)}
 # Glyphs with the Hangul syllable's ink and cell: an ideograph and kana of its advance, and syllables an em and more
 # wide.
 WIDTHS_GLYPHS = UPRIGHT_GLYPHS | {
@@ -1407,11 +1399,6 @@ def upright_heights_font_bytes():
     return font_bytes(UPRIGHT_HEIGHTS, HEIGHTS_GLYPHS, HEIGHTS_FEATURES, **options)
 
 
-def upright_shapes_font_bytes():
-    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": SHAPES_CELLS}
-    return font_bytes(UPRIGHT_SHAPES, SHAPES_GLYPHS, HEIGHTS_FEATURES, **options)
-
-
 def upright_widths_font_bytes():
     options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": WIDTHS_CELLS}
     return font_bytes(UPRIGHT_WIDTHS, WIDTHS_GLYPHS, UPRIGHT_FEATURES, **options)
@@ -1810,7 +1797,6 @@ FILES = {
     "upright-vert.ttf": upright_vert_font_bytes,
     "upright-mark-heights.ttf": upright_heights_font_bytes,
     "upright-widths.ttf": upright_widths_font_bytes,
-    "upright-mark-shapes.ttf": upright_shapes_font_bytes,
     **{name: partial(vert_font_bytes, name) for name in VERT_FONTS},
     "kerning-whole.ttf": whole_font_bytes,
     "spaces.ttf": spaces_font_bytes,

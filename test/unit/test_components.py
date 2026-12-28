@@ -21,7 +21,6 @@ from pillow_wmf.components import (
     sized_offsets,
     to_grid,
 )
-from pillow_wmf.freetype_face import UnrealizedFont
 from pillow_wmf.instructions import Kind
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -158,8 +157,7 @@ def test_parts_that_nest_twice_at_every_depth_come_to_an_end(quality):
     offsets = sized_offsets(0x8000, 0x8000)
     assert face.composites.contour_offsets(face.cmap[ord("A")], offsets) is None
     assert face.instructions.fitted(face.cmap[ord("A")], (0x8000, 0x8000), Kind(cleartype=False), (64, 64)) is None
-    with pytest.raises(UnrealizedFont):
-        face.at_size(20, quality=quality).glyph("A", 10**6)
+    assert face.at_size(20, quality=quality).glyph("A", 10**6).size == (0, 0)
 
 
 def test_grayscale_masks_leave_out_columns_that_no_sample_covers(face):

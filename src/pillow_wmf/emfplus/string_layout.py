@@ -275,7 +275,7 @@ class Line(Layout):
     def _placed(self, glyphs: tuple[int, ...], points: Sequence[PointF], first: int) -> Drawn:
         placed = self.font.text.placed(glyphs, points)
         placed.characters, placed.clusters = self.letters[first : first + len(glyphs)], range(len(glyphs))
-        placed.every, placed.shown, placed.track = glyphs, range(len(glyphs)), points
+        placed.track = points
         return placed
 
     def _nominal(self, format: StringFormat) -> list[Drawn]:

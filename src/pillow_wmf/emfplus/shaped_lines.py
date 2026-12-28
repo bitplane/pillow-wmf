@@ -88,8 +88,6 @@ class _Shaped:
     soft: dict[int, tuple[int, int]]
     # Where GDI+ shapes a text in parts: between runs and beside special characters.
     edges: list[int]
-    # Whether a mark is on such an edge.
-    broken: bool
 
     def run_at(self, at: int) -> _Run:
         """The run that a character is in."""
@@ -241,8 +239,8 @@ class ShapedLines(Layout):
             # One that belongs to the character before it is nothing special.
             if found.start() not in joined:
                 edges.update(found.span())
-        # A glyph cannot belong to two runs of Line Services: with a mark on one of these GDI+ draws nothing.
-        broken = not edges.isdisjoint(joined)
+        # GDI+ draws nothing of a text with a mark on one of these. We draw it on purpose, the two in one part.
+        edges -= joined
         # A soft hyphen has neither width nor ink, unless a line ends after it.
         for at, character in enumerate(text):
             if character == "\u00ad" and at not in joined and at + 1 not in joined:
@@ -262,7 +260,6 @@ class ShapedLines(Layout):
             kerned=kerned,
             soft=soft,
             edges=sorted(edges),
-            broken=broken,
         )
         for start, end in self.hidden.items():
             empty.update(range(clusters[start], result.before(end)))
