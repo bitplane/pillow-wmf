@@ -22,15 +22,6 @@ from .outline_scan import (
 from .postscript_scan import ScanRules
 
 
-def _mirror(stage, parts, scale, offsets) -> None:
-    """Put the points of mirrored parts where ``mirrored_place`` has them."""
-    for number, (part, points) in parts.items():
-        if part.mirrored:
-            left = offsets[number][2]
-            places = (part.mirrored_place(*scale.scale(*point)) + left for point in points)
-            stage[number] = [(x, y, on) for x, (_, y, on) in zip(places, stage[number], strict=True)]
-
-
 @dataclass
 class OutlineFont:
     """A face's outlines through a matrix from notional units to the device, and the scan of them.
@@ -159,6 +150,10 @@ class OutlineFont:
         """An outline as the font's instructions fit it, between the two steps of its scaling."""
         return contours
 
+    def _turned_origin(self, index, scale) -> int:
+        """Where a glyph's origin is across its scaled outline, if they are turned before the glyph moves there."""
+        return 0
+
     # Outlines
 
     def _ft_face(self):
@@ -180,20 +175,18 @@ class OutlineFont:
         return index, face.glyph.outline
 
     def _device_contours(self, index, *, arcs=False, bold=None):
-        """The glyph drawn, its contours of (point, on-curve) pairs in 26.6 device units, and whether they keep
-        the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned. ``bold`` says whether
-        simulated bold moves the points, which it does unless it widens the bitmap.
+        """The glyph drawn and its contours of (point, on-curve) pairs in 26.6 device units. With ``arcs`` they are to
+        be filled as an outline, not scanned. ``bold`` says whether simulated bold moves the points, which it does
+        unless it widens the bitmap.
         """
         with self._lock:
             index, outline = self._loaded_outline(index)
             scale = self._glyph_scaler(index)
             if scale is None or not outline.n_contours:
-                return index, [], True
+                return index, []
             offsets = self._component_offsets(index, scale)
-            raw, parts = design_contours(self._ft_face(), index, self.composites, offsets, 64 if arcs else self.pieces)
+            raw = design_contours(self._ft_face(), index, self.composites, offsets, 64 if arcs else self.pieces)
         stage = offset_contours(raw, scale, offsets)
-        if scale.fitted and not arcs:
-            _mirror(stage, parts, scale, offsets)
         if not arcs:
             stage = self._instructed(index, scale, stage)
         if bold is None:
@@ -201,21 +194,21 @@ class OutlineFont:
             bold = self.embolden and (arcs or not self._smeared())
         if bold:
             stage = self._bolder(stage)
-        mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
+        if origin := self._turned_origin(index, scale):
+            left, top = scale.place(origin, 0)
+            mapped = [[scale.place(x + origin, y) + (on,) for x, y, on in contour] for contour in stage]
+            mapped = [[((x - left, y - top), on) for x, y, on in contour] for contour in mapped]
+        else:
+            mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
         if self._sideways(index):
             right, down = (half_away(64 * Fraction(pixels)) for pixels in self._shift(index))
             mapped = [[((x + right, y + down), on) for (x, y), on in contour] for contour in mapped]
-        return index, mapped, self._closed()
-
-    def _closed(self) -> bool:
-        """Whether outlines keep the font's orientation on the device, which a mirroring matrix reverses."""
-        a, b, c, d = (Fraction(value) for value in self.matrix)
-        return a * d - b * c < 0
+        return index, mapped
 
     def _scan_contours(self, index, rows=None, *, gray=False):
         """What ``_device_contours`` gives, with the contours as ``scan_contours`` has them."""
-        index, contours, closed = self._device_contours(index)
-        return index, scan_contours(contours, rows, gray=gray), closed
+        index, contours = self._device_contours(index)
+        return index, scan_contours(contours, rows, gray=gray)
 
     def _component_offsets(self, index, scale):
         """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
@@ -230,7 +223,7 @@ class OutlineFont:
 
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
-        index, contours, closed = self._scan_contours(index)
+        index, contours = self._scan_contours(index)
         if not contours:
             return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
@@ -242,5 +235,5 @@ class OutlineFont:
             contours = contours.moved(1)
         control = self._dropout_control(index)
         room = tuple(map(sum, zip(*(step for step, _ in self._smears(index)), strict=True))) or (0, 0)
-        pixels = scan_outline(contours, closed=closed, oriented=not self.postscript, room=room, **control)
+        pixels = scan_outline(contours, room=room, **control)
         return pixel_mask(self._finished(pixels, index), index, max_pixels)

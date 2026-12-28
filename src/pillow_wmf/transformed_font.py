@@ -4,7 +4,6 @@ The matrix is the logical em size, the glyph orientation and the
 world-to-device transform together.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import pairwise
@@ -29,8 +28,6 @@ from .font_scaler import (
     scaler,
     whole_em,
 )
-from .freetype_face import FREETYPE, Face, hinting_target, load_placed
-from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, PendingMask, cleartype_end, cleartype_start
 from .instructions import FontPrograms, Kind
 from .mapping import rounded
@@ -40,7 +37,6 @@ from .outline_scan import (
     arc_commands,
     arc_polygon,
     bold_strength,
-    raw_contours,
     rounded_over,
     sampled_bold,
     smoothed_mask,
@@ -197,15 +193,14 @@ class TransformedFont(OutlineFont):
     stem_hints: object = None
     # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
     cleartype_rows: int = 1
+    # Whether instructions fit ClearType ink.
+    fits_cleartype: bool = True
     # Whether the face asks for whole pixels per em; see ``ScaledWidths``.
     whole_pixels: bool = False
     # Whether text along the rows has the widths of text without smoothing.
     compatible_widths: bool = False
-    # ``FontFace.answered`` of a face with instructions, which then fit the glyphs of gray text; otherwise None.
-    programs: Callable | None = field(default=None, repr=False, compare=False)
-    # What fits them in ClearType text.
+    # What fits the glyphs, for a TrueType face.
     instructions: FontPrograms | None = field(default=None, repr=False, compare=False)
-    _fitted: dict = field(default_factory=dict, repr=False, compare=False)
     _frame: object = field(default=None, repr=False)
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
@@ -277,7 +272,7 @@ class TransformedFont(OutlineFont):
         """The glyph's contours as path figures from its origin, in 28.4: (start, commands, closed) each."""
         if self.blank:
             return ()
-        _, contours, _ = self._device_contours(index, arcs=True)
+        _, contours = self._device_contours(index, arcs=True)
         return tuple((*figure, True) for figure in map(arc_commands, contours) if figure is not None)
 
     def _device_matrix(self):
@@ -341,7 +336,7 @@ class TransformedFont(OutlineFont):
             through, shift = self.turned.matrix(through), self._shift(index)
             corner = self.turned.descent, self.turned.ascent
         a, b, c, d = map(Fraction, through)
-        samples, closed = GRAY_SAMPLES if self.smoothing else 1, a * d - b * c < 0
+        samples = GRAY_SAMPLES if self.smoothing else 1
         with self._lock:
             index, outline = self._loaded_outline(index)
             if not a or not d:
@@ -361,13 +356,13 @@ class TransformedFont(OutlineFont):
                     slope=b if a > 0 else -b,
                 )
             contours = postscript_contours(outline, through, self.units_per_em, samples, shift=shift)
-            return index, contours, closed
+            return index, contours
 
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
         gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
-        index, contours, closed = self._scan_contours(index, None if gray else rows, gray=gray)
+        index, contours = self._scan_contours(index, None if gray else rows, gray=gray)
         empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing=self.smoothing)
         if not contours:
             return empty
@@ -384,7 +379,7 @@ class TransformedFont(OutlineFont):
 
         def draw():
             with self._lock:
-                return self._sampled_mask(index, contours, closed, xs, ys, bold, repeats)
+                return self._sampled_mask(index, contours, xs, ys, bold, repeats)
 
         return Glyph.pending(
             PendingMask(draw, most, 64 * len(xs)),
@@ -394,7 +389,7 @@ class TransformedFont(OutlineFont):
             smoothing=self.smoothing,
         )
 
-    def _sampled_mask(self, index, contours, closed, xs, ys, bold, repeats):
+    def _sampled_mask(self, index, contours, xs, ys, bold, repeats):
         """The size, bearing and pixels of ``_sampled``'s glyph, whose ``contours`` have points at ``xs`` and ``ys``."""
         gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
@@ -411,8 +406,6 @@ class TransformedFont(OutlineFont):
         (width, height), (left, top), pixels = smoothed_mask(
             contours,
             self.smoothing,
-            closed=closed,
-            oriented=not self.postscript,
             **self._dropout_control(index),
             rows=rows,
             bold=bold,
@@ -517,7 +510,7 @@ class TransformedFont(OutlineFont):
 
     def _outline(self, index):
         """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
-        index, contours, _ = self._device_contours(index, arcs=True)
+        index, contours = self._device_contours(index, arcs=True)
         polygons = tuple(polygon for polygon in map(arc_polygon, contours) if polygon)
         points = [point for polygon in polygons for point in polygon]
         if not points:
@@ -540,7 +533,7 @@ class TransformedFont(OutlineFont):
         Past 32767 pixels the em wraps and turns the outline (see
         ``font_scaler``), but the font's box keeps the true scale.
         """
-        _, contours, _ = self._device_contours(index, arcs=True)
+        _, contours = self._device_contours(index, arcs=True)
         points = [point for contour in contours for point, _ in contour]
         if not points:
             return 0
@@ -580,26 +573,14 @@ class TransformedFont(OutlineFont):
         """The driver runs a font's instructions on the upright outline, whichever way the text runs, and turns what
         they make of it.
         """
-        if self.programs is None:
-            return contours
-        if self._cleartype():
-            fitted = self._fitted_for_cleartype(index, scale)
-            return contours if fitted is None else fitted
-        with self._lock:
-            try:
-                plain, fitted = self._fitted_contours(index, scale)
-            except (ft.FT_Exception, UnsupportedOperation):
-                return contours
+        fitted = None if self.instructions is None else self._fitted_contours(index, scale)
+        return contours if fitted is None else fitted
 
-        def place(own, before, after):
-            """FreeType rounds other than the driver: a point that stays, or moves by whole pixels, keeps the driver's
-            place."""
-            return after if (after - before) % 64 else own + after - before
-
-        return [
-            [(place(x, u, p), place(y, v, q), on) for (x, y, on), ((u, v), _), ((p, q), _) in zip(*points, strict=True)]
-            for points in zip(contours, plain, fitted, strict=True)
-        ]
+    def _turned_origin(self, index, scale) -> int:
+        # Fitted glyphs have it on the grid.
+        if not self._cleartype() or self.fits_cleartype or self.composites is None:
+            return 0
+        return scale.scale(self.composites.origin(index), 0)[0]
 
     def _stripes_along(self, index) -> bool:
         """Whether a glyph on its side has the parts of ClearType's pixels, in one row of samples, up its height."""
@@ -617,37 +598,25 @@ class TransformedFont(OutlineFont):
             "stretched": hypotenuse(fix(a), fix(c)) != hypotenuse(fix(b + a * lean), fix(d + c * lean)),
         }
 
-    def _fitted_for_cleartype(self, index, scale) -> list | None:
-        """The upright outline as instructions fit it for ClearType, None where they don't run."""
+    def _fitted_contours(self, index, scale) -> list | None:
+        """The upright outline as instructions fit it, None where they don't run."""
+        cleartype = self._cleartype()
+        if cleartype and not self.fits_cleartype:
+            return None
         kind = Kind(
-            compatible=self.compatible_widths and not self._glyph_matrix(index)[2],
+            cleartype=cleartype,
+            gray=self.smoothing == "gray",
+            compatible=cleartype and self.compatible_widths and not self._glyph_matrix(index)[2],
             vertical=self._stripes_along(index),
-            symmetric=self.cleartype_rows > 1,
-            grids=offset_grids(scale.turn, cleartype=True),
+            symmetric=cleartype and self.cleartype_rows > 1,
             **self._kind(index),
         )
-        fitted = self.instructions.fitted(index, scale.per_em, kind, bold=self.embolden)
+        grids = offset_grids(scale.turn, cleartype=cleartype)
+        fitted = self.instructions.fitted(index, scale.per_em, kind, grids, bold=self.embolden)
         if fitted is None:
             return None
         points = [(x, y, on) for (x, y), on in zip(fitted.points, fitted.on, strict=True)]
         return [points[start:end] for start, end in pairwise((0, *(end + 1 for end in fitted.ends)))]
-
-    def _fitted_contours(self, index, scale) -> list:
-        """The upright outline at the size of the scaler's first step, without and with instructions."""
-        kind, grids = self._kind(index), offset_grids(cleartype=False)
-        key = tuple(kind.values())
-        if key not in self._fitted:
-            data = self.programs(smoothing=self.smoothing, **kind)
-            with FREETYPE:
-                self._fitted[key] = Face.outlines(self.data, index=self.index) if data is None else Face.outlines(data)
-        face = self._fitted[key]
-        face.scale(*(half_away(Fraction(em * 64, self.units_per_em)) for em in scale.per_em))
-        flags = hinting_target(self.smoothing) | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-        outlines = []
-        for more in (ft.FT_LOAD_NO_HINTING, 0):
-            load_placed(face, index, flags | more, self.composites, grids, whole=self.whole_pixels)
-            outlines.append(list(raw_contours(face.glyph.outline)))
-        return outlines
 
     def _shift(self, index) -> tuple:
         """By the height of the glyph's cell above its baseline, and the font's descent across the run.
@@ -726,7 +695,7 @@ class TransformedFont(OutlineFont):
         The bitmap is that of the outline's points, those off its curves too, in samples, and then of the whole pixels
         around them. ClearType is placed by the exact corner and shift, rounded together.
         """
-        _, contours, _ = self._device_contours(index)
+        _, contours = self._device_contours(index)
         cleartype = self._cleartype()
         if cleartype:
             scales = CLEARTYPE_SAMPLES, self.cleartype_rows
@@ -1007,7 +976,7 @@ class TransformedFont(OutlineFont):
 
     def _columns(self, index: int) -> tuple[int, int]:
         """The columns of pixels whose centres an outline spans, before simulated bold: the first, and past the last."""
-        _, contours, _ = self._scan_contours(index)
+        _, contours = self._scan_contours(index)
         xs = [x for contour in contours for x, *_ in contour] or [0]
         if self._touched():
             return min(xs) // 64, -(-max(xs) // 64)

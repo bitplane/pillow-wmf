@@ -1,16 +1,12 @@
-"""Accents lie where GDI puts them, whether or not FreeType rounds their offsets across: that depends on its version."""
+"""Accents lie where GDI puts them."""
 
-from contextlib import contextmanager
-from ctypes import byref, c_uint
 from pathlib import Path
 
-import freetype as ft
 import pytest
 
 from pillow_wmf import FontFace
 from pillow_wmf.components import offset_grids
 from pillow_wmf.emfplus.glyphs import GlyphSource, Smoothing
-from pillow_wmf.freetype_face import FREETYPE
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -24,56 +20,12 @@ def kinds(load_script):
     return load_script("accent_font.py")["LETTERS"]
 
 
-@contextmanager
-def interpreter(version):
-    """Run instructions as an older FreeType did. The older interpreter rounds offsets across in any version."""
-    library, name = ft.get_handle(), (b"truetype", b"interpreter-version")
-    usual = c_uint()
-    with FREETYPE:
-        assert not ft.FT_Property_Get(library, *name, byref(usual))
-        assert not ft.FT_Property_Set(library, *name, byref(c_uint(version)))
-        try:
-            yield
-        finally:
-            ft.FT_Property_Set(library, *name, byref(usual))
-
-
-def drawn(name, characters, qualities, smoothings) -> dict:
-    """The letters through GDI and EMF+, at even and uneven sizes and at the one without instructions."""
-    face, glyphs = FontFace.from_path(FONTS / f"{name}.ttf"), {}
-    for quality in qualities:
-        for em, width in ((20, 0), (16, 0), (18, 0), (20, 9), (20, 8)):
-            font = face.at_size(em, width=width or None, quality=quality)
-            glyphs |= {(quality, em, width, letter): font.glyph(letter, MOST) for letter in characters}
-    for smoothing in smoothings:
-        for em in (20, 16, 18, 19.6):
-            scale = round(em * 0x10000)
-            source = GlyphSource.create(face, (scale, 0, 0, scale), em, smoothing=smoothing)
-            glyphs |= {
-                (smoothing, em, letter): source.mask(face.cmap[ord(letter)], 0, 0, MOST) for letter in characters
-            }
-    return {key: (glyph.size, glyph.bearing, glyph.pixels) for key, glyph in glyphs.items()}
-
-
-def differing(wanted, found):
-    return [key for key in wanted if found[key] != wanted[key]]
-
-
-@pytest.mark.parametrize("name", NAMES)
-def test_unsmoothed_accents_are_the_same_where_freetype_rounds_across(kinds, name):
-    arguments = name, "".join(kinds.values()), (3,), (Smoothing.NONE,)
-    wanted = drawn(*arguments)
-    with interpreter(35):
-        found = drawn(*arguments)
-    assert differing(wanted, found) == []
-
-
 def places(kinds, name, kind, quality, em=20):
     """Where the origins of a kind's four accents are, in 64ths of a pixel."""
     face = FontFace.from_path(FONTS / f"{name}.ttf")
     font, found = face.at_size(em, quality=quality), []
     for letter in kinds[kind]:
-        font._load_placed(face.cmap[ord(letter)], font._target)
+        font._load_placed(face.cmap[ord(letter)])
         found.append(font.font.glyph.outline.points[4])
     return found
 
@@ -96,14 +48,13 @@ def test_accents_are_rounded_before_the_instructions_of_their_letter_run(kinds, 
 
 @pytest.mark.parametrize("letters", ["far", "far-whole"])
 def test_offsets_in_stretched_text_are_rounded_from_their_exact_place(kinds, letters):
-    """FreeType's instructions see a width of whole pixels, 17 to the em here, not the 17.4 that letters are drawn at."""
+    """The em is 17.4 pixels wide here, which is not a whole number."""
     face = FontFace.from_path(FONTS / "accent.ttf")
     font = face.realize(Font(height=-20, width=8, quality=5), (1, 1))
     places = []
     for letter in kinds[letters]:
-        font._load_placed(face.cmap[ord(letter)], font._target)
+        font._load_placed(face.cmap[ord(letter)])
         places.append(font.font.glyph.outline.points[4][0])
-    assert font.font.size.x_ppem == 17
     # The point is 178/64 across in the accent itself.
     assert [x - 178 for x in places] == [964, 968, 980, 984]
 

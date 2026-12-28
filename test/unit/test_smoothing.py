@@ -190,9 +190,9 @@ def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
     data = (FONTS / "layout.ttf").read_bytes()
     font = TransformedFont(data, 0, notional, 1000, 700, 200, {}, smoothing="cleartype", cleartype_rows=rows)
     glyph = font.glyph(2, 10000)
-    _, contours, closed = font._device_contours(2)
+    _, contours = font._device_contours(2)
     contours = scan_contours(contours, rows)
-    size, bearing, pixels = smoothed_mask(contours, "cleartype", closed=closed, dropout=True, rows=rows)
+    size, bearing, pixels = smoothed_mask(contours, "cleartype", dropout=True, rows=rows)
     assert (glyph.size, glyph.bearing, glyph.pixels, glyph.channels, glyph.smoothing) == (
         size,
         bearing,
@@ -216,15 +216,15 @@ def test_arcs_are_cut_into_lines_within_a_unit_of_them(size):
 
 def test_arcs_are_cut_where_they_turn():
     contour = turning_arcs([((0, 96), 1), ((96, -32), 0), ((192, 96), 1), ((192, 200), 0)])
-    assert contour[:5] == [(0, 96), (48, 32, 0), (96, 32), (144, 32, 0), (192, 96)]
-    # The second arc starts straight up, so it turns once.
-    assert contour[5:] == [(192, 148, 0), (144, 148), (96, 148, 0)]
+    # The scan starts with the arc that ends at the first point. That one starts straight up, so it turns once.
+    assert contour[:4] == [(192, 96), (192, 148, 0), (144, 148), (96, 148, 0)]
+    assert contour[4:] == [(0, 96), (48, 32, 0), (96, 32), (144, 32, 0)]
 
 
 def test_gray_smoothing_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample():
     # The arc turns a third of the way along, at 64 across and 66 2/3 down, or 267 quarters.
     contour = sampled_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)], 4, 4)
-    assert contour[:4] == [(0, 100), (32, Fraction(267, 4), 0), (64, Fraction(267, 4)), (128, Fraction(267, 4), 0)]
+    assert contour[1:5] == [(0, 100), (32, Fraction(267, 4), 0), (64, Fraction(267, 4)), (128, Fraction(267, 4), 0)]
 
 
 def test_cleartype_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample():
@@ -236,13 +236,13 @@ def test_cleartype_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample(
     assert (Fraction(1, 2), 1) in contour
     # The arc turns a third of the way along, at 66 2/3.
     contour = sampled_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)], 6, 1)
-    assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
+    assert contour[1:5] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
 
 
 def test_cleartype_halves_long_arcs():
     def scanned(length):
         contour = sampled_arcs([((0, 0), 1), ((501, 0), 0), ((501, length), 1)], 6, 1)
-        return [(6 * x, y) for x, y, *_ in contour]
+        return [(6 * x, y) for x, y, *_ in contour[1:] + contour[:1]]
 
     assert scanned(3200) == [(0, 0), (3006, 0), (3006, 3200)]
     # Halves of odd numbers, 2254.5 here and 800.5, are rounded to the left and down the page.
@@ -253,45 +253,44 @@ def test_the_points_added_to_an_outline_are_whole_units():
     # The midpoint is at 1.5 both ways, y down, and the arc turns at 66 2/3.
     assert (2, 1) in turning_arcs([((0, 64), 1), ((0, 1), 0), ((3, 2), 0), ((64, 64), 1)])
     contour = turning_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)])
-    assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
+    assert contour[1:5] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
     # An arc that turns halfway is cut from 1/2 to 5/2 across, at 1/2 down.
     contour = turning_arcs([((0, 1), 1), ((1, 0), 0), ((4, 1), 1)])
-    assert contour[:4] == [(0, 1), (1, 0, 0), (2, 0), (3, 0, 0)]
+    assert contour[1:5] == [(0, 1), (1, 0, 0), (2, 0), (3, 0, 0)]
 
 
 def test_a_centre_on_an_arc_is_on_its_hollow_side():
     # The middle of the arc, (96, 32), is the centre of the pixel (1, 0).
-    bowl = turning_arcs([((0, 0), 1), ((128, 0), 0), ((128, 128), 1), ((0, 128), 1)])
-    notch = turning_arcs([((0, 0), 1), ((128, 0), 1), ((128, 128), 1), ((128, 0), 0)])
-    for closed in (False, True):
-        assert scan_outline([bowl], closed=closed, dropout=False) == {(0, 0), (0, 1), (1, 1)}
-        assert scan_outline([notch], closed=closed, dropout=False) == {(1, 0)}
+    bowl = [((0, 0), 1), ((128, 0), 0), ((128, 128), 1), ((0, 128), 1)]
+    notch = [((0, 0), 1), ((128, 0), 1), ((128, 128), 1), ((128, 0), 0)]
+    for way in (1, -1):
+        assert scan_outline([turning_arcs(bowl[::way])], dropout=False) == {(0, 0), (0, 1), (1, 1)}
+        assert scan_outline([turning_arcs(notch[::way])], dropout=False) == {(1, 0)}
 
 
 def test_the_scan_rounds_large_arcs():
     # The first passes the centre of the pixel (1, 0) and the second that of (11, 10), both less than a 64th inside it.
     small = turning_arcs([((0, 0), 1), ((96, 0), 0), ((96, 33), 1), ((0, 33), 1)])
     large = turning_arcs([((0, 0), 1), ((737, 0), 0), ((737, 741), 1), ((0, 741), 1)])
-    assert (1, 0) not in scan_outline([small], closed=False, dropout=False)
-    assert (11, 10) in scan_outline([large], closed=False, dropout=False)
+    assert (1, 0) not in scan_outline([small], dropout=False)
+    assert (11, 10) in scan_outline([large], dropout=False)
 
 
-def test_a_centre_that_an_arc_touches_as_it_turns_is_on_the_edge():
+def test_a_centre_that_an_arc_touches_as_it_turns_is_covered():
     # The arc turns at (96, 32), the centre of the pixel (1, 0).
-    hill = turning_arcs([((0, 100), 1), ((96, -36), 0), ((192, 100), 1)])
-    row = {(column, 1) for column in range(3)}
-    assert scan_outline([hill], closed=True, dropout=False) == row | {(1, 0)}
-    assert scan_outline([hill], closed=False, dropout=False) == row
+    hill = [((0, 100), 1), ((96, -36), 0), ((192, 100), 1)]
+    for way in (1, -1):
+        assert scan_outline([turning_arcs(hill[::way])], dropout=False) == {(0, 1), (1, 1), (2, 1), (1, 0)}
 
 
 def test_dropout_control_can_leave_out_the_tips_of_a_glyph():
     # A bar a third of a pixel wide that crosses the centres of four rows and of no column, which another point does.
     bar, room = [[(40, 20), (60, 20), (60, 236), (40, 236)]], [(100, 100)]
-    assert scan_outline(bar, closed=True, points=room) == {(1, row) for row in range(4)}
-    assert scan_outline(bar, closed=True, stubs=False, points=room) == {(1, 1), (1, 2)}
+    assert scan_outline(bar, points=room) == {(1, row) for row in range(4)}
+    assert scan_outline(bar, stubs=False, points=room) == {(1, 1), (1, 2)}
 
 
 def test_points_off_the_curves_make_room_for_dropout_pixels():
     # The bar lies right of the first column's centre, which only a point further left brings into the bitmap.
     bar = [[(40, 20), (60, 20), (60, 236), (40, 236)]]
-    assert scan_outline(bar, closed=True, points=[(20, 100)]) == {(0, row) for row in range(4)}
+    assert scan_outline(bar, points=[(20, 100)]) == {(0, row) for row in range(4)}

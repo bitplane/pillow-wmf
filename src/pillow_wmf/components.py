@@ -2,8 +2,8 @@
 
 A composite glyph places each of its components by an offset, or by matching a
 point of the component to one of the glyph. FreeType adds an offset in the
-units it loads the glyph in, and rounds it to whole pixels only for hinted
-glyphs: see ``freetype_face.load_placed``. GDI's scaler scales the offset to
+units it loads the glyph in, and doesn't round it without instructions, which
+run in ``instructions`` instead: see ``freetype_face.load_placed``. GDI's scaler scales the offset to
 the grid that instructions see and, where the component asks for it with
 ROUND_XY_TO_GRID, rounds it to whole pixels there, with or without
 instructions. A matched point moves its component as far as the point it is
@@ -15,11 +15,6 @@ finished glyph there. GDI rounds the origin as it does an offset, each part's
 by itself, and moves the part along. It applies the scale of a part together
 with the size, where FreeType rounds in between.
 
-In smoothed text, letters' own instructions work from offsets that are rounded,
-to sixteenths of a pixel in ClearType, which FreeType has no way to do. So the
-font is copied with each such part in a glyph of its own, whose instructions
-round where it lies: see ``holding``.
-
 ``Composites`` reads the components and says where FreeType and GDI put each
 contour of a glyph that FreeType assembled.
 """
@@ -29,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import islice
-from math import floor, isqrt
+from math import isqrt
 
 from .font_scaler import fix_mul
 
@@ -39,6 +34,8 @@ INSTRUCTIONS, METRICS = 0x100, 0x200
 SCALED_OFFSET = 0x800
 # Deeper composites than FreeType loads.
 DEPTH = 32
+# More contours than an outline has numbers for.
+MOST_CONTOURS = 0x8000
 
 type Shift = tuple[int, int]
 # Where FreeType put something and where GDI puts it instead: (across, down) each.
@@ -89,17 +86,6 @@ class _Part:
         for xx, yx, xy, yy in self.transforms:
             x, y = Fraction(xx * x + xy * y) / 0x10000, Fraction(yx * x + yy * y) / 0x10000
         return x, y
-
-    @property
-    def mirrored(self) -> bool:
-        """Whether a part's scale mirrors it across."""
-        return self.exact(1, 0)[0] < 0
-
-    def mirrored_place(self, x: int, y: int) -> int:
-        """Where GDI has a point of a mirrored part across text that is turned or not smoothed, from where the size
-        alone puts it: it rounds that first, and then down after the part's scale. Windows was asked at 16, 20 and
-        27 pixels per em. Text of other sizes that is upright and smoothed is rounded once there, too."""
-        return floor(self.exact(x, y)[0])
 
     def rounded(self, x: int, y: int) -> tuple[int, int]:
         """Where FreeType puts a point, which it rounds after each scale."""
@@ -208,13 +194,6 @@ class Composites:
             lenders.append(borrowed[-1])
         return lenders
 
-    def instructed_origin(self, index: int) -> bool:
-        """Whether instructions run with a glyph's origin, which FreeType then rounds to a whole pixel."""
-        return any(
-            start < end
-            for start, end in (glyph_program(self._glyph(i)) for i in self._lenders(index) if 0 <= i < self.count)
-        )
-
     def origin(self, index: int) -> int:
         """Where a glyph's origin is across its outline, in font units."""
         index = self._lenders(index)[-1]
@@ -310,6 +289,8 @@ class Composites:
                     return None
                 moved = tuple(mine - its for mine, its in zip(parent, own, strict=True))
             segments += [part.moved(moved, not component.flags & ARGS_ARE_XY) for part in child]
+            if len(segments) >= MOST_CONTOURS:
+                return None
         return segments
 
 
@@ -360,19 +341,15 @@ def to_grid(value: int, step: int = WHOLE) -> int:
 class Placing:
     """Where FreeType and GDI put a component, as ``contour_offsets`` takes them.
 
-    ``scale`` gives where a point is for FreeType and for GDI, which round it to the steps ``applied`` and ``grids``.
+    ``scale`` gives where a point is for FreeType and for GDI, which rounds it to the steps ``grids``.
     """
 
     scale: Callable[[int, int], tuple[tuple[int, int], tuple[int, int]]]
-    applied: tuple[int, int]
     grids: tuple[int, int]
-    # The step that FreeType rounds a glyph's origin to.
-    origins: int = UNROUNDED
 
     def __call__(self, component: Component) -> Offset:
         applied, placed = self.scale(*component.offset())
         if component.flags & ROUND_XY:
-            applied = map(to_grid, applied, self.applied)
             placed = map(to_grid, placed, self.grids)
         return *applied, *placed
 
@@ -381,35 +358,26 @@ class Placing:
         (applied, _), (placed, _) = self.scale(origin, 0)
         # ClearType's steps are sixteenths for it in turned text, too.
         rounded = to_grid(placed, min(self.grids))
-        return to_grid(applied, self.origins), rounded, rounded - placed
+        return applied, rounded, rounded - placed
 
 
-def sized_offsets(
-    x_scale: int,
-    y_scale: int,
-    *,
-    applied: tuple[int, int],
-    grids: tuple[int, int] = (WHOLE, WHOLE),
-    origins: int = UNROUNDED,
-) -> Placing:
+def sized_offsets(x_scale: int, y_scale: int, *, grids: tuple[int, int] = (WHOLE, WHOLE)) -> Placing:
     """Where FreeType and GDI put a component, in 26.6, for a glyph that FreeType loads at a size of 16.16 scales.
 
-    ``applied`` are the steps that FreeType rounded it to across the em and
-    down it, and ``grids`` GDI's, as for ``scaled_offsets``. ``origins`` is the
-    step that FreeType rounded the glyph's origin to.
+    ``grids`` are GDI's steps, as for ``scaled_offsets``.
     """
 
     def scaled(x, y):
         place = fix_mul(x, x_scale), fix_mul(y, y_scale)
         return place, place
 
-    return Placing(scaled, applied, grids, origins)
+    return Placing(scaled, grids)
 
 
 def scaled_offsets(scale: Callable[[int, int], tuple[int, int]], *, grids: tuple[int, int] = (WHOLE, WHOLE)) -> Placing:
     """Where FreeType puts a component, in font units, and GDI, in 26.6, for a glyph that FreeType loads in font units
     and that ``scale`` scales to the grid. ``grids`` are the steps it rounds offsets to along each axis."""
-    return Placing(lambda x, y: ((x, y), scale(x, y)), (UNROUNDED, UNROUNDED), grids)
+    return Placing(lambda x, y: ((x, y), scale(x, y)), grids)
 
 
 def shift_outline(outline, shifts: tuple[Shift, ...]) -> None:

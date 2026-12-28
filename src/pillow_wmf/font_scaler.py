@@ -131,8 +131,11 @@ def axis_scale(scale, units_per_em) -> Callable[[int], int]:
     return lambda value: divide(value * numerator, denominator)
 
 
-def fine_scales(scale, units_per_em) -> tuple[Callable[[int], int], Callable[[int], int]]:
-    """Scaling from 26.6 pixels back to 64ths of font units, and from these as ``axis_scale`` does from units."""
+def fine_scales(scale, units_per_em, *, nearest=False) -> tuple[Callable[[int], int], Callable[[int], int]]:
+    """Scaling from 26.6 pixels back to 64ths of font units, and from these as ``axis_scale`` does from units.
+
+    Where their share is a small number, this rounds down, unless it is to go to the ``nearest``, as in gray text.
+    """
     numerator, denominator = _shares(scale, units_per_em)
     factor = fix_div(numerator, denominator) >> 6
 
@@ -141,7 +144,8 @@ def fine_scales(scale, units_per_em) -> tuple[Callable[[int], int], Callable[[in
 
     whole = denominator & (denominator - 1)
     if numerator < 0x1FF and not whole:
-        return back, lambda value: (value * numerator + (denominator >> 1)) // (denominator << 6)
+        more = denominator << 5 if nearest else denominator >> 1
+        return back, lambda value: (value * numerator + more) // (denominator << 6)
     if numerator < 0x8000 and whole:
         return back, lambda value: divide(value * (numerator >> 6), denominator)
     return back, lambda value: fix_mul(value, factor)

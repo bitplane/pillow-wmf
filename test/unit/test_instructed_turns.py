@@ -33,7 +33,7 @@ def boxes(name, letter, quality, *matrix, **style):
     """The sides and tops of a letter's boxes in the pixels that the instructions see, 16 to the em."""
     face = FontFace.from_path(FONTS / name)
     font = face.through(tuple(value / 64 for value in matrix), quality=quality, **style)
-    _, contours, _ = font._device_contours(face.cmap[ord(letter)])
+    _, contours = font._device_contours(face.cmap[ord(letter)])
     # Off the axes they see fewer pixels: those of the larger component of each axis.
     scale = max(abs(matrix[1]), abs(matrix[3])) / dist((0, 0), matrix[1::2]) / 64
     return [dist(below, above) * scale for (below, _), (above, _), *_ in contours]

@@ -9,7 +9,7 @@ from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.face_metrics import ScaledWidths
-from pillow_wmf.font_queries import GETINFO, REPLACEMENT, answering, replaced
+from pillow_wmf.font_queries import DECISION, SCANCTRL, replaced
 from pillow_wmf.glyph import cleartype_end, cleartype_start
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.outline_scan import scan_outline
@@ -188,14 +188,13 @@ def test_fonts_turn_their_instructions_off_when_stretched():
             assert [font.glyph(character, 1 << 16).advance for character in "Hmu"] == widths
 
 
-def test_numbers_like_getinfo_stay_in_programs():
-    # PUSHB[2], NPUSHB, PUSHW[1] and NPUSHW with 0x88 as data, and one GETINFO after each.
-    parts = b"\xb1\x88\x88", b"\x40\x03\x88\x88\x88", b"\xb8\x88\x88", b"\x41\x01\x88\x88"
-    program = b"".join(part + b"\x88" for part in parts)
-    others = {GETINFO: REPLACEMENT}
-    assert replaced(program, others) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
+def test_numbers_like_opcodes_stay_in_programs():
+    # PUSHB[2], NPUSHB, PUSHW[1] and NPUSHW with 0x85 as data, and one SCANCTRL after each.
+    parts = b"\xb1\x85\x85", b"\x40\x03\x85\x85\x85", b"\xb8\x85\x85", b"\x41\x01\x85\x85"
+    program = b"".join(part + b"\x85" for part in parts)
+    others = {SCANCTRL: DECISION}
+    assert replaced(program, others) == b"".join(part + bytes([DECISION]) for part in parts)
     assert replaced(b"\x40", others) == b"\x40"
-    assert answering((ROOT / "test/fonts/layout.ttf").read_bytes(), stretched=True) is None
 
 
 @pytest.mark.parametrize("em", [11, 13, 16])
@@ -258,49 +257,45 @@ def test_clear_type_samples_cover_ink_six_64ths_before_a_pixel_edge(left, start)
     assert cleartype_start(left) == start
 
 
-def test_monochrome_centres_on_an_internal_outline_follow_edge_ownership():
-    # Both boxes have the same winding. Interior winding stays nonzero even
-    # on the inner box, whose horizontal edges and vertices hit pixel centres.
+def test_centres_on_an_outline_inside_another_are_covered():
+    # Both boxes turn the same way, and the inner one's edges are on pixel centres.
     outer = [(0, 0), (320, 0), (320, 320), (0, 320)]
     inner = [(96, 96), (224, 96), (224, 224), (96, 224)]
     filled = {(x, y) for x in range(5) for y in range(5)}
-    inner_edge = {(x, y) for x in range(1, 4) for y in range(1, 4) if (x, y) != (2, 2)}
-    assert scan_outline([outer, inner], closed=True, dropout=False) == filled
-    assert scan_outline([outer, inner], closed=False, dropout=False) == filled - inner_edge
+    assert scan_outline([outer, inner], dropout=False) == filled
+    assert scan_outline([outer[::-1], inner[::-1]], dropout=False) == filled
 
 
 def test_dropout_fills_a_narrow_edge_on_a_centre_line():
     # A bar 20/64 pixel wide, between pixel centres; its ends lie on row
     # centres. The column to its left lies outside the glyph bitmap.
     bar = [(40, 32), (60, 32), (60, 160), (40, 160)]
-    assert scan_outline([bar], closed=True) == {(1, 0), (1, 1), (1, 2)}
+    assert scan_outline([bar]) == {(1, 0), (1, 1), (1, 2)}
 
 
 def test_dropout_at_the_edges_of_a_mirrored_outline():
     """A thin bar from one row of centres to another has both rows only in the font's own orientation."""
     bar = [(70, 32), (90, 32), (90, 224), (70, 224)]
-    assert scan_outline([bar], closed=True) == {(1, 0), (1, 1), (1, 2), (1, 3)}
-    assert scan_outline([bar[::-1]], closed=False) == {(1, 1), (1, 2)}
+    assert scan_outline([bar]) == {(1, 0), (1, 1), (1, 2), (1, 3)}
+    assert scan_outline([bar[::-1]]) == {(1, 1), (1, 2)}
     # A vertex that only touches a row counts in both.
     tip = [(70, 32), (90, 224), (50, 224)]
-    assert (1, 0) in scan_outline([tip], closed=True) & scan_outline([tip[::-1]], closed=False)
+    assert (1, 0) in scan_outline([tip]) & scan_outline([tip[::-1]])
 
 
 def test_bold_loses_a_thin_stroke_that_belongs_beyond_the_plain_letter():
     box = [(0, 0), (70, 0), (70, 64), (0, 64)]
     stroke = [(130, 0), (150, 0), (150, 64), (130, 64)]
-    assert scan_outline([box, stroke], closed=True, smart=True) == {(0, 0), (1, 0)}
-    assert scan_outline([box, stroke], closed=True, smart=True, room=(1, 0)) == {(0, 0)}
+    assert scan_outline([box, stroke], smart=True) == {(0, 0), (1, 0)}
+    assert scan_outline([box, stroke], smart=True, room=(1, 0)) == {(0, 0)}
     # One nearer to the last column stays.
     stroke = [(100, 0), (120, 0), (120, 64), (100, 64)]
-    assert scan_outline([box, stroke], closed=True, smart=True, room=(1, 0)) == {(0, 0), (1, 0)}
+    assert scan_outline([box, stroke], smart=True, room=(1, 0)) == {(0, 0), (1, 0)}
     # And the same on the other three sides, if bold widens the letter that way.
     for turn in (lambda x, y: (-x, y), lambda x, y: (y, x), lambda x, y: (y, -x)):
         turned = [[turn(*point) for point in contour] for contour in (box, [(130, 0), (150, 0), (150, 64), (130, 64)])]
         way = turn(1, 0)
-        kept, lost, other = (
-            scan_outline(turned, closed=True, smart=True, room=room) for room in ((0, 0), way, (-way[0], -way[1]))
-        )
+        kept, lost, other = (scan_outline(turned, smart=True, room=room) for room in ((0, 0), way, (-way[0], -way[1])))
         assert len(kept) == 2 and len(lost) == 1 and kept == other
 
 
@@ -308,8 +303,8 @@ def test_a_thin_stroke_is_placed_from_where_its_edges_start():
     """The left edge crosses the row's centre at 116.5, which goes to 117 on the way down and to 116 on the way up."""
     stroke = [(116, 0), (117, 64), (140, 64), (140, 0)]
     sides = [[(x, 0), (x + 64, 0), (x + 64, 64), (x, 64)] for x in (0, 192)]
-    assert scan_outline([stroke, *sides], closed=True, smart=True) == {(0, 0), (2, 0), (3, 0)}
-    assert scan_outline([stroke[::-1], *sides], closed=True, smart=True) == {(0, 0), (1, 0), (3, 0)}
+    assert scan_outline([stroke, *sides], smart=True) == {(0, 0), (2, 0), (3, 0)}
+    assert scan_outline([stroke[::-1], *sides], smart=True) == {(0, 0), (1, 0), (3, 0)}
 
 
 def _inked(face, em, character, **style):
