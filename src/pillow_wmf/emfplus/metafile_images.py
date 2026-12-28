@@ -128,10 +128,10 @@ def place(
     return Placement(rect, clip, inner, world, bitmap)
 
 
-def extends_pens(state: State, nesting: Nesting) -> bool:
-    """Whether GDI+ gives an upright WMF's pens to GDI as ExtCreatePen pens.
+def leaves_transform(state: State, nesting: Nesting) -> bool:
+    """Whether an upright WMF is played on a device context that still has a world transform.
 
-    It does in a file whose frame it scales to the destination, and in any
+    It is in a file whose frame GDI+ scales to the destination, and in any
     file that is itself an image of another.
     """
     return bool(state.coordinates.container.kind & SCALES) or nesting.depth > 1
@@ -170,8 +170,8 @@ def play_metafile_image(
         return ()
     if where.bitmap is not None:
         graphics.charge_bitmap(where.bitmap.size)
-    elif window is not None and where.world is None and extends_pens(state, nesting):
-        where = replace(where, extended=True)
+    elif window is not None and where.world is None and leaves_transform(state, nesting):
+        where = replace(where, transformed=True)
     options = {"strict": False, "limits": limits, "placement": where, "outer": state}
     if window is not None:
         # The window is the source rectangle, whichever part of the file that is.

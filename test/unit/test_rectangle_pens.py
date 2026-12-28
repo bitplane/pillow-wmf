@@ -39,17 +39,30 @@ ROUND = [
 SQUARE = [*["..###########"] * 3, *["..###.....###"] * 5, *["..###########"] * 3]
 
 
-@pytest.mark.parametrize("mode", (1, 2))
-def test_round_joined_geometric_pen_rounds_the_corners(mode):
-    # The box includes its far edges in either mode, as the WMF pens that GDI+ makes
-    # geometric show (emfplus-images-wmf-pens-in-state).
-    assert drawn(geometric(), mode=mode) == ROUND
-
-
 @pytest.mark.parametrize("mode,box", [(1, (3, 3, 12, 12)), (2, (3, 3, 11, 11))])
-def test_create_pen_and_mitred_geometric_pens_keep_square_corners(mode, box):
+def test_only_round_joined_geometric_pens_round_the_corners(mode, box):
+    # GM_ADVANCED, as EMF playback: the box includes its far edges.
+    assert drawn(geometric(), mode=mode, box=box) == ROUND
+    assert drawn(geometric(PS_JOIN_MITER), mode=mode, box=box) == SQUARE
     assert drawn(lambda context: context.create_pen(0, 3, 0x0000FF), mode=mode, box=box) == SQUARE
-    assert drawn(geometric(PS_JOIN_MITER), mode=mode) == SQUARE
+
+
+def test_a_page_that_holds_a_world_transform_draws_boxes_as_the_transform_does():
+    def rows(in_page):
+        context = RasterContext(14, 14, background=(255, 255, 255), trace_calls=False)
+        context.set_map_mode(8)
+        context.set_window_extent(100, 10)
+        context.set_viewport_extent(50, 10)
+        context.mapping.world_in_page = in_page
+        context.select_object(context.create_pen(0, 2, 0x0000FF))
+        context.rectangle(4, 2, 20, 8)
+        image = context.image.convert("RGB")
+        return ["".join(".#"[image.getpixel((x, y)) == (255, 0, 0)] for x in range(14)) for y in range(14)]
+
+    # The pen is a pixel wide across and two down: a hairline, unless there is a transform.
+    hairline, wide = rows(False), rows(True)
+    assert [row.count("#") for row in hairline] == [0, 0, 8, 2, 2, 2, 2, 8, *[0] * 6]
+    assert [row.count("#") for row in wide] == [0, 9, 9, 2, 2, 2, 2, 9, 9, *[0] * 5]
 
 
 def test_clockwise_rectangles_start_from_the_opposite_edge():

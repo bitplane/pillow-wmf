@@ -15,11 +15,8 @@ from ..constants import (
     BS_NULL,
     BS_SOLID,
     MM_ANISOTROPIC,
-    PS_DASHDOTDOT,
-    PS_GEOMETRIC,
     PS_INSIDEFRAME,
     PS_NULL,
-    PS_SOLID,
     SYSTEM_FONT,
 )
 from ..dib_header import INFO_SIZE, DIBHeader
@@ -59,7 +56,7 @@ def _has_header(data: bytes) -> bool:
 class WmfRecords(GdiPlusRecords, Playback):
     """Plays the records of a WMF whose ``bounds`` (left, top, width, height) fill ``rect``.
 
-    ``extended`` is whether its pens become ExtCreatePen pens.
+    ``transformed`` is whether the device context has a world transform, which ``rect`` has taken in already.
     """
 
     def __init__(
@@ -67,11 +64,11 @@ class WmfRecords(GdiPlusRecords, Playback):
         *args,
         rect: Rect,
         bounds: tuple[int, int, int, int],
-        extended: bool = False,
+        transformed: bool = False,
         **options,
     ):
         super().__init__(*args, **options)
-        self.extended = extended
+        self.backend.mapping.world_in_page = transformed
         self.bounds = bounds
         left, top, right, bottom = rect
         # The viewport that the file's own is mapped to, once it has set an
@@ -175,37 +172,8 @@ class WmfRecords(GdiPlusRecords, Playback):
         self.palette = self.palettes.get(record.palette, self.palette)
 
     def create_pen(self, index, record):
-        """Pens of unknown styles keep their colour as it is.
-
-        With ``extended``, a solid or dashed pen becomes an ExtCreatePen pen:
-        a cosmetic one of its style if it is under one and a half pixels wide
-        in x and in y, and otherwise a solid geometric one.
-        """
-        if record.style == PS_NULL or record.style > PS_INSIDEFRAME:
-            return record
-        record = self.recolored(index, record)
-        if not self.extended or record.style > PS_DASHDOTDOT:
-            return record
-        style, width = (record.style, 1) if self._thin(record.width) else (PS_GEOMETRIC | PS_SOLID, record.width)
-        arguments = {"style": style, "width": width, "color": record.color, "brush_style": BS_SOLID, "hatch": 0}
-        self._create(index, record, "ext_create_pen", arguments | {"entries": (), "bitmap": None})
-        return None
-
-    def _thin(self, width: int) -> bool:
-        """Whether a pen is under one and a half pixels wide in x and in y, measured over 128 pixels."""
-        mapping = self.backend.mapping
-        near = mapping.device_logical_point(0, 0)
-        ends = mapping.device_logical_point(128, 0), mapping.device_logical_point(0, 128)
-        return all(2 * width * 128 < 3 * abs(end[axis] - near[axis]) for axis, end in enumerate(ends))
-
-    def _create(self, index, record, name, arguments) -> None:
-        """Fill the next slot with an object that another call than the record's makes."""
-        slot = self.take_slot()
-        if slot is None:
-            return
-        ok, handle = self.invoke(index, record.kind, name, arguments)
-        if ok:
-            self.slots[slot] = handle
+        """Pens of unknown styles keep their colour as it is."""
+        return record if record.style == PS_NULL or record.style > PS_INSIDEFRAME else self.recolored(index, record)
 
     def create_brush(self, index, record):
         if record.style == BS_NULL:

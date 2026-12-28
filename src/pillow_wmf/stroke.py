@@ -14,7 +14,7 @@ from .budget import charge_geometry_points
 from .constants import GM_ADVANCED
 from .gdi_math import circle_control
 from .geometry import Point, flatten_cubic
-from .mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping, fixed, round_half_away
+from .mapping import CONVERSION_LIMIT, Mapping, fixed, round_half_away
 from .numeric import float32, int32
 
 # Native circular pen silhouettes, in half-pixel units. Only one half is
@@ -67,7 +67,7 @@ def is_hairline(width: int, mapping) -> bool:
     across, down = (width * abs(scale) for scale in mapping.linear_scale)
     if fixed(across) >= 24:
         return False
-    return mapping.world == IDENTITY_TRANSFORM or fixed(down) < 24 or across * 16 >= CONVERSION_LIMIT
+    return not mapping.transformed or fixed(down) < 24 or across * 16 >= CONVERSION_LIMIT
 
 
 def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False, hairline=True) -> PenGeometry:
