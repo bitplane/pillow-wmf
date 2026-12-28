@@ -158,6 +158,23 @@ def test_jpeg_of_five_samples_in_any_scans(layouts, scans):
     assert rows(data)[0] == b"".join(pixels)
 
 
+def test_tiles_as_wide_as_the_picture_need_places_for_the_strips_of_a_plane(layouts):
+    """Two tiles of 16 rows in each plane, but strips of 4 rows, of which Windows wants eight in a plane."""
+    data = layouts["noise"]("few places", None)
+
+    def tiles(places):
+        entries = {
+            layouts["ROWS_PER_STRIP"]: (layouts["SHORT"], [4]),
+            layouts["TILE_OFFSETS"]: (layouts["LONG"], [8] * places),
+            layouts["TILE_COUNTS"]: (layouts["LONG"], [64] * places),
+        }
+        options = {"values": data, "planes": True, "tiled": True, "size": (16, 32), "entries": entries}
+        return layouts["beside"](layouts["GREY"], 8, 2, layouts["UNSPECIFIED"], **options)
+
+    assert undrawn(tiles(4)) and undrawn(tiles(7))
+    assert len(rows(tiles(8))) == 32
+
+
 @pytest.mark.parametrize("missing", [0, 1])
 def test_jpeg_without_a_scan_of_a_sample_is_grey_in_it(layouts, missing):
     data, pixels = jpeg(layouts, 5, [[sample for sample in range(5) if sample != missing]])

@@ -324,7 +324,8 @@ def layout(data: bytes, found: Directory) -> Layout:
     required = needed
     if tile_width and planes > 1 and grey and no_alpha:
         # Windows counts the tiles by their own length where it takes no sample for alpha.
-        required = min(needed, columns * -(-height // tile_length) * planes)
+        # The first plane still needs all of its own.
+        required = max(each, min(needed, columns * -(-height // tile_length) * planes))
     if found.count(places) < required:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
     if sizes_tag in found.entries and found.count(sizes_tag) < required:

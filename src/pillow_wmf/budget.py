@@ -148,6 +148,11 @@ class GeometryBudget:
         if self.memory is not None and size > self.memory:
             raise ResourceLimitError("Memory limit exceeded, which a larger max_bytes raises")
 
+    def affords(self, points: int) -> bool:
+        """Whether so many more points can be generated, and in the time that is left."""
+        at_once = self.at_once is None or self._generated + points <= self.at_once
+        return points <= self.remaining and at_once and (self.clock is None or points * POINT_WORK <= self.clock.left)
+
     def generate(self, points: int) -> None:
         self._generated += points
         if points > self.remaining or (self.at_once is not None and self._generated > self.at_once):
@@ -204,6 +209,12 @@ def charge_geometry_points(count=1):
         budget.generate(count)
         if budget.clock is not None:
             budget.clock.spend(count * POINT_WORK)
+
+
+def affords_geometry(count: int) -> bool:
+    """Whether ``charge_geometry_points`` would let so many pass, for a caller that can do with fewer."""
+    budget = _active_budget.get()
+    return budget is None or budget.affords(count)
 
 
 def hold_memory(size: int) -> None:
