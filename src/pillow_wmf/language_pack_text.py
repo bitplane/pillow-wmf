@@ -11,7 +11,7 @@ from operator import add, sub
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .bitmap_font import is_control
-from .complex_text import HANGUL, itemize_letters
+from .complex_text import HANGUL, SIGN, itemize_letters
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
@@ -113,7 +113,12 @@ def script_runs(face, characters):
             # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
             shaped = script == HANGUL or any(language_flags(character) == COMPLEX for character in text)
             # A vertical face's characters get their glyphs from GDI, which knows its other forms.
-            glyphs = shaped or face.turned is None and _substitutes(face, script) and not apart(text, False, control)
+            # Signs of no script go as glyphs in any outline face.
+            glyphs = (
+                shaped
+                or face.turned is None
+                and (script == SIGN and face.outline or _substitutes(face, script) and not apart(text, False, control))
+            )
             joined, joins = joins, glyphs and not shaped and not control
             if joined and joins:
                 runs[-1] = replace(runs[-1], indices=runs[-1].indices + tuple(indices))

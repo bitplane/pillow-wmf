@@ -136,7 +136,7 @@ def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
     bounds the bitmap by the Windows cell. Entries that vanish in 16.16 are
     taken to be gone already.
     """
-    realized, _, blank = driver_matrix(matrix, face.units_per_em)
+    realized, _, blank = driver_matrix(matrix, face.units_per_em, postscript=not face.truetype)
     turned = bool(realized[1] or realized[2])
     if not (turned or blank):
         return True
@@ -644,7 +644,8 @@ class TransformedFont(OutlineFont):
         _, top = self.turned.cell(index)
         top *= self._room()
         descent = self.turned.descent
-        return tuple(rounded(along * top) - rounded(up * descent) for along, up in ((a, b), (c, d)))
+        # Halves go to the right and to the top.
+        return rounded(a * top) + rounded(-b * descent), -rounded(-c * top) - rounded(d * descent)
 
     def _room(self) -> Fraction:
         """The share of its em that a glyph on its side is drawn at, which leaves room for simulated bold."""

@@ -52,6 +52,11 @@ def substitutes_latin(face):
     return face.outline and "latn" in face.substituted_scripts
 
 
+def has_latin_rules(face):
+    """Whether the language pack takes western text of ``face``: one of its layout tables has a Latin script."""
+    return face is not None and face.outline and "latn" in face.layout_scripts
+
+
 def spaceless(face):
     """Whether a raster face of a charset the language pack shapes has no code as low as the space."""
     return face.raster and face.scripted and min(strike.first_char for strike in face.strikes) > 0x20
@@ -92,7 +97,7 @@ class TextRuns(TextRealization):
         characters always, ASCII digits with ETO_NUMERICSLOCAL, and neutrals
         when the DC's mirroring differs from the reading order. A raster face
         of a single-byte charset whose codes start past the space hands it
-        every run. So does a face that substitutes Latin glyphs, unless its
+        every run. So does a face with layout rules for Latin, unless its
         advances are whole pixels, as those of Windows' own text fonts are,
         and any other outline face with a run that has characters it lacks, or
         signs that Windows draws in a font of its own.
@@ -114,7 +119,7 @@ class TextRuns(TextRealization):
         if (
             any(COMPLEX if flag is None else flag & tested for flag in flags)
             or spaceless(face)
-            or (substitutes_latin(face) and not face.whole_advances and face.turned is None)
+            or (has_latin_rules(face) and not face.whole_advances and face.turned is None)
             or (face is not None and (lacks_letters(characters, face) or leaves_signs(characters, face)))
         ):
             return True, reading != self.mapping.rtl
@@ -216,6 +221,7 @@ class TextRuns(TextRealization):
             or cut_at_paper
         )
         ansi_page = font_codepage(None, self.fonts.ansi_codepage)
+        one_item = is_one_item(characters or "")
         layout = self._laid_out(
             run,
             font,
@@ -246,7 +252,8 @@ class TextRuns(TextRealization):
             whole_advances=face.whole_advances,
             ansi_run=characters is None or set(characters) <= single_byte_characters(ansi_page),
             mixed_run=characters is not None and mixes_pages(characters, ansi_page),
-            covers_ink=face.turned is not None or is_one_item(characters or ""),
+            covers_ink=face.turned is not None or one_item,
+            in_items=run.by_item and not one_item and face.turned is None,
             coded=run.coded,
         )
         if run.turns == 0:
@@ -605,7 +612,9 @@ class TextRuns(TextRealization):
         advance_matrix = (
             notional_matrix(request.escapement, text_rotation) if orientation != request.escapement else None
         )
-        matrix, enlargement, blank = driver_matrix(without_traces(notional_matrix(orientation)), face.units_per_em)
+        matrix, enlargement, blank = driver_matrix(
+            without_traces(notional_matrix(orientation)), face.units_per_em, postscript=not face.truetype
+        )
         if advance_matrix and enlargement != 1:
             advance_matrix = tuple(value * enlargement for value in advance_matrix)
         unit_matrix = None

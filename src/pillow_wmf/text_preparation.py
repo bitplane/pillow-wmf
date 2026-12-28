@@ -206,6 +206,7 @@ class TextPreparation(LanguagePackText):
             options,
             isinstance(args["text"], EncodedText) and self.mapping.graphics_mode != GM_ADVANCED,
             turns,
+            by_item=language_pack,
         )
         analysed = language_pack and self._analysed(face)
         shaped = analysed and (

@@ -89,6 +89,8 @@ class TextRun:
     # positions of the characters that draw the font's blank glyph.
     runs: tuple = ()
     blanks: frozenset[int] = frozenset()
+    # Whether GDI hands the run to the language pack, which draws it item by item.
+    by_item: bool = False
 
     @property
     def pixel(self):

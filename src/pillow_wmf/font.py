@@ -846,7 +846,7 @@ class FontFace:
         units = self.units_per_em
         width = size if width is None else width
         (across, _, _, down), enlargement, blank = driver_matrix(
-            (Fraction(width) / units, 0, 0, -Fraction(size) / units), units
+            (Fraction(width) / units, 0, 0, -Fraction(size) / units), units, postscript=not self.truetype
         )
         if enlargement != 1:
             size, width, whole = -down * units, across * units, None

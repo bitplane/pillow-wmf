@@ -440,6 +440,49 @@ ONE_PIXEL = tuple(
 )
 
 
+# PostScript outlines at a height of less than a pixel: the scales across and down of an em of one.
+UNDER_A_PIXEL = tuple(
+    (6, 16, f"Pillow WMF {family}", turn, text, quality, scale)
+    for family, turn, text, quality, scale in (
+        ("Letters", 0, "AKMN%", 3, (4, 0.75)),
+        ("Letters", 0, "AKMN%", 3, (4, 0.55)),
+        ("Letters", 0, "AKMN%", 3, (4, 0.45)),
+        ("Letters", 0, "AKMN%", 3, (4, 0.2)),
+        ("Hinted", 0, "EHIdg", 4, (4, 0.75)),
+        ("Hinted", 0, "EHIdg", 4, (4, 0.55)),
+        ("Hinted", 0, "EHIdg", 4, (4, 0.45)),
+        ("Hinted", 0, "EHIdg", 4, (4, 0.2)),
+        ("Letters", 900, "AKMN%", 3, (0.75, 4)),
+        ("Letters", 900, "AKMN%", 3, (0.45, 4)),
+        ("Letters", 900, "AKMN%", 3, (0.2, 4)),
+        ("Letters", 1800, "AKMN%", 3, (4, 0.45)),
+        ("Bars", 300, "ABC012ABC", 4, (0.75, 0.75)),
+        ("Bars", 300, "ABC012ABC", 4, (0.45, 0.45)),
+        ("Bars", 0, "ABC012ABC", 4, (1, 0.45)),
+        ("Letters", 0, "AKMN%", 5, (4, 0.45)),
+    )
+)
+
+
+def _under_a_pixel():
+    """``UNDER_A_PIXEL``: each cell's scale is about the start of its text."""
+    records = [fixed.SetBkMode(2), fixed.SetTextAlign(0)]
+    for number, (x, y, family, turn, text, quality, (across, down)) in enumerate(UNDER_A_PIXEL):
+        row, column = divmod(number, 4)
+        left, top = 32 * column, 32 * row
+        records += [
+            fixed.SaveDC(),
+            fixed.IntersectClipRect(left, top, left + 32, top + 32),
+            *_font(1, family, -1, escapement=turn, orientation=turn, vertical=False, quality=quality),
+            fixed.SetBkColor(PAPER[(row + column) % 2]),
+            fixed.SetWorldTransform(across, 0, 0, down, left + x, top + y),
+            ext_text_w(None, 0, 0, text, mode=ADVANCED),
+            fixed.RestoreDC(-1),
+            fixed.DeleteObject(1),
+        ]
+    return records
+
+
 def _slanted(cells):
     return _clipped(
         (
@@ -546,6 +589,7 @@ def emf_cases():
         "heights": _slanted(HEIGHTS),
         "halves": _slanted(HALVES),
         "one-pixel": _slanted(ONE_PIXEL),
+        "under-a-pixel": _under_a_pixel(),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)
