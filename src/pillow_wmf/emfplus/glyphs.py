@@ -745,7 +745,9 @@ class CompatibleMeasures:
         if self.tabled and (pixels := _scaled_width(self.face, index, self.tabled, em)) is not None:
             pixels += bool(source.embolden and pixels)
             return fix_div(pixels << 16, em)
-        if source.hinted and width and (loaded := source._load(index)) is not None:
+        # The run of instructions that gives widths without smoothing is left out for text on its side.
+        fits = source.hinted and (xx or source.smoothing is not Smoothing.NONE)
+        if fits and width and (loaded := source._load(index)) is not None:
             pixels = loaded[0] + 32 >> 6
         else:
             pixels = source._scaler().across(width) + 32 >> 6
