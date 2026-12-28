@@ -962,7 +962,9 @@ class Strike:
                     width *= abs(self.scale[0])
                     width = rounded(width) if self.request.escapement == self.request.orientation else width
                     width = float(width) * self.context.pixel_units(self.request)
-                self._widths[glyph] = rounded(width) if self.nearest else math.trunc(float32(width))
+                # Windows' pictures show glyphs on their sides rounded here, whatever the smoothing.
+                nearest = self.nearest or self.face.turned is not None
+                self._widths[glyph] = rounded(width) if nearest else math.trunc(float32(width))
             elif not self.face.outline:
                 # It has no ABC widths.
                 advance = self.font.glyph_index(glyph, self.context.max_bitmap_pixels).advance
