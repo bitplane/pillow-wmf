@@ -2017,6 +2017,20 @@ def postscript_strokes(sheet):
     _hinted_lines(sheet, STROKES, lines)
 
 
+def postscript_counters(sheet):
+    """Tips within thin stems that a counter mask spaces, or not, in each kind of smoothing, and slanted."""
+    every = "klmn"
+    lines = (
+        (FITTED, ((8, every, 0), (9, every, 0), (10, every, 0)), 12),
+        (FITTED, ((11, every, 0), (12, every, 0), (13, every, 0)), 15),
+        (CLEAR, ((14, every, 0), (15, every, 0)), 17),
+        (CLEAR, ((16, every, 0), (17, every, 0)), 19),
+        (CLEAR, ((18, "kn", FontStyle.ITALIC), (19, "kln", 0)), 21),
+        (SMOOTH, ((20, every, 0), (21, "kn", 0)), 23),
+    )
+    _hinted_lines(sheet, STROKES, lines)
+
+
 def postscript_flex(sheet):
     """Letters with pairs of shallow curves, which are drawn straight in small letters, in each kind of smoothing."""
     every = "IluH"
@@ -3146,6 +3160,7 @@ SHEETS = {
     "postscript-hints": postscript_hints,
     "postscript-curves": postscript_curves,
     "postscript-strokes": postscript_strokes,
+    "postscript-counters": postscript_counters,
     "postscript-flex": postscript_flex,
     "postscript-forced-bold": postscript_forced_bold,
     "postscript-letters": postscript_letters,

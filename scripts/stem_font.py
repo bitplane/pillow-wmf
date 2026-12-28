@@ -308,6 +308,13 @@ def _stroke(left, low, right, high):
     return _lines(*_box(left, low, right, high))
 
 
+def _falling(left, middle, turn):
+    """A thin stroke that falls to the right, whose tip is near the ``middle`` of a stem."""
+    end, turn = left + turn + 150, left + turn
+    tip = _lines((left + 9, middle + 6), (turn, middle - 4), (end, middle - 40))
+    return tip + _lines((end, middle - 70), (turn, middle - 34), (left, middle))
+
+
 def _window(level, upright):
     """A frame with bars across, whose panes are contours of their own."""
     (left, _), (_, right), low, high = upright[0], upright[-1], level[0][0], level[-1][1]
@@ -364,6 +371,17 @@ def strokes_programs():
     drop += [_stroke(100, 560, 600, 620), _stroke(300, 680, 372, 740)]
     level, upright = [(-40, 20), (380, 440), (560, 620)], [(70, 142), (300, 372), (568, 640)]
     yield "j", _drawn(drop, level, upright, masks={(0, 0): (0, 1, 3, 5), (2, 0): (0, 1, 4), (3, 0): (2,), (4, 0): (4,)})
+    # Tips within thin stems, which are steeper than Windows allows in small letters: with a mask that names the stems, with
+    # one that names none, and without.
+    level, tips = [(y, y + 28) for y in (0, 112, 269, 403, 545, 690)], (63, 103, 73, 72, 87, 79)
+    turns = 69, 72, 97, 119, 96, 119
+    shapes = [_falling(left, low + 16, turn) for (low, _), left, turn in zip(level, tips, turns, strict=True)]
+    yield "k", _drawn(shapes, level, counters=[(*range(6),)])
+    yield "l", _drawn(shapes, level, counters=[()])
+    yield "m", _drawn(shapes, level)
+    # The same across. No letter reaches farther than those above, since Windows keeps stems within the font's box.
+    lying = [[[(y + 100, x) for x, y in part] for part in shape[::-1]] for shape in shapes[:4]]
+    yield "n", _drawn(lying, upright=[(low + 100, high + 100) for low, high in level[:4]], counters=[(*range(4),)])
 
 
 def places_programs():
