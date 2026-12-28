@@ -3,7 +3,7 @@
 from array import array
 from dataclasses import replace
 from functools import partial
-from itertools import accumulate, batched, chain
+from itertools import accumulate, batched, chain, islice
 
 from PIL import Image
 
@@ -26,6 +26,7 @@ from .decoding import (
 )
 from .jpeg_blocks import MOST_TOGETHER, blended_down, read_on, reduced_samples, with_samples, with_scans_apart
 from .jpeg_files import (
+    charge_scans,
     first_rows,
     first_sample,
     frame_marker,
@@ -166,6 +167,9 @@ def _by_pillow(found: Directory, kind: Samples, pieces: Layout, plane: int, *, k
         **({} if kept else {tiff_files.PREDICTOR: None}),
         **pieces.tags(plane, pieces.row * 8 // (bits * samples)),
     }
+    if found.value(pieces.data, tiff_files.COMPRESSION) == tiff_files.JPEG:
+        for part in islice(pieces.stored, plane * pieces.in_plane, (plane + 1) * pieces.in_plane):
+            charge_scans(part)
     try:
         image = open_image(tiff_files.rewritten(pieces.data, found, changes), "TIFF")
     except UnreadableImage as error:
