@@ -385,6 +385,7 @@ def cases():
     yield "text-upside-down-spaced", wmf((*spaced(outline, (OVER,)), *celled(outline, (OVER,))))
     yield "vector-vertical-spaced", wmf(spaced(vector))
     yield "vector-vertical-cells", wmf(celled(vector))
+    yield "vector-upside-down", wmf((*spaced(vector, (OVER,)), *celled(vector, (OVER,))))
     yield "raster-vertical-spaced", wmf(spaced(raster))
     yield "raster-vertical-cells", wmf(celled(raster))
     yield "vector-vertical-bidi", wmf(stroked_hebrew(), rows=2)

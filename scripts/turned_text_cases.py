@@ -435,13 +435,22 @@ def _smoothed():
         yield replace(base, **style | {"font": {"quality": quality} | style.get("font", {})})
 
 
+# The windows of stroke letters whose baseline moves a pixel if their point or their height is rounded first.
+STROKED_WINDOWS = (
+    *((90, 60), (110, 60), (80, 110), (110, 120), (50, 60), (60, 100), (140, 90), (70, 140)),
+    *((60, 80), (60, 140), (70, 90), (140, 60), (100, 90), (130, 80), (80, 50), (150, 110)),
+    *((70, 50), (120, 70), (50, 100), (140, 100), (110, 150), (140, 80), (60, 120), (150, 50)),
+    *((150, 60), (110, 90), (130, 100), (150, 90), (50, 110), (130, 120), (80, 120), (140, 150)),
+)
+
+
 def _without(runs, *numbers):
     """The runs with nothing to see in the places of some."""
     return [Run(" ", turn=0) if number in numbers else run for number, run in enumerate(runs)]
 
 
 def _smoothed_sheet():
-    runs = _without(_smoothed(), 39)
+    runs = tuple(_smoothed())
     yield from _rows(runs[:21], 7, 0, 0, 128 / 7, 22)
     yield from _rows(runs[21:36], 5, 0, 66, 25.6, 12)
     yield from _rows(runs[36:], 5, 0, 102, 25.6, 26)
@@ -479,8 +488,18 @@ def _left():
         )
 
 
+def _stroked():
+    """Stroke letters, upright and upside down, that hang from points between pixels or stand on them."""
+    for number, window in enumerate(STROKED_WINDOWS):
+        row, column = divmod(number, 8)
+        alignment = (0, BOTTOM)[(column + row // 2) % 2] | (LEFT, RIGHT, CENTER)[column % 3]
+        turn, size = (0, OVER)[row % 2], 7 + column % 3
+        yield Run("A", family=VECTOR, length=7, turn=turn, window=window, size=size, alignment=alignment)
+
+
 def cases():
     yield "text-turned-smoothed", wmf(_smoothed_sheet())
+    yield "vector-between-pixels", wmf(_rows(_stroked(), 8, 0, 0, 16, 32))
     yield "text-turned-spacing", wmf(_rows(_spaced(), 6, 0, 0, 64 / 3, 64 / 3))
 
 
@@ -490,4 +509,4 @@ def emf_cases():
     yield "emf-text-mirrored-edges", emf(_mirrored())
     yield "emf-text-upward-paper", emf(_rows(_upward(), 10, 0, 0, 12.8, 64 / 3))
     yield "emf-text-whole-paper", emf(_whole_paper())
-    yield "emf-text-left-worlds", emf(_rows(_without(_left(), 19, 21), 6, 0, 0, 64 / 3, 25.6))
+    yield "emf-text-left-worlds", emf(_rows(_without(_left(), 21), 6, 0, 0, 64 / 3, 25.6))

@@ -23,6 +23,7 @@ from operator import add
 from .constants import TA_BOTTOM
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
+from .glyph import cleartype_end, cleartype_start
 from .numeric import efloat_sqrt, float32, half_away, unscaled
 from .transformed_font import TransformedFont, matrix_column, unit_vector
 
@@ -337,6 +338,17 @@ def _earliest_ink(letters, lengths):
     return earliest
 
 
+def _mirrored_reach(font, index):
+    """Where a glyph's bitmap starts and ends along a run that goes leftward, in 28.4 but whole pixels.
+
+    ClearType samples the outline as it is drawn: hinting can make it narrower than the letter's design.
+    """
+    if font.smoothing != "cleartype" or index not in font.ink_spans:
+        return font.mirrored_reach(index)
+    xs = [Fraction(x, 64) for contour in font._scan_contours(index)[1] for x, *_ in contour] or [0]
+    return -16 * cleartype_end(max(xs)), 16 * (font.embolden - cleartype_start(min(xs)))
+
+
 def _drawn_reach(font, run, letters, explicit):
     """Where the cell of a drawn run that keeps to its baseline starts and ends along it, in 28.4."""
     bx, by = font.frame().base
@@ -354,7 +366,7 @@ def _drawn_reach(font, run, letters, explicit):
         starts = [16 * own.sampled_start(i) for own, i in letters]
     elif not by and bx < 0 or not bx and font.smoothing != "cleartype":
         # Leftward and along the y axis, the cell covers each glyph's bitmap where it lies.
-        reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
+        reaches = [_mirrored_reach(own, i) if bx else own.ink_reach(i) for own, i in letters]
         ends = [end for _, end in reaches]
         starts = [
             -16 if own.blank_begins_before(i) else start for (own, i), (start, _) in zip(letters, reaches, strict=True)

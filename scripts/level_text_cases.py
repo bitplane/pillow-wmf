@@ -102,9 +102,7 @@ def _scripts():
 def _words():
     """Each style twice in the font that goes by logical units, where the lines may differ, and once in the other."""
     for number, window in enumerate(WORD_WINDOWS):
-        # Nothing stands in the eighth place.
-        run = replace(WORDS[number % 3 == 2], window=window, **WORD_STYLES[number // 3])
-        yield Run(" ", turn=0) if number == 7 else run
+        yield replace(WORDS[number % 3 == 2], window=window, **WORD_STYLES[number // 3])
 
 
 def _lines():
