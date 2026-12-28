@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 
 from .geometry import Point
+from .mapping import inverse
 from .numeric import float32, int32, round_away
 from .stroke import PenGeometry
 
@@ -64,7 +65,7 @@ def pen_record(pen: PenGeometry) -> list[Point]:
 
 
 def world_vector(shape: PenShape, vector: Point) -> tuple[int, int]:
-    """A 28.4 device vector taken back through the pen's world transform, in whole world units.
+    """A 28.4 device vector taken back through the ``inverse`` of the pen's world transform, in whole world units.
 
     An identity transform converts the 28.4 components directly, rounding
     down; others round the transformed components half away from zero. One
@@ -73,15 +74,14 @@ def world_vector(shape: PenShape, vector: Point) -> tuple[int, int]:
     """
     if shape.transform is None and shape.scale == (1.0, 1.0):
         return (vector[0] >> 4, vector[1] >> 4)
-    vx, vy = vector[0] / 16, vector[1] / 16
-    if shape.transform is not None:
-        m11, m12, m21, m22 = shape.transform
-    else:
-        (m11, m22), m12, m21 = shape.scale, 0.0, 0.0
-    determinant = m11 * m22 - m12 * m21
-    if not determinant or not math.isfinite(determinant):
-        return (0, 0)  # GDI cannot invert the transform.
-    components = ((vx * m22 - vy * m21) / determinant, (vy * m11 - vx * m12) / determinant)
+    f = float32
+    matrix = shape.transform or (shape.scale[0], 0.0, 0.0, shape.scale[1])
+    inverted = inverse(tuple(f(16 * value) for value in matrix))
+    if inverted is None or not all(map(math.isfinite, inverted)):
+        return (0, 0)
+    i11, i12, i21, i22 = inverted
+    x, y = map(f, vector)
+    components = f(f(x * i11) + f(y * i21)), f(f(x * i12) + f(y * i22))
     return tuple(
         int32(round_away(value)) if abs(value) < 2**32 else kept for value, kept in zip(components, vector, strict=True)
     )

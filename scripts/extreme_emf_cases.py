@@ -8,6 +8,7 @@ that leave the drawing range must still cost no more than the pixels they show.
 import math
 import runpy
 import struct
+from itertools import chain
 from pathlib import Path
 
 from pillow_wmf.emf import RecordType, fixed
@@ -374,6 +375,23 @@ def dash_cases():
     for style in (0x10001, 0x10003):
         for transform in (SHEAR, (1, 1e30, 0, 1, 0, 0), (1, 0, 1e30, 1, 0, 0)):
             yield under(transform, [pen(style, 2), fixed.SelectObject(1), points(R.POLYLINE, (2, 2), (12, 3), (3, 12))])
+    # Through the inverse of a nearly singular transform, dashes are long and take all the error of its float32s.
+    for style, *entries in ((0x10001,), (0x11002,), (0x12103,), (0x10207, 2, 1)):
+        line = points(R.POLYLINE, (2, 2), (12, 3), (3, 12))
+        yield under(NEAR, [pen(style, 2, *entries), fixed.SelectObject(1), line])
+    yield under(NEAR, [pen(0x10001, 2), fixed.SelectObject(1), fixed.Ellipse(1, 1, 12, 9)])
+
+
+def inset_cases():
+    """Figures that an inside-frame pen insets by vectors too long for 28.4, beside those of a solid pen."""
+    arc = [fixed.BeginPath(), fixed.MoveToEx(0, 6), fixed.ArcTo(0, 2, 12, 12, 12, 7, 0, 3), fixed.CloseFigure()]
+    for transform in ((1, 1e30, 0, 1, 0, 0), (1, 0, 1e30, 1, 0, 0)):
+        for style in (6, 0):
+            chosen = [fixed.CreatePen(1, style, 3, 0, RED), fixed.SelectObject(1)]
+            yield under(transform, [*chosen, fixed.Ellipse(0, 2, 12, 12)])
+            yield under(transform, [*chosen, fixed.Rectangle(0, 2, 12, 12)])
+            yield under(transform, [*chosen, *BRUSH, fixed.Ellipse(0, 2, 12, 12)])
+            yield under(transform, [*chosen, *arc, fixed.EndPath(), fixed.StrokePath(*BOUNDS)])
 
 
 def budget_cases():
@@ -785,7 +803,7 @@ def cases():
     yield "emf-extreme-transform-narrow-glyphs", sheet(16, narrow_glyph_cases())
     yield "emf-extreme-transform-turned-axes", sheet(16, turned_axis_cases())
     yield "emf-extreme-transform-range", sheet(16, range_cases())
-    yield "emf-extreme-transform-dashes", sheet(16, dash_cases())
+    yield "emf-extreme-transform-dashes", sheet(16, chain(dash_cases(), inset_cases()))
     yield "emf-extreme-transform-budgets", sheet(32, budget_cases())
     yield "emf-extreme-transform-singular-text", sheet(16, singular_text_cases())
     yield "emf-extreme-transform-pens-opaque", sheet(16, pen_opaque_probe_cases())
