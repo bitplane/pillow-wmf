@@ -37,10 +37,10 @@ from pillow_wmf.emfplus.constants import (
     UnitType,
     WrapMode,
 )
-from pillow_wmf.emfplus.drawing import DrawString, FillRects
+from pillow_wmf.emfplus.drawing import DrawImagePoints, DrawString, FillRects
 from pillow_wmf.emfplus.dual import Fallback
 from pillow_wmf.emfplus.dual_metafiles import DualMetafile
-from pillow_wmf.emfplus.encodings import ClipRects
+from pillow_wmf.emfplus.encodings import ClipRects, Points
 from pillow_wmf.emfplus.fixed import Restore, Save
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, ImageAttributes
@@ -314,6 +314,16 @@ def test_a_drawing_of_nothing_is_no_omission(empty):
     omissions = []
     assert dual(file, omissions=omissions) == dual(file)
     assert not omissions
+
+
+def test_an_image_that_does_not_have_three_points_is_an_omission():
+    corners = Points.floats([(0.0, 0.0), (40.0, 0.0), (0.0, 40.0), (40.0, 40.0)])
+    writer = Writer()
+    writer.add(DrawImagePoints(0xFFFFFFFF, UnitType.PIXEL, (0, 0, 4, 4), corners, image=0))
+    file = writer.metafile(bounds=(0, 0, 159, 159), frame=WHOLE["frame"], device=WHOLE["device"])
+    omissions = []
+    dual(file, omissions=omissions)
+    assert len(omissions) == 1
 
 
 def test_a_metafile_without_equal_records_is_the_only_one_with_pixels(monkeypatch):
