@@ -322,7 +322,9 @@ class FontFace:
         if not index >> 16 or not self.variable:
             return None
         face = FontFace(data, index=font_number(index))
-        face._read(*bent_default(data, index), None)
+        bent = bent_default(data, index)
+        if bent[0] is not data:
+            face._read(*bent, None)
         return face
 
     def in_line_with(self, other: "FontFace") -> "FontFace":

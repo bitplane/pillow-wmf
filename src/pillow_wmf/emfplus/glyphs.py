@@ -20,7 +20,7 @@ from PIL import Image
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids
-from ..embolden import bold_box, bold_repeats, is_repeated, repeated, smeared, thicken
+from ..embolden import SMEARED_EM, SMEARED_ROWS, bold_box, bold_repeats, is_repeated, repeated, smeared, thicken
 from ..font import FontFace
 from ..font_scaler import LEAST_LINES, OBLIQUE, em_scaler, em_sides, fix, fix_div, fix_mul, hypotenuse, lines_per_em
 from ..font_tables import StandardStems
@@ -587,7 +587,7 @@ class GlyphSource(OutlineFont):
                 covered = self._covered(index, contours)
             mask = pixel_mask(covered, index, max_pixels)
             if mask.pixels and (widening := self._widening(index)):
-                if not self.postscript and self.pixels < 25 and mask.size[1] < 49:
+                if not self.postscript and self.pixels < SMEARED_EM and mask.size[1] < SMEARED_ROWS:
                     samples = smeared(Image.frombytes("L", mask.size, mask.pixels))
                     mask = replace(mask, size=samples.size, pixels=samples.tobytes())
                 else:

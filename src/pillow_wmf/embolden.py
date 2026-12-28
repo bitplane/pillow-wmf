@@ -29,6 +29,9 @@ REPEATED = 50  # The most pixels of an em whose bold PostScript letters are copi
 SMEARED = 6
 CLEAR = 4
 LEAST_SMEARED = 2
+# Letters of fewer pixels per em, and of fewer rows, keep clear of the ink that follows. Others are just wider.
+SMEARED_EM = 25
+SMEARED_ROWS = 49
 
 
 def _div(divisor: int, value: int) -> int:
