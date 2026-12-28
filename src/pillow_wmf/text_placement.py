@@ -228,7 +228,10 @@ class _Run:
     def pens(self):
         if self.advances:
             total, *totals = accumulate((advance + self.extra for advance in self.advances), initial=0)
-            return _Pens(totals[-1], [total, *(total * self.scale for total in totals)])
+            if self.scale != 1:
+                # GDI takes each to the nearest sixteenth of a pixel, in single precision.
+                totals = [Fraction(fixed(float32(total * float(self.scale))), 16) for total in totals]
+            return _Pens(sum(self.advances) + self.extra * len(self.advances), [total, *totals])
         scale, total, exact, spaced, device = self.scale, 0, [0], [0], [0]
         ends, begun, measured = self.item_ends, 0, 0
         # A recording DC has the exact pens of a turned outline run, not their whole pixels.
@@ -327,8 +330,8 @@ class _Run:
             return -(-total // 65536)
         if self.keeps_pixels:
             return Fraction(total // 65536)
-        # The logical extent: the device advance through the float32 inverse scale, rounded.
-        return self._logical(total // 65536) * scale
+        # The logical extent: the device advance through the float32 inverse scale, rounded. It too ends on a sixteenth.
+        return Fraction(fixed(self._logical(total // 65536) * scale), 16)
 
     @cached_property
     def aligned_x(self):
@@ -724,7 +727,7 @@ class _Run:
     def background_width(self):
         total, scale = self.pens.total, self.scale
         if self.advances:
-            return ceil(Fraction(rounded(total * scale * 16), 16))
+            return ceil(self.pens.exact[-1])
         if self.spaced:
             return ceil(self.pens.spaced[-1])
         if self.raster or self.whole_advances:
