@@ -406,9 +406,14 @@ class Texts:
             part = a | {"text": UnicodeText(text[:end]), "advances": a["advances"][: end * size], "rectangle": None}
             part["options"] &= ~(ETO_OPAQUE | ETO_CLIPPED)
             glyphs = self.dc.prepare_text(part)[0].glyphs
-            if _indexes(glyphs) != _indexes(layout.glyphs[: len(glyphs)]):
+            # A text drawn in parts opens with a blank, which its start alone may lack.
+            opened = bool(layout.parts) and not layout.glyphs[0][-1].size[0]
+            count = next(
+                (n for n in (0, opened) if _indexes(glyphs) == _indexes(layout.glyphs[n:][: len(glyphs)])), None
+            )
+            if count is None:
                 return None
-            ends[end] = len(glyphs)
+            ends[end] = count + len(glyphs)
         return [range(ends[run.start], ends[run.end]) for run in runs]
 
     def _fitted_run(self, run, form, options, layout, places):

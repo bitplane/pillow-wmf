@@ -469,6 +469,7 @@ class TextRuns(TextRealization):
             alignment,
             vertical_advances=run.vertical_advances,
             side=side,
+            measuring=self.measuring,
             max_pixels=self.max_bitmap_pixels,
             **placing,
         )

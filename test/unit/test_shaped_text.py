@@ -23,6 +23,7 @@ from string import printable
 import pytest
 from fontTools.ttLib import TTFont
 from kerning_font import font_bytes
+from PIL import ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
@@ -335,6 +336,19 @@ def test_a_symbol_alone_that_a_font_lacks_comes_from_the_font_for_symbols():
     fonts = FontCollection([face, emoji])
     picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, "\u2764").image
     assert ink(picture) != drawn(face, "\u2764")
+
+
+@pytest.mark.parametrize(("name", "text", "wider"), (("upright", "A\u200d A", 4), ("kerned-signs", "\u201c \u2605", 0)))
+def test_a_break_widens_where_gdi_measures_it_and_not_between_glyphs(name, text, wider):
+    """The only substitutions of the first font are those for vertical text, and GDI measures its letters."""
+    face = FontFace.from_path(Path(__file__).parents[1] / "fonts" / f"{name}.ttf")
+    ends = []
+    for breaks in ((0, 0), (1, 4)):
+        context = RasterContext(480, 96, fonts=FontCollection([face]), background="white")
+        context.set_text_justification(*breaks)
+        image = written(context, face, text, height=-9).image
+        ends.append(ImageOps.invert(image.convert("L")).getbbox()[2])
+    assert ends[1] - ends[0] == wider
 
 
 @pytest.mark.parametrize("name", NATIVE["joiners"])

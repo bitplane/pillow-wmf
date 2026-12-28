@@ -85,6 +85,7 @@ def place_run(
     side=None,
     spaces=None,
     start_rounding=None,
+    measuring=False,
     max_pixels,
 ):
     """Place glyphs by native general-transform placement; ``origin`` is 28.4.
@@ -94,6 +95,7 @@ def place_run(
     ``spaces`` are the 28.4 spacing along the baseline after each glyph. In a
     run by the letters' own device advances they hold those too, and
     ``start_rounding`` takes the length at which a letter starts to 28.4.
+    ``measuring`` places them for a recording's boxes.
     """
     spaces = spaces or (0,) * len(letters)
     vertical = alignment.vertical
@@ -110,7 +112,7 @@ def place_run(
     if font.advance_matrix is not None or vertical_advances:
         # Paired advances, too, place each glyph by its centre.
         rises = (vertical_advances, side) if vertical_advances else None
-        positions, bounds = _escapement_positions(font, letters, advances, baseline, spaces, rises)
+        positions, bounds = _escapement_positions(font, letters, advances, baseline, spaces, rises, measuring=measuring)
     else:
         ux, uy, scale = baseline
         total = along = 0
@@ -188,18 +190,22 @@ def _escapement_split(font, ux, uy):
     return f(f(f(sx * uy) - f(ux * sy)) / cross), f(f(f(ux * by) - f(bx * uy)) / cross)
 
 
-def _ink_span(drawn, index, width, centre, alpha):
+def _ink_span(drawn, index, width, centre, alpha, *, sampled=False):
     """Where a letter's ink lies along the glyphs' own baseline: 28.4, and a quarter pixel more at either end.
 
     Its ``centre``, that of its ``width``, is a length along an escapement
-    that runs ``alpha`` along that baseline for each unit.
+    that runs ``alpha`` along that baseline for each unit. Drawn (``sampled``), ClearType's ink on its side is that of
+    its samples; measured, that of the outline.
     """
     start = half_away(float32(float32(centre) * alpha)) - int(width / 2)
-    left, right = drawn.ink_reach(index)
+    if sampled and drawn.turned_samples():
+        left, right = 16 * drawn.sampled_start(index), 16 * max(1, drawn.sampled_end(index))
+    else:
+        left, right = drawn.ink_reach(index)
     return start + left - 4, start + right + 4
 
 
-def _escapement_positions(font, letters, advances, baseline, spaces, rises=None):
+def _escapement_positions(font, letters, advances, baseline, spaces, rises=None, *, measuring=False):
     """28.4 glyph origins along an escapement that differs from the glyph orientation, and the cell they fill.
 
     Each glyph's centre (origin plus half its device advance) lies on the
@@ -232,7 +238,7 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
                 half_away(float32(float32(centre) * uy)) - int(dy / 2) + lift[1],
             )
         )
-        inks.append(_ink_span(drawn, index, width, centre, alpha))
+        inks.append(_ink_span(drawn, index, width, centre, alpha, sampled=not measuring))
         heights.append(half_away(float32(float32(centre) * beta)) + up)
         if rises is not None:
             steps, (vx, vy, side_scale) = rises
