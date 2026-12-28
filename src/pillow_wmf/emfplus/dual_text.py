@@ -5,7 +5,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import astuple, dataclass, replace
 from functools import partial
 from itertools import chain, pairwise
-from math import atan2, ceil, degrees, hypot, inf
+from math import atan2, ceil, degrees, dist, hypot, inf
 
 from ..constants import ETO_RTLREADING, GM_ADVANCED, SYSTEM_FONT, TA_BASELINE
 from ..emf.recorder import Recorder
@@ -419,7 +419,12 @@ class Texts(Strokes):
         elif area < 0:
             place, matrix = MIRRORED, matrix @ MIRRORED
         if place is not None:
-            points, area = place.inverse().transform(points), _area(matrix)
+            back = place.inverse()
+            origins = back.transform(points) if back is not None else ()
+            if back is None or any(dist(*ends) >= 0.5 for ends in zip(place.transform(origins), points, strict=True)):
+                # On something this close to a line GDI can't place letters.
+                return {*range(len(run.glyphs))}
+            points, area = origins, _area(matrix)
         angle = rounded(-degrees(atan2(matrix.m12, matrix.m11)) * 10) % 3600
         # A style that the fonts can't have is not asked of GDI, which would make it.
         style, member = text.font.style, text.face.member
