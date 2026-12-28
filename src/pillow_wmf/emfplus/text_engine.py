@@ -3,7 +3,7 @@
 from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
-from math import cos, floor, isfinite, pi, sin, sqrt
+from math import cos, floor, isfinite, pi, sin
 
 from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
@@ -27,6 +27,7 @@ from .glyphs import (
     compatible_advances,
     design_advance,
     design_outline,
+    drawn_cells,
     raster_em,
     realize,
     sideways,
@@ -316,9 +317,11 @@ class Text:
 
     def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
-        face, bold, found = self.face, self.wider, None
+        face, bold = self.face, self.wider
+        if compatible and self.measured():
+            return lru_cache(None)(drawn_cells(face, embolden=self.bold, oblique=self.italic))
+        linear, found = sideways(self.em_linear(self.baseline)), None
         if compatible:
-            linear = sideways(self.em_linear(self.baseline))
             found = CompatibleMeasures.create(face, self.size, linear, embolden=bold, natural=natural)
         if found is None:
             measure = lambda index: (  # noqa: E731
@@ -337,40 +340,25 @@ class Text:
         cell: tuple[float, int, int],
         matrix: Matrix | None = None,
         *,
-        from_ink: bool = False,
-        in_units: bool = False,
+        in_cell: bool = False,
         as_path: bool = False,
     ) -> PointF:
         """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
 
-        Without a matrix it is that of the realized font. ``from_ink`` slants the glyph about the left of its ink, as
-        PostScript outlines fitted to the grid are. ``in_units`` moves it by whole font units, see ``hangs_in_units``.
+        Without a matrix it is that of the realized font. ``in_cell`` is for a cell that already has the slant
+        of a simulated italic, see ``measured``.
         """
         (width, _, top), metrics = cell, self.face.design_metrics
         x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
-        if self.italic:
+        if self.italic and not in_cell:
             # A simulated italic slants the glyph down the column, about the middle of its own advance in the design,
-            # without simulated bold, or else about the left of its ink. A path is moved as if it slanted that way
-            # too, though it slants across the column: in whole font units, with simulated bold in the advance. So are
-            # PostScript outlines in ClearType.
-            if from_ink:
-                lean = OBLIQUE * self.face.design_spans.get(index, (0, 0))[0]
-                top -= lean >> 16 if in_units else lean / 0x10000
-            elif as_path or in_units:
-                top -= OBLIQUE * design_advance(self.face, index, embolden=self.wider) // 0x20000
+            # with simulated bold in it unless TrueType outlines are drawn. A path is moved as if it slanted that way
+            # too, though it slants across the column.
+            if as_path or not self.face.truetype:
+                top -= OBLIQUE * (design_advance(self.face, index, embolden=self.wider) >> 1) >> 16
             else:
                 top -= OBLIQUE / 0x10000 * self.face.design_advances.get(index, 0) / 2
-        if in_units and self.bold and self.straight():
-            # Windows' pictures have simulated bold a font unit higher here, by 0.96 to 1.01 thousandths of the em, and
-            # with a simulated italic as much further back too.
-            top -= 1
-            x -= self.italic
         across, down = vector(self.baseline if matrix is None else matrix, x, float(top))
-        if from_ink and self.bold:
-            # In simulated bold as well, the glyph stands a 64th of a pixel further back across the column.
-            m11, m12 = self.baseline.m11, self.baseline.m12
-            length = 64 * sqrt(m11 * m11 + m12 * m12)
-            across, down = sub(across, m11 / length), sub(down, m12 / length)
         return across, down
 
     def alone(self, index: int, width: float, realization: Realization) -> float:
@@ -389,16 +377,11 @@ class Text:
         scaled = self.face.design_advances.get(index, 0) * pixels / units
         return width + (scaled - floor(scaled + 0.5)) * units / pixels
 
-    def slants_from_ink(self, realization: Realization) -> bool:
-        """Whether upright glyphs slant about the left of their ink: in a simulated italic of PostScript outlines
-        by a hint that fits text to the grid, which are drawn without their hints."""
-        source = realization.source
-        fitted = source is not None and source.fitted and realization.compatible
-        return self.italic and not self.face.truetype and fitted
-
-    def hangs_in_units(self, realization: Realization) -> bool:
-        """Whether simulated styles move upright glyphs by whole font units: PostScript outlines in ClearType."""
-        return realization.smoothing is Smoothing.CLEAR_TYPE and not self.face.truetype
+    def measured(self) -> bool:
+        """Whether the cells of upright glyphs are measured from the glyphs as simulated styles draw them: those of
+        PostScript outlines that are fitted to the grid."""
+        simulated = self.bold or self.italic
+        return bool(simulated and not self.face.truetype and self.straight())
 
     def straight(self) -> bool:
         """Whether the baseline is along an axis of the device."""

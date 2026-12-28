@@ -6,7 +6,6 @@ world-to-device transform together.
 
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
-from itertools import pairwise
 from math import ceil, floor, hypot, inf, isfinite, sqrt
 from operator import sub
 
@@ -573,11 +572,11 @@ class TransformedFont(OutlineFont):
             whole=self.whole_pixels,
         )
 
-    def _instructed(self, index, scale, contours):
+    def _instructed(self, index, scale, contours, *, arcs):
         """The driver runs a font's instructions on the upright outline, whichever way the text runs, and turns what
         they make of it.
         """
-        fitted = None if self.instructions is None else self._fitted_contours(index, scale)
+        fitted = None if arcs or self.instructions is None else self._fitted_contours(index, scale)
         return contours if fitted is None else fitted
 
     def _turned_origin(self, index, scale) -> int:
@@ -619,8 +618,7 @@ class TransformedFont(OutlineFont):
         fitted = self.instructions.fitted(index, scale.per_em, kind, grids, bold=self.embolden)
         if fitted is None:
             return None
-        points = [(x, y, on) for (x, y), on in zip(fitted.points, fitted.on, strict=True)]
-        return [points[start:end] for start, end in pairwise((0, *(end + 1 for end in fitted.ends)))]
+        return fitted.contours()
 
     def _shift(self, index) -> tuple:
         """By the height of the glyph's cell above its baseline, and the font's descent across the run.

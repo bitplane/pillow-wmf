@@ -202,6 +202,26 @@ def styled(data: bytes, index: int) -> tuple[bytes, int, NamedStyle | None]:
             return data, index, style
 
 
+def bent_default(data: bytes, index: int) -> tuple[bytes, int]:
+    """A variable font at its default design, as plain font data and the index in those, for the index of a named style.
+
+    The format asks for an ``avar`` table that leaves the default design alone, but GDI+ draws it where the table says.
+    """
+    index, number = font_number(index), index >> 16
+    with (
+        reading_font(),
+        NumberedFont(BytesIO(data), fontNumber=index, recalcBBoxes=False, recalcTimestamp=False) as font,
+    ):
+        try:
+            with reading_font():
+                location = {axis.axisTag: axis.defaultValue for axis in font["fvar"].axes}
+                place = _place(font, location)
+                # Of outlines that FreeType varies, the place is written in that of the style.
+                return _instance(font, location, place, number) if any(place.values()) else (data, index)
+        except FormatError:
+            return data, index
+
+
 def _place(font: NumberedFont, location: dict[str, float]) -> dict[str, float]:
     """A place on the axes from -1 to 1, as ``avar`` bends them.
 

@@ -3,8 +3,10 @@
 from fractions import Fraction
 from pathlib import Path
 
+from PIL import Image
+
 from pillow_wmf import FontFace
-from pillow_wmf.embolden import _intersect, _normalize, bold_box, embolden, thicken
+from pillow_wmf.embolden import _intersect, _normalize, bold_box, embolden, smeared, thicken
 from pillow_wmf.transformed_font import TransformedFont
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -120,3 +122,34 @@ def test_bold_letters_grow_by_a_hundredth_of_the_em():
     # High ones whose samples are narrow get wider alone.
     assert bold_box((300 << 16, em), (6, 1), whole=True) == (0, 6 << 16, 0, 0)
     assert bold_box((72 << 16, em), (6, 1), whole=True) == (0, 4 << 16, 0, 0)
+
+
+def bolder_rows(*rows):
+    """Rows of ink, ``#``, after ``smeared``, whose new ink is ``+``."""
+    image = Image.new("L", (len(rows[0]), len(rows)))
+    image.putdata([255 * (sample == "#") for row in rows for sample in row])
+    result = smeared(image)
+    pixels, width = result.tobytes(), result.width
+    assert (width, result.height) == (image.width + 6, image.height)
+    grown = ["".join(".+"[level > 0] for level in pixels[at : at + width]) for at in range(0, len(pixels), width)]
+    return [
+        "".join("#" if old == "#" else new for old, new in zip(row.ljust(width, "."), new, strict=True))
+        for row, new in zip(rows, grown, strict=True)
+    ]
+
+
+def test_small_bold_letters_keep_clear_of_the_ink_that_follows():
+    # A pixel where there is room, less in a gap, but no less than 2 samples, and nothing over the next ink.
+    assert bolder_rows("##..........##") == ["##++++++....##++++++"]
+    assert bolder_rows("##.......##") == ["##+++....##++++++"]
+    assert bolder_rows("##...##") == ["##++.##++++++"]
+    assert bolder_rows("##.##") == ["##+##++++++"]
+
+
+def test_an_edge_of_a_small_bold_letter_moves_by_one_amount():
+    # Room for 6 and for 1 samples: both rows of the edge get 4, or all that is blank.
+    assert bolder_rows("##............", ".##.....##....") == ["##++++..............", ".##++++.##++++++...."]
+    # An edge that jumps by a pixel is another edge.
+    assert bolder_rows("##............", "########.....#") == ["##++++++............", "########++...#++++++"]
+    # Going down it also turns to the left, below ink.
+    assert bolder_rows("####......", "##.....##.") == ["####++++........", "##++++.##++++++."]

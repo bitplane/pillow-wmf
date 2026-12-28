@@ -31,6 +31,7 @@ from pillow_wmf.emfplus.glyphs import (
     GlyphSource,
     Smoothing,
     compatible_advances,
+    drawn_cells,
     enlarged,
     grayscale,
     raster_em,
@@ -873,6 +874,16 @@ def test_a_path_gradient_repeats_in_text_even_within_its_bounds(fonts):
 def test_glyphs_too_large_for_bitmaps_are_filled_with_the_brush(fonts):
     image = inked(fonts, GRADIENT, "A", (-100, 400), 900.0)
     assert image == filled(GRADIENT)
+
+
+@pytest.mark.parametrize(
+    ("bold", "italic", "cell"),
+    [(True, False, (940, 1120, 919)), (False, True, (920, 1120, 860)), (True, True, (943, 1120, 879))],
+)
+def test_upright_postscript_glyphs_are_measured_as_drawn(bold, italic, cell):
+    """In simulated styles, by whole pixels of the glyph at a pixel for each font unit. Its own cell is 920, 1120, 900."""
+    face = FontFace.from_path(FONTS / "upright-cff.otf")
+    assert drawn_cells(face, embolden=bold, oblique=italic)(face.cmap[0xAC00]) == cell
 
 
 def test_cells_of_upright_glyphs():

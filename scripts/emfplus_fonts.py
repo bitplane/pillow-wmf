@@ -122,6 +122,7 @@ STRING_FONTS = [
         "indic-widths.ttf",
         "hangul-more.ttf",
         "upright-cff.otf",
+        "upright-plain-cff.otf",
         "styles.ttf",
         "styles.otf",
         "bends.ttf",
@@ -172,6 +173,8 @@ STRING_FONTS = [
         "hinted.otf",
         "strokes.otf",
         "forced.otf",
+        "across.ttf",
+        "vertical-large-box.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

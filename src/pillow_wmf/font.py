@@ -49,7 +49,7 @@ from .font_tables import (
     post_header,
     reading_font,
 )
-from .font_variations import NamedStyle, named_styles, styled
+from .font_variations import NamedStyle, bent_default, named_styles, styled
 from .font_weight import font_bold_from, simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
@@ -319,7 +319,13 @@ class FontFace:
     def default_design(self) -> "FontFace | None":
         """For a named style of a variable font, the font at its default design, which lists all of the styles."""
         data, index = self._varied
-        return FontFace(data, index=font_number(index)) if index >> 16 and self.variable else None
+        if not index >> 16 or not self.variable:
+            return None
+        face = FontFace(data, index=font_number(index))
+        bent = bent_default(data, index)
+        if bent[0] is not data:
+            face._read(*bent, None)
+        return face
 
     def in_line_with(self, other: "FontFace") -> "FontFace":
         """This face with the lines of another."""

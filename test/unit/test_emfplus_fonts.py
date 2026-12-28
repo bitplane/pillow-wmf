@@ -184,6 +184,14 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-curved-bold",
         "-stems-on-side",
         "-bent-axes",
+        "-small-letters",
+        "-small-bold",
+        "-small-italic",
+        "-small-bold-italic",
+        "-touched-samples",
+        "-turned-bold-letters",
+        "-slanted-limits",
+        "-upright-untabled-cff",
     )
     for name, source in fixtures:
         if name.endswith(smooth):

@@ -487,7 +487,7 @@ class SizedFace:
         compatible = realization.compatible and not as_path
         cell_of = text.cells(compatible=compatible, natural=self.natural)
         matrix = text.baseline
-        ways = {"from_ink": text.slants_from_ink(realization), "in_units": text.hangs_in_units(realization)}
+        in_cell = compatible and text.measured()
         if as_path:
             # Glyphs that are paths have widths in the font's own direction with the tracking, as advances have.
             unit = divide(self.size, float(self.units))
@@ -507,7 +507,7 @@ class SizedFace:
             for at, hang in zip(cell, hangs, strict=True):
                 # A mark hangs as the first glyph of its cluster.
                 _, height, top = cell_of(glyphs[first if at in marks else at])
-                across, down = text.hung(glyphs[at], (hang, height, top), matrix, **ways, as_path=as_path)
+                across, down = text.hung(glyphs[at], (hang, height, top), matrix, in_cell=in_cell, as_path=as_path)
                 x, y = points[at]
                 result.append((add(x, across), add(y, down)))
         for mark, at in run.attached.items():

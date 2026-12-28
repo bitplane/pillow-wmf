@@ -228,6 +228,8 @@ def square(left, top, right, bottom):
         # A hole counts what the ink around it doesn't touch.
         ([square(0, 0, 320, 64), square(60, 0, 200, 64)[::-1]], [(0, 0, 1), (0, 3, 5)]),
         ([square(0, 0, 64, 64), square(64, 0, 128, 64)], [(0, 0, 2)]),
+        # The tip of a flat rhombus that sticks out of a square a little way.
+        ([square(0, 0, 200, 64), [(0, 32), (96, 0), (288, 32), (96, 64)]], [(0, 0, 5)]),
         ([[(0, 0), (100, 0)]], []),
         ([], []),
     ],

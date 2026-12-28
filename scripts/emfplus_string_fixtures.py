@@ -9,6 +9,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 from functools import partial
 from itertools import product
 
+from across_font import FACES
 from arabic_font import FAMILY as ARABIC
 from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
@@ -89,6 +90,7 @@ from kerning_font import (
     UPRIGHT_CFF,
     UPRIGHT_HEIGHTS,
     UPRIGHT_JOINS,
+    UPRIGHT_PLAIN_CFF,
     UPRIGHT_POSITIONS,
     UPRIGHT_SHAPES,
     UPRIGHT_VERT,
@@ -107,6 +109,7 @@ from stem_font import STROKES_FAMILY as STROKES
 from style_font import CURVED, DRAWN, DRAWN_BENT, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
+from vertical_font import LARGE as LARGE_BOX
 
 from pillow_wmf.emfplus.constants import (
     DriverStringOption,
@@ -823,10 +826,10 @@ def upright_cff(sheet):
     and unfitted, then in the TrueType font; across the bottom in bold italic and bold fitted, the font unstyled, and
     ``DrawDriverString`` in italic last.
 
-    A simulated italic fitted to the grid slants these glyphs about the left of their ink, and they lose their hints.
-    The cells leave out what Windows' rasterizer for PostScript outlines draws by its own rules: glyphs thinner than a
-    pixel at 8 pixels per em, edges on the middle of a pixel, and simulated bold without italic below 12 pixels per
-    em, unfitted, and on Latin letters turned sideways.
+    Windows measures these glyphs as the simulated styles draw them if they are fitted to the grid, and they lose
+    their hints. The cells leave out what Windows' rasterizer for PostScript outlines draws by its own rules: glyphs
+    thinner than a pixel at 8 pixels per em, edges on the middle of a pixel, and simulated bold without italic below
+    12 pixels per em, unfitted, and on Latin letters turned sideways.
     """
     text = "\u4e00\u3042\u30fc\uac00"
     flags = VERTICAL | Flag.NO_FONT_FALLBACK
@@ -847,6 +850,20 @@ def upright_cff(sheet):
     sheet.hint(FITTED)
     glyphs = CHARACTERS | DriverStringOption.VERTICAL | ADVANCE
     sheet.text("\u4e00\u3042\u30fc", (100, 70), 9.6, options=glyphs, family=UPRIGHT_CFF, style=ITALIC)
+
+
+def upright_untabled_cff(sheet):
+    """The font with PostScript outlines and no table for vertical text, in each style: across the top fitted to the
+    grid and unfitted, across the bottom smoothed and in lines from right to left."""
+    text, flags = "\u4e00\u3042\u30fc\uac00", VERTICAL | Flag.NO_FONT_FALLBACK
+    styles = 0, ITALIC, BOLD, BOLD | ITALIC
+    cells = [(FITTED, style, 12.4, 0) for style in styles] + [(UNFITTED, style, 12.4, 0) for style in styles]
+    cells += [(CLEAR, style, 11.3, 0) for style in styles] + [(SMOOTH_FITTED, ITALIC, 11.3, 0)]
+    cells += [(FITTED, style, 9.6, LEFTWARD) for style in styles[1:]]
+    for index, (hint, style, size, more) in enumerate(cells):
+        sheet.hint(hint)
+        rect = 1 + 16 * (index % 8), 2 + 63 * (index // 8), 14, 60
+        sheet.string(text, rect, size, family=UPRIGHT_PLAIN_CFF, style=style, flags=flags | more)
 
 
 def upright_lean(sheet):
@@ -914,7 +931,7 @@ def upright_cff_origins(sheet):
     """Single upright glyphs fitted to the grid, at sizes that put their origins across the column at 0.49, 0.5,
     0.505, 0.512, 0.52, 0.53, 0.55 and 0.6 of a pixel: in the font with PostScript outlines a Hangul syllable, an
     ideograph and kana in bold italic, the syllable in italic and in bold, then the ideograph and kana in the TrueType
-    font in bold italic. In bold italic the glyphs of PostScript outlines stand a 64th of a pixel further back.
+    font in bold italic.
 
     The cells leave out the syllable at 13 pixels per em, whose corner Windows' rasterizer for PostScript outlines
     keeps by its own rules, and the syllable in the TrueType font in bold italic, which Windows rounds further back.
@@ -2711,6 +2728,40 @@ def _curved(style, **options):
     return draw
 
 
+def slanted_limits(sheet):
+    """Simulated italics in gray about the size from which they are drawn as paths, in one font whose letters stay in its
+    ascent and descent, and in one whose outlines go far beyond those."""
+    letters = [
+        (SMOOTH_FITTED if at % 2 else SMOOTH, 0, ITALIC, LARGE_BOX, letter, size, (1 + 32 * at, 30))
+        for at, (letter, size) in enumerate((("A", 40), ("\u4e00", 41), ("A", 43), ("\u4e00", 45)))
+    ]
+    letters += [
+        (SMOOTH if row % 2 else SMOOTH_FITTED, 0, ITALIC, FACES["across.ttf"], "L", size, (2, 50 + 18 * row))
+        for row, size in enumerate((84, 88, 91, 92, 94))
+    ]
+    _place(sheet, letters)
+
+
+def slanted_limits_unsmoothed(sheet):
+    """The same without smoothing, in letters of which the sheet has room for a part."""
+    letters = [
+        (hint, 0, ITALIC, FACES["across.ttf"], "L", size, (2, 28 + 32 * row))
+        for row, (hint, size) in enumerate(((UNFITTED, 342), (FITTED, 356), (FITTED, 370), (FITTED, 372)))
+    ]
+    _place(sheet, letters)
+
+
+def slanted_limits_corners(sheet):
+    """The corners of large letters in the other font."""
+    letters = (
+        (FITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 162, (-67, 52)),
+        (FITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 163, (50, 52)),
+        (UNFITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 172, (-100, 194)),
+        (UNFITTED, 0, ITALIC, LARGE_BOX, "\u4e00", 180, (50, 194)),
+    )
+    _place(sheet, letters)
+
+
 def curved_advances(sheet):
     """Text in a font with PostScript outlines, whose advances are not rounded to pixels at any size."""
     sizes = (7.21, 7.42, 7.63, 7.84, 8.05, 8.26, 8.47, 8.68, 8.89, 9.1, 9.31, 9.52, 9.73, 9.94, 10.0)
@@ -2878,6 +2929,102 @@ def curved_bold(sheet):
         (SMOOTH, 0, BOLD, LETTERS, "e", 25, (105, 35)),
     )
     _place(sheet, letters)
+
+
+def _small_letters(sheet, style):
+    """Letters of Liberation Sans, whose instructions fit them to the pixels, at 9 to 12 pixels per em: in two
+    columns, the left one in ClearType and the right one in gray."""
+    for row, size in enumerate((9, 9.75, 10, 10.5, 11, 11.5, 11.75, 12)):
+        text = "Hamburg 12" if size < 11 else "Hamb 12"
+        for column, hint in enumerate((CLEAR, SMOOTH_FITTED)):
+            sheet.hint(hint)
+            place = 64 * column - 2, 16 * row, 0, 0
+            sheet.string(text, place, size, family="Liberation Sans", style=style, corners=False)
+
+
+def small_letters(sheet):
+    _small_letters(sheet, 0)
+
+
+def small_bold(sheet):
+    _small_letters(sheet, BOLD)
+
+
+def small_italic(sheet):
+    _small_letters(sheet, ITALIC)
+
+
+def small_bold_italic(sheet):
+    _small_letters(sheet, BOLD | ITALIC)
+
+
+def small_turned_bold(sheet):
+    """Small bold ClearType letters that do not stand level: on their side, upside down, mirrored and at an angle."""
+    ways = (turn(90), turn(270), turn(180), (-1.0, 0.0, 0.0, 1.0, 0.0, 0.0), (1.0, 0.0, 0.0, -1.0, 0.0, 0.0))
+    ways += ((0.0, 1.0, 1.0, 0.0, 0.0, 0.0), turn(10), (1.0, 0.0, 0.0, 1.6, 0.0, 0.0), (1.7, 0.0, 0.0, 1.0, 0.0, 0.0))
+    letters = (
+        # The way, the text, its size and place, and the style.
+        (0, "Hamg", 9, (4, 2), BOLD),
+        (0, "Ram", 13, (20, 2), BOLD),
+        (0, "eR8", 19, (38, 2), BOLD | ITALIC),
+        (0, "ga", 24, (62, 2), BOLD),
+        (1, "Ramg", 10, (90, 40), BOLD),
+        (1, "8am", 15, (104, 40), BOLD),
+        (1, "Rg", 22, (126, 40), BOLD),
+        (2, "Hamg", 11, (34, 46), BOLD),
+        (2, "Rae", 17, (36, 61), BOLD | ITALIC),
+        (2, "gR", 23, (38, 82), BOLD),
+        (3, "Hamg", 12, (80, 58), BOLD),
+        (3, "Rae", 18, (80, 74), BOLD),
+        (4, "8amg", 14, (44, 86), BOLD),
+        (4, "Reg", 20, (84, 82), BOLD),
+        (5, "Rag", 16, (122, 45), BOLD),
+        (5, "8a", 21, (106, 48), BOLD),
+        (6, "Hamg", 8, (2, 112), BOLD),
+        (7, "Ra", 9.75, (36, 122), BOLD),
+        (8, "Rg", 11.75, (64, 122), BOLD),
+    )
+    sheet.hint(CLEAR)
+    for way, text, size, at, style in letters:
+        sheet.text(text, at, float(size), matrix=ways[way], style=style, family="Liberation Sans")
+
+
+def turned_bold_letters(sheet):
+    """The same in letters of 25 to 50 pixels per em."""
+    mirrored, flipped, swapped = (-1.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, -1.0), (0.0, 1.0, 1.0, 0.0)
+    letters = (
+        (turn(90), "g", 25, (6, 2), BOLD),
+        (turn(270), "R", 26, (44, 22), BOLD),
+        (turn(180), "a", 27, (64, 4), BOLD),
+        (mirrored, "e", 28, (84, 18), BOLD),
+        (flipped, "g", 30, (86, 8), BOLD),
+        (swapped, "R", 31, (128, 2), BOLD),
+        (turn(90), "a", 36, (4, 28), BOLD | ITALIC),
+        (turn(180), "R", 33, (62, 27), BOLD | ITALIC),
+        (turn(10), "8", 34, (64, 50), BOLD),
+        (turn(270), "g", 48, (118, 58), BOLD),
+        (turn(90), "8", 49, (6, 58), BOLD),
+        (turn(180), "e", 50, (76, 62), BOLD),
+        (mirrored, "R", 47, (116, 96), BOLD),
+        (flipped, "a", 45, (2, 94), BOLD),
+        (swapped, "g", 44, (62, 92), BOLD),
+        (turn(270), "a", 51, (120, 126), BOLD),
+    )
+    sheet.hint(CLEAR)
+    for way, text, size, at, style in letters:
+        way = (*way, 0.0, 0.0)[:6]
+        sheet.text(text, at, float(size), matrix=way, style=style, family="Liberation Sans")
+
+
+def touched_samples(sheet):
+    """Bold letters so large that they paint every sample they touch, with flat tips that stick out of a stem."""
+    sheet.hint(CLEAR)
+    letters = (("B", 82, 0, 2), ("B", 80, 30, 2), ("B", 72, 58, 2), ("B", 56, 84, 2), ("B", 64, 102, 2))
+    letters += (("A", 82, 0, 34), ("A", 76, 32, 34), ("A", 60, 60, 34), ("q", 82, 82, 34), ("o", 68, 106, 34))
+    letters += (("k", 78, 0, 66), ("q", 74, 30, 66), ("A", 79, 56, 66), ("n", 82, 86, 66))
+    letters += (("B", 78, 0, 98), ("k", 66, 30, 98), ("q", 60, 54, 98), ("A", 68, 76, 98), ("B", 76, 100, 98))
+    for letter, size, x, y in letters:
+        sheet.text(letter, (x, y + 24), size, family=CURVED_POSTSCRIPT_FAMILY, style=BOLD, options=CHARACTERS)
 
 
 def turned_curved_bold(sheet):
@@ -3135,6 +3282,7 @@ SHEETS = {
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,
+    "upright-untabled-cff": upright_untabled_cff,
     "upright-lean": upright_lean,
     "upright-smooth": upright_smooth,
     "upright-cff-origins": upright_cff_origins,
@@ -3212,6 +3360,9 @@ SHEETS = {
     "slanted-ink-turned": slanted_ink_turned,
     "slanted-ink-curved": slanted_ink_curved,
     "slanted-ink-large": slanted_ink_large,
+    "slanted-limits": slanted_limits,
+    "slanted-limits-unsmoothed": slanted_limits_unsmoothed,
+    "slanted-limits-corners": slanted_limits_corners,
     "curved-advances": curved_advances,
     "curved-beyond-box": curved_beyond_box,
     "curved-driver-text": curved_driver_text,
@@ -3226,6 +3377,13 @@ SHEETS = {
     "curved-bold": curved_bold,
     "turned-curved-bold": turned_curved_bold,
     "stems-on-side": stems_on_side,
+    "small-letters": small_letters,
+    "small-bold": small_bold,
+    "small-italic": small_italic,
+    "small-bold-italic": small_bold_italic,
+    "small-turned-bold": small_turned_bold,
+    "turned-bold-letters": turned_bold_letters,
+    "touched-samples": touched_samples,
     "varied-driver-text": varied_driver_text,
     "wide-spaces": wide_spaces,
 }

@@ -24,6 +24,15 @@ from .outline_scan import flatten
 HUNDREDTH = 0x28F  # In 16.16.
 REPEATED = 50  # The most pixels of an em whose bold PostScript letters are copies of samples next to each other.
 
+# How many samples small letters in ClearType get bolder by, how many stay blank before the ink that follows, and the
+# least that an edge moves all the same.
+SMEARED = 6
+CLEAR = 4
+LEAST_SMEARED = 2
+# Letters of fewer pixels per em, and of fewer rows, keep clear of the ink that follows. Others are just wider.
+SMEARED_EM = 25
+SMEARED_ROWS = 49
+
 
 def _div(divisor: int, value: int) -> int:
     """``value / divisor`` rounded half away from zero (the rasterizer's CompDiv)."""
@@ -290,6 +299,68 @@ def repeated(image: Image.Image, across: int, down: int = 0) -> Image.Image:
             step = min(reached + 1, distance - reached) * (1 if steps > 0 else -1)
             result = ImageChops.lighter(result, ImageChops.offset(result, step * offset[0], step * offset[1]))
             reached += abs(step)
+    return result
+
+
+def _row_runs(image: Image.Image) -> list[list[tuple[int, int]]]:
+    """Where the runs of ink in each row of a mask begin and end."""
+    width, pixels, rows = image.width, image.tobytes(), []
+    for start in range(0, len(pixels), width):
+        row, runs, end = pixels[start : start + width] + b"\0", [], 0
+        while row.count(255, end):
+            left = row.index(255, end)
+            end = row.index(0, left)
+            runs.append((left, end))
+        rows.append(runs)
+    return rows
+
+
+def _edge_below(runs, below, edge: int) -> int | None:
+    """The edge that goes on in the next row from the right edge of a run, or None where it breaks off."""
+    after = next((left for left, _ in runs if left >= edge), None)
+    for left, right in below:
+        if left <= edge < right:
+            # It goes to the right, below what is blank in this row.
+            return right if right - edge < SMEARED and (after is None or right < after) else None
+    before = max((right for _, right in below if right <= edge), default=None)
+    if before is None or edge - before >= SMEARED:
+        return None
+    return before if any(left <= before and right == edge for left, right in runs) else None
+
+
+def smeared(image: Image.Image) -> Image.Image:
+    """A mask of 6 samples a pixel across, made bolder as DirectWrite does it with small letters in ClearType.
+
+    Ink reaches up to a pixel further to the right, but keeps clear of the ink that follows. An edge that runs down
+    through several rows moves by one amount in all of them, so that it stays as smooth as it was: the mean of what
+    there is room for.
+    """
+    rows = _row_runs(image)
+    moved = [{} for _ in rows]
+    for top, runs in enumerate(rows):
+        for _, edge in reversed(runs):
+            if edge in moved[top]:
+                continue
+            line = []
+            for row in range(top, len(rows)):
+                line.append((row, edge))
+                below = rows[row + 1] if row + 1 < len(rows) else ()
+                edge = _edge_below(rows[row], below, edge)
+                if edge is None:
+                    break
+            gaps = [
+                min((left - edge for left, _ in rows[row] if left >= edge), default=CLEAR + SMEARED)
+                for row, edge in line
+            ]
+            room = sum(min(max(gap - CLEAR, 0), SMEARED) for gap in gaps)
+            amount = max((room + len(gaps) // 2) // len(gaps), LEAST_SMEARED)
+            for (row, edge), gap in zip(line, gaps, strict=True):
+                moved[row].setdefault(edge, min(amount, gap))
+    result = Image.new("L", (image.width + SMEARED, image.height))
+    result.paste(image)
+    for row, edges in enumerate(moved):
+        for edge, amount in edges.items():
+            result.paste(255, (edge, row, edge + amount, row + 1))
     return result
 
 
