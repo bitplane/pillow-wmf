@@ -860,6 +860,11 @@ class TransformedFont(OutlineFont):
         """Whether simulated bold adds a pixel to the advances, which with PostScript outlines are wider already."""
         return self.embolden and not self.postscript
 
+    def advance_column(self):
+        """How far a unit of the font runs along the page's axes. PostScript outlines' driver holds that in 16.16."""
+        a, _, c, _ = self._device_matrix()
+        return (_fixed(a), _fixed(c)) if self.postscript else (a, c)
+
     def glyph_advance(self, index: int, *, bold=True) -> tuple[int, tuple[int, int]]:
         """The driver's 28.4 advance length (fxD) and vector (ptqD) along the glyph's own baseline.
 
@@ -873,10 +878,11 @@ class TransformedFont(OutlineFont):
             vector = tuple(v >> 32 for v in self._advance(index, matrix, bold))
             return 16 * self._advance_pixels(index, matrix, bold), vector
         units = self.design_advances.get(index, 0)
+        a, c = self.advance_column()
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         width = half_away(float32(units * length))
         pixel = 16 if bold and self.widened and units else 0
-        if not a and not matrix[3]:
+        if not matrix[0] and not matrix[3]:
             # A quarter turn keeps whole pixels.
             if self.widened and self._sideways(index):
                 width = float(width * self._room())
@@ -895,6 +901,7 @@ class TransformedFont(OutlineFont):
         if not b and not c or not a and not d:
             return self.glyph_advance(index)[0]
         units = self.design_advances.get(index, 0)
+        a, c = self.advance_column()
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         return float32(units * length) + (16 if self.widened and units else 0)
 
@@ -1114,13 +1121,15 @@ class TransformedFont(OutlineFont):
         return self.offset(-units)
 
     def blank_begins_before(self, index: int) -> bool:
-        """Whether a glyph is blank and has its pixel before its start, in a run that goes back over the page.
+        """Whether a blank glyph has its pixel before its start, in a run that goes back over the page's axes.
 
-        PostScript outlines on their side have it at the top of their cell, if the font's box reaches that far.
+        PostScript outlines without ink have the page's first pixel from the origin that lies in the font's box.
         """
-        if not self.postscript or self.bounds is None or index in self.ink_spans or not self._sideways(index):
+        frame = self.frame()
+        if not self.postscript or self.bounds is None or index in self.ink_spans or min(frame.base) >= 0:
             return False
-        return self.bounds[3] > self.turned.ascent and min(self.frame().base) < 0
+        low, high, _ = self.bitmap_box(index)[0 if frame.base[0] else 1]
+        return max(low, min(0, high - 1)) >= 0
 
     def turned_samples(self) -> bool:
         """Whether ClearType samples the glyphs along the run as it would upright.
@@ -1180,9 +1189,16 @@ class TransformedFont(OutlineFont):
 
     def outline_ink(self, index: int) -> tuple[int, int] | None:
         """Where along a baseline off the axes PostScript outlines start and end, both rounded down in 28.4: with their
-        simulated italic, but without the columns that simulated bold adds. None for other glyphs."""
-        if not self.postscript or self.turned is not None or not all(self.frame().base):
+        simulated italic, but without the columns that simulated bold adds. None for other glyphs.
+
+        A glyph without ink has a pixel within the font's box. The driver measures it along the page's rows, not the
+        baseline, and so puts it before the start of a text that goes back over the page where the box ends there."""
+        if not self.postscript or not all(self.frame().base):
             return None
+        if self.bounds is not None and index not in self.ink_spans:
+            (low, high, _), _ = self._outline_box(index, level=True)
+            left = max(low, min(0, high - 1))
+            return 16 * left, 16 * left + 16
         start, end = self._ink_along(index)
         return floor(16 * start), floor(16 * end)
 

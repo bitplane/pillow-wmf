@@ -133,6 +133,8 @@ _BOTH_LETTERS = {"THAI": (0xE01, 0xE02), "HEBREW": (0x5D0, 0x5D1)}
 _ANY_LAYOUT = frozenset(("SINHALA", "TIBETAN", "MONGOLIAN", "PHAGS-PA"))
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
+# Punctuation, signs and Latin letters of the width of an ideograph, which are items apart from the letters beside them.
+EASTERN_SIGN = "eastern sign"
 PLACEHOLDER = "dotted circle"
 SUPPLEMENT = "Syriac supplement"
 CONTROL, WESTERN = "control", "LATIN"
@@ -299,6 +301,11 @@ def _script(character):
         return digits if category == "Nd" and digits in _DIGITS_APART else script
     if category == "Cc":
         return CONTROL
+    # The signs of currencies are Latin beside any letters, but for the sheqel and the dong.
+    if category == "Sc" and 0x20A0 <= code < 0x20D0 and code not in (0x20AA, 0x20AB):
+        return WESTERN
+    if _is_eastern_sign(code, category):
+        return EASTERN_SIGN
     if "0" <= character <= "9":
         return NUMBER
     if 0xFFA0 <= code < 0xFFDD:
@@ -312,6 +319,16 @@ def _script(character):
         # Fractions, currency signs and the like, which are of the script of their block.
         return unicodedata.name(character).split()[0]
     return NEUTRAL
+
+
+def _is_eastern_sign(code, category):
+    """Whether a character is a sign, or a Latin letter, as wide as an ideograph and of no script of East Asia."""
+    if not 0x2FF0 <= code < 0x10000 or 0x3300 <= code < 0x3358 or 0xA000 <= code < 0xA4D0:
+        return False
+    if category in ("Lo", "Nd", "Nl") or unicodedata.east_asian_width(chr(code)) not in "FHW":
+        return False
+    name = unicodedata.name(chr(code), "")
+    return name.startswith("FULLWIDTH ") or category[0] in "NPSZ" and not ("KATAKANA" in name or "HANGUL" in name)
 
 
 def whole_characters(characters):
@@ -694,12 +711,8 @@ def _take_letters(characters, letters):
 
 
 def is_one_item(characters) -> bool:
-    """Whether GDI measures a text in one piece: it is one item at most, whose first sign is no letter's."""
-    if not characters:
-        return True
-    first = itemize_letters(characters[0], range(1))[0][0]
-    items = itemize_letters(characters, range(len(characters)))
-    return len(items) == 1 and (first != NEUTRAL or items[0][0] == NEUTRAL or characters[0].isspace())
+    """Whether GDI measures a text in one piece: it is one item at most."""
+    return not characters or len(itemize_letters(characters, range(len(characters)))) == 1
 
 
 def _join_items(characters, scripts):

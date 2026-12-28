@@ -26,7 +26,7 @@ from kerning_font import font_bytes
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
-from pillow_wmf.complex_text import ComplexRun, itemize_letters, lacking
+from pillow_wmf.complex_text import ComplexRun, is_one_item, itemize_letters, lacking
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.scripts import KHMER
@@ -196,6 +196,23 @@ def test_thai_lao_and_hangul_lie_where_windows_has_them(name):
 def test_hangul_keeps_the_spaces_beside_it_and_leaves_signs_to_items_of_their_own():
     native = NATIVE["items"]
     assert {text: [members[0] for _, members in itemize_letters(text, range(len(text)))] for text in native} == native
+
+
+@pytest.mark.parametrize(
+    "text, items",
+    [
+        ("\uff0c\u4e00", [0, 1]),
+        ("\u4e00\uff0c", [0, 1]),
+        ("\uff0c\u3001", [0]),
+        # The sign of the euro is as Latin as the letter, and that of the sheqel is not.
+        ("A\u20ac", [0]),
+        ("\u20ac\u4e00", [0, 1]),
+        ("\u20aa\u4e00", [0]),
+    ],
+)
+def test_signs_as_wide_as_ideographs_are_items_apart_from_letters(text, items):
+    assert [members[0] for _, members in itemize_letters(text, range(len(text)))] == items
+    assert is_one_item(text) == (len(items) == 1)
 
 
 def test_the_last_glyph_of_an_item_of_hangul_keeps_its_width_when_squeezed():
