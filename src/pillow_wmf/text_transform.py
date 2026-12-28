@@ -61,7 +61,8 @@ class TransformedRun:
     """Glyph pixel origins, the 28.4 total advance and aligned origin, and
     the glyphs' 28.4 baseline offsets. ``length`` is the 28.4 total along the
     baseline that explicit advances reach, before it is split across x and y;
-    ``starts`` are the 28.4 lengths at which the letters of a run by their own device advances start.
+    ``starts`` are the 28.4 lengths at which its letters start, and at which the last one ends. In a run by their own
+    device advances those are sums of whole units, which differ a little from where the letters lie.
     ``bounds`` is the 28.4 cell, along the glyphs' own baseline and across it, of
     a run placed by its glyphs' centres: left, right, top and bottom."""
 
@@ -85,6 +86,7 @@ def place_run(
     baseline=None,
     side=None,
     spaces=None,
+    lengths=(),
     start_rounding=None,
     measuring=False,
     max_pixels,
@@ -95,7 +97,8 @@ def place_run(
     along it; ``side`` the same across it, for paired (ETO_PDY) advances.
     ``spaces`` are the 28.4 spacing along the baseline after each glyph. In a
     run by the letters' own device advances they hold those too, and
-    ``start_rounding`` takes the length at which a letter starts to 28.4.
+    ``lengths`` are the same in whole 28.4 units, or ``start_rounding``
+    takes where each letter starts to such units.
     ``measuring`` places them for a recording's boxes.
     """
     spaces = spaces or (0,) * len(letters)
@@ -123,10 +126,14 @@ def place_run(
             x = half_away(float32(ux * float32(along)))
             y = half_away(float32(uy * float32(along)))
             positions.append((x, y))
-            starts.append(start_rounding(along) if start_rounding else along)
-        length = None if start_rounding else along
+            starts.append(along)
+        length = along
+        if lengths:
+            length, starts = None, accumulate(lengths, initial=0)
 
     total = positions.pop()
+    if start_rounding:
+        length, starts = None, [*map(start_rounding, starts[:-1]), _measured(*total)]
     shift = alignment.back(total)
     glyphs = []
     for (drawn, index), (px, py) in zip(letters, positions, strict=True):
@@ -135,7 +142,7 @@ def place_run(
         y = (origin_y + py - shift[1] + 8) >> 4
         glyphs.append((x, y, glyph))
     start = origin_x - shift[0], origin_y - shift[1]
-    return TransformedRun(tuple(glyphs), total, start, tuple(positions), length, bounds, tuple(starts[:-1]))
+    return TransformedRun(tuple(glyphs), total, start, tuple(positions), length, bounds, tuple(starts))
 
 
 def _gen_widths(alpha, beta, width, top, bottom, height):
@@ -353,12 +360,15 @@ def _mirrored_reach(font, index):
 def _drawn_reach(font, run, letters, explicit):
     """Where the cell of a drawn run that keeps to its baseline starts and ends along it, in 28.4."""
     bx, by = font.frame().base
-    offsets, lengths, starts = run.offsets, run.starts, None
+    offsets, lengths, starts = run.offsets, run.starts[:-1], None
+    length = _run_reach(run)
+    past = run.starts[-1] if lengths else length
     if not by and bx > 0 and font.smoothing != "cleartype":
         # Rightward, glyphs without ClearType lie at whole pixels: their
         # ink ends from there, not from their exact origins.
         ox = run.origin[0]
         offsets, lengths = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets], ()
+        past = length
     lengths = lengths or [_ahead(font, offset) for offset in offsets]
     sampled = font.turned_samples()
     if sampled:
@@ -380,7 +390,8 @@ def _drawn_reach(font, run, letters, explicit):
                 (own, i, own.slanted_ink(i) or own.ink(i), own.outline_ink(i)) for own, i in letters
             )
         ]
-    right = max(0, _run_reach(run), *map(add, lengths, ends))
+    # The cell reaches as far past the run's end as the last ink does past the letters' advances.
+    right = max(0, length, *(length + start + end - past for start, end in zip(lengths, ends, strict=True)))
     if not explicit and not sampled:
         return 0, right
     left = _earliest_ink(letters, lengths) if starts is None else min(0, *map(add, lengths, starts))
@@ -578,25 +589,29 @@ def mirrored_advances(letters, spaces, unit, whole):
     return tuple(end - start for start, end in pairwise([0, *logical])), None
 
 
-def own_advances(font, letters, spaces, baseline, unit, logical_length, *, rotating, extra, whole):
+def own_advances(font, letters, spaces, baseline, unit, logical_length, *, rotating, extra, whole, indices):
     """What ``place_run`` takes for a run that is given no advances: its letters' own and the ``spaces`` after them.
 
     ``unit`` is the device image of a logical unit along the baseline, and ``logical_length`` its inverse length.
-    Runs with character ``extra`` or ``whole`` advances go by 28.4 device
-    lengths, others by whole logical units.
+    Runs of glyph ``indices`` and those with character ``extra`` or ``whole``
+    advances go by 28.4 device lengths, others by whole logical units.
     """
     if not rotating:
-        advances, lengths = mirrored_advances(letters, spaces, hypot(*unit), whole)
+        advances, lengths = mirrored_advances(letters, spaces, hypot(*unit), whole or indices)
         return {"advances": advances, "spaces": lengths}
     placing = {}
-    if extra or whole:
-        # Windows rounds where the letters of a run with character extra start, and cuts where others do.
-        placing = {"baseline": (*baseline[:2], 1.0), "start_rounding": half_away if extra else int}
+    if extra or whole or indices:
+        placing = {"baseline": (*baseline[:2], 1.0)}
     if font.advance_matrix is not None:
-        return placing
+        return placing | {"start_rounding": half_away if extra else int} if placing else placing
     if placing:
-        lengths = [drawn.advance_length(index) + space for (drawn, index), space in zip(letters, spaces, strict=True)]
-        return placing | {"advances": (0,) * len(letters), "spaces": lengths}
+        exact = [drawn.advance_length(index) + space for (drawn, index), space in zip(letters, spaces, strict=True)]
+        placing |= {"advances": (0,) * len(letters), "spaces": exact}
+        if indices and not extra:
+            # Windows' pictures of glyph indices have the last letter's start cut. Why they differ isn't known.
+            return placing | {"start_rounding": int}
+        lengths = [drawn.glyph_advance(index)[0] + space for (drawn, index), space in zip(letters, spaces, strict=True)]
+        return placing | {"lengths": lengths}
     return {"advances": turned_advances(letters, spaces, logical_length), "spaces": None}
 
 
