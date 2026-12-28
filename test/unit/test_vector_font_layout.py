@@ -63,6 +63,7 @@ import vector_font
 
 from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.constants import ETO_IGNORELANGUAGE
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import EncodedText, GlyphIndices, UnicodeText
 from pillow_wmf.rendering import render
@@ -484,6 +485,26 @@ def test_runs_against_their_glyphs_measure_alike_on_mirrored_pages(signs, escape
 
     assert len(measured(1, 1)) == 2
     assert measured(*signs) == measured(1, 1)
+
+
+@pytest.mark.parametrize("quality", (0, 5))
+@pytest.mark.parametrize("escapement", (0, 900, 1800, 2700))
+def test_strokes_are_placed_alike_in_text_that_skips_the_language_pack(fonts, escapement, quality):
+    # Strokes go by their own widths in either.
+    font = FontRequest(
+        20, escapement=escapement, orientation=escapement, quality=quality, face_name="Pillow WMF Vector Tail"
+    )
+    pictures, records = [], []
+    for options in (0, ETO_IGNORELANGUAGE):
+        for dc in (RasterContext(96, 96, fonts=fonts), Recorder(fonts=fonts)):
+            dc.select_object(dc.create_font(font))
+            dc.ext_text_out(48, 48, UnicodeText("AB A"), options, None, ())
+            if isinstance(dc, RasterContext):
+                pictures.append(dc.image.tobytes())
+            else:
+                records.append(dc.metafile().header.bounds)
+    assert pictures[0] == pictures[1]
+    assert records[0] == records[1]
 
 
 def _runs(fonts, *steps):
