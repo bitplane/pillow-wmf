@@ -56,6 +56,14 @@ SIDEWAYS = (
         for em in (10, 11, 12, 16)
     ),
 )
+# Accents on a space, whose ink ends before it does.
+MARKS = (
+    *(
+        (4, 12, "Upright Mark Heights", em, 300, " \u3099", 3, 400, 0, (0, 0), ())
+        for em in (10, 11, 12, 13, 15, 16, 17, 18)
+    ),
+    *((4, 12, "Controls", em, 300, " \u0301", 3, 400, 0, (0, 0), ()) for em in (10, 12, 13, 15, 16, 17, 18, 19)),
+)
 
 
 def emf_cases():
@@ -63,3 +71,4 @@ def emf_cases():
     yield "emf-text-slanted-stems", sign_item_cases.sheet(STEMS)
     yield "emf-text-rare-places", sign_item_cases.sheet(RARE)
     yield "emf-text-sideways-starts", sign_item_cases.sheet(SIDEWAYS)
+    yield "emf-text-marks-on-spaces", sign_item_cases.sheet(MARKS)
