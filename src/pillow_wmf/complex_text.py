@@ -285,7 +285,7 @@ _TONES_OF_HANGUL = "\u302e\u302f"
 _WITH_FEW_MARKS = frozenset((WESTERN, "CYRILLIC", KANA, IDEOGRAPHIC))
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
-_WITH_VARIATIONS = frozenset((SINHALA, KHMER, MYANMAR, HANGUL, PLACEHOLDER, *_UNIVERSAL))
+_WITH_VARIATIONS = frozenset((SINHALA, KHMER, MYANMAR, HANGUL, PLACEHOLDER, SIGN, *_UNIVERSAL))
 _WITH_DANDAS = frozenset((*_INDIAN, "LIMBU", "SYLOTI NAGRI", "MEETEI MAYEK", "GRANTHA"))
 _DANDAS, _CARRIERS = "\u0964\u0965", " " + CIRCLE
 _CARRIED = VARIATION_SELECTORS.union(JOINERS)
@@ -535,13 +535,14 @@ def _replaces(engine, face):
 def _plain_engine(script, face, text):
     """What lays out an item of letters, digits or signs that need no layout, or None in a face without any for them.
 
-    A layout without substitutions still places marks after a letter, but not in items of Latin or East Asia.
+    A layout without substitutions still places marks after a letter, but not in items of Latin or East Asia, and
+    kerns signs of no script.
     """
     if script == CONTROL or script in _DIGITS:
         return None
     engine = PLAIN_ENGINES.get(script, WESTERN_ENGINE)
     marked = any(zero_width(one) or (_is_mark(one) and script not in _WITH_LOOSE_MARKS) for one in text[1:])
-    used = engine.tag in face.substituted_scripts or marked
+    used = engine.tag in face.substituted_scripts or marked or script == SIGN
     return engine if used and engine.shaper(face) else None
 
 
@@ -1346,7 +1347,7 @@ class ComplexRun:
         indices = [index for cluster in clusters for index in cluster.indices]
         scripts = {*_scripts_along(self.characters[index] for index in indices)}
         syllables = any(ENGINES[script].syllables for script in scripts & ENGINES.keys())
-        if syllables or (not backward and scripts & {COMMON, IDEOGRAPHIC, *_SARA_AM, *PLAIN_ENGINES}):
+        if syllables or (not backward and scripts & {COMMON, SIGN, IDEOGRAPHIC, *_SARA_AM, *PLAIN_ENGINES}):
             return itemize_letters(self.characters, indices)
         return itemize(self.characters, clusters)
 

@@ -388,12 +388,19 @@ class FontFace:
     @cached_property
     def layout_scripts(self) -> frozenset[str]:
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
-        return self.substituted_scripts | self.positioned_scripts
+        with self.tables() as font:
+            return script_tags(font, "GSUB") | script_tags(font, "GPOS")
 
     @cached_property
     def substituted_scripts(self) -> frozenset[str]:
-        """The OpenType scripts the face's GSUB table covers, read on first use."""
+        """The OpenType scripts GDI finds in the face's GSUB table, read on first use.
+
+        It passes over a table whose only feature is the one for vertical text.
+        """
         with self.tables() as font:
+            features = getattr(font["GSUB"].table, "FeatureList", None) if "GSUB" in font else None
+            if features and [record.FeatureTag for record in features.FeatureRecord] == ["vert"]:
+                return frozenset()
             return script_tags(font, "GSUB")
 
     @cached_property

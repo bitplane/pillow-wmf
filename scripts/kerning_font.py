@@ -110,7 +110,7 @@ KHMER_WITHOUT_GDEF, KHMER_WITH_GDEF = "Pillow WMF Khmer w9", "Pillow WMF Khmer w
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
-SIGNS = "Pillow WMF Signs"
+SIGNS, KERNED_SIGNS, TURNED_SIGNS = "Pillow WMF Signs", "Pillow WMF Kerned Signs", "Pillow WMF Turned Signs"
 HYPHENS, HYPHENS_LARGE = "Pillow WMF Hyphens", "Pillow WMF Hyphens Large"
 HYPHENS_DASH, HYPHENS_NOTDEF = "Pillow WMF Hyphens Dash", "Pillow WMF Hyphens Notdef"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
@@ -1305,8 +1305,29 @@ feature kern { lookup letters; lookup signs; lookup digits; } kern;
 """
 
 
-def signs_font_bytes():
-    return font_bytes(SIGNS, SIGNS_GLYPHS, SIGNS_FEATURES, unicode=0b11 | 1 << 31, pages=0b1)
+# Pairs of a kind: of signs, two of which also move the second one, of raised and wide digits, and of letters.
+KERNED_SIGNS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+lookup moved { pos quote <0 0 150 0> dash <90 110 60 0>; } moved;
+lookup signs { pos [dash quote dots star] [dash quote dots star] 160; } signs;
+lookup digits { pos [raised wide] [raised wide] 230; } digits;
+lookup letters { pos [A b] [A b] 270; } letters;
+feature kern { lookup moved; lookup signs; lookup digits; lookup letters; } kern;
+"""
+
+
+def signs_font_bytes(name=SIGNS, features=SIGNS_FEATURES, pages=0b1):
+    return font_bytes(name, SIGNS_GLYPHS, features, unicode=0b11 | 1 << 31, pages=pages)
+
+
+def kerned_signs_font_bytes():
+    return signs_font_bytes(KERNED_SIGNS, KERNED_SIGNS_FEATURES)
+
+
+def turned_signs_font_bytes():
+    """The font that kerns signs, with Japanese as a code page, so that it has a form for vertical text."""
+    return signs_font_bytes(TURNED_SIGNS, KERNED_SIGNS_FEATURES, pages=1 | 1 << 17)
 
 
 def syllabics_font_bytes():
@@ -1807,6 +1828,8 @@ FILES = {
     "plain-thaana.ttf": plain_thaana_font_bytes,
     "astral.ttf": astral_font_bytes,
     "signs.ttf": signs_font_bytes,
+    "kerned-signs.ttf": kerned_signs_font_bytes,
+    "turned-signs.ttf": turned_signs_font_bytes,
     "turned-arabic.ttf": turned_arabic_font_bytes,
     "turned-deletion.ttf": turned_deletion_font_bytes,
     "turned-alternate.ttf": turned_alternate_font_bytes,
