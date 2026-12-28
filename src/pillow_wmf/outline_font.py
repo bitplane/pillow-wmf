@@ -8,7 +8,7 @@ import freetype as ft
 
 from .binary import ResourceLimitError
 from .components import UNROUNDED, offset_grids, scaled_offsets
-from .embolden import embolden, postscript_turned, turned_contours
+from .embolden import embolden, turned_contours
 from .freetype_face import FREETYPE, Face, UnrealizedFont, design_contours, dropout_control
 from .glyph import Glyph, pixel_mask
 from .numeric import half_away
@@ -138,7 +138,7 @@ class OutlineFont:
         one does not.
         """
         strength = self._strength()
-        turned = (postscript_turned if self.postscript else turned_contours)(contours)
+        turned = turned_contours(contours)
         return embolden(contours, strength + 1, max(0, strength), grid_fitted=self._grid_fitted(), turned=turned)
 
     def _smears(self, index) -> list:

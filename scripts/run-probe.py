@@ -192,6 +192,7 @@ PROBES = {
         {"font-edges": (), "font-links": ("--links",), "font-links-large": ("--large-links",)},
     ),
     **_family("probe-windows-font-axes.py", "font-axes", {"font-axes": (), "font-styles": ("--styles",)}),
+    "font-names": Probe("probe-windows-font-names.py", ("--output", "font-names"), "font-names"),
     "emf-fonts": Probe("probe-windows-emf-fonts.py", output="emf-fonts"),
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "recorded-clips": Probe("probe-windows-recorded-clips.py", output="recorded-clips"),
@@ -231,7 +232,10 @@ PROBES = {
         "probe-windows-postscript-stems.py", ("--output", "postscript-stems"), "postscript-stems"
     ),
     "postscript-faces": Probe(
-        "probe-windows-postscript-faces.py", ("--output", "postscript-faces"), "postscript-faces"
+        "probe-windows-free-faces.py", ("postscript_faces", "--output", "postscript-faces"), "postscript-faces"
+    ),
+    "truetype-faces": Probe(
+        "probe-windows-free-faces.py", ("truetype_faces", "--output", "truetype-faces"), "truetype-faces"
     ),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-dual": Probe("probe-windows-emfplus-dual.py", output="emfplus-dual"),

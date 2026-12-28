@@ -1,8 +1,9 @@
-"""What a face's weight costs in GDI's mapper, and when GDI emboldens one."""
+"""What a face costs in GDI's mapper, and when GDI emboldens one."""
 
 from math import inf
 
 BOLD = 0x20  # The flag in OS/2 fsSelection.
+FF_SWISS = 0x20
 
 
 def simulates_bold(weight, requested, *, bold_from=inf) -> bool:
@@ -28,6 +29,22 @@ def mapper_weight_cost(weight, requested, *, bold_from=inf) -> int:
 def mapper_slant_cost(italic, requested) -> int:
     """The mapper's penalty for a face's slant: little, so that an upright face of the right weight is slanted instead."""
     return 0 if italic == requested else 1 if requested else 4
+
+
+def mapper_class_cost(declared, requested) -> int:
+    """The mapper's penalty for a face's pitch and family against a request's lfPitchAndFamily.
+
+    An unspecified pitch barely prefers a variable one and FIXED_PITCH all but requires a fixed one; an unspecified
+    family means FF_SWISS unless the face declares none.
+    """
+    fixed, pitch = declared & 3 == 1, requested & 3
+    family, wanted = declared & 0x70, requested & 0x70
+    cost = int(fixed) if not pitch else 15000 * (not fixed) if pitch == 1 else 350 * fixed
+    if not wanted and family:
+        wanted = FF_SWISS
+    if wanted != family:
+        cost += 8000 if not family else 9000 + 50 * ((wanted > 0x30) != (family > 0x30))
+    return cost
 
 
 def usual_place(face) -> int:

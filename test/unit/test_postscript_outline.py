@@ -13,6 +13,7 @@ from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
+from pillow_wmf.emfplus.glyphs import GlyphSource, Smoothing
 from pillow_wmf.font_scaler import lines_per_em, postscript_slant, stem_scales
 from pillow_wmf.font_tables import STANDARD_STEM, StandardStems
 from pillow_wmf.freetype_face import Face
@@ -309,6 +310,37 @@ def test_standard_stems_by_glyph():
     read = StandardStems._stated(dictionaries, (0, 1))
     assert [read.stated(glyph) for glyph in range(2)] == [(80, 60), (20, 60)]
     assert [read[glyph] for glyph in range(2)] == [80, 60]
+
+
+@pytest.mark.parametrize(
+    ("private", "covering", "darkening"),
+    [
+        ({"StdVW": 83, "StdHW": 38}, 76, 83),
+        ({"StdVW": 40, "StdHW": 60}, 60, 40),
+        ({"StdHW": 60}, 60, 60),
+        ({}, STANDARD_STEM, STANDARD_STEM),
+    ],
+)
+def test_gdiplus_darkens_by_the_upright_stems_alone(private, covering, darkening):
+    stems = StandardStems._stated([SimpleNamespace(**private)])
+    assert (stems[0], stems.darkening(0)) == (covering, darkening)
+
+
+def test_thin_level_stems_do_not_make_gray_text_of_gdiplus_darker():
+    """At 24 pixels a letter gets wider by 3 samples of 16 for stems of 83 units, and by 4 for those of 76."""
+
+    def ink(upright, level):
+        face = font(private={"StdVW": upright, "StdHW": level})
+        source = GlyphSource.create(face, (24 << 16, 0, 0, 24 << 16), 24, smoothing=Smoothing.GRAY, hinted=False)
+        return source.mask(face.cmap[ord("A")], 0, 0, 1 << 20).pixels
+
+    assert ink(83, 38) == ink(83, 83) != ink(76, 76)
+
+
+def test_gdiplus_darkens_each_glyph_by_its_own_dictionary():
+    dictionaries = SimpleNamespace(StdVW=83, StdHW=38), SimpleNamespace(StdVW=20, StdHW=90)
+    stems = StandardStems._stated(dictionaries, (0, 1, 7))
+    assert [stems.darkening(glyph) for glyph in range(4)] == [83, 20, STANDARD_STEM, 83]
 
 
 def test_standard_stems_that_cannot_be_read_are_the_usual_ones():

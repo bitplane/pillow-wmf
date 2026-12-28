@@ -17,10 +17,9 @@ import freetype as ft
 
 from .binary import FormatError
 from .budget import recall
-from .components import offset_grids
 from .embolden import postscript_repeats
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
-from .font_family import FontNames, family_name
+from .font_family import FontNames, family_name, pitch_and_family
 from .font_queries import answering
 from .font_scaler import (
     OBLIQUE,
@@ -186,6 +185,9 @@ class FontFace:
             if not self.family:
                 raise FormatError("The font has no family name")
             self.names = FontNames.read(font, styled=bool(style or self.styles))
+            self.full_name = self.names.full if style is None else f"{self.family} {style.name}"
+            self.family_alias = self.names.alias if style is None else ""
+            self.pitch_and_family = pitch_and_family(font)
             self.member = style.member(self.names) if style is not None else self.names.member()
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
@@ -220,10 +222,14 @@ class FontFace:
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
             self.composites = self.standard_stems = self.stem_hints = None
+            # The instructions of TrueType outlines as ClearType text runs them; None without any.
+            self.instructions = None
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
                 self.hinted = "fpgm" in font or boxes.instructed()
                 self.composites = boxes.composites()
+                if self.hinted:
+                    self.instructions = boxes.programs(font, style.coordinates if style is not None else ())
                 maxp = font["maxp"]
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
@@ -709,6 +715,7 @@ class FontFace:
             outlined=outlined,
             compatible_widths=not size.natural_widths,
             programs=self.programs,
+            instructions=self.instructions,
             cleartype_rows=self.cleartype_rows(size.whole),
         )
 
@@ -927,6 +934,7 @@ class FontFace:
                 whole_pixels=face.scaled_widths.whole_pixels,
                 compatible_widths=not natural_widths,
                 programs=face.programs,
+                instructions=face.instructions,
             )
 
         styles = synthetic_bold, synthetic_italic, blank, natural_widths, proportional
@@ -964,13 +972,9 @@ class FontFace:
         cleartype_rows = self.cleartype_rows(whole)
         try:
             answered = self.answered(
+                # ``instructions`` fit letters for ClearType.
                 stretched=stretched,
-                smoothing=size.smoothing,
-                compatible=not size.natural_widths,
-                symmetric=cleartype_rows > 1,
-                bold=size.bold and size.smoothing == "cleartype",
-                grids=offset_grids((1, 0, int(size.italic), 1), cleartype=size.smoothing == "cleartype"),
-                large=size.bold and size.smoothing == "cleartype" and whole > 50,
+                smoothing=None if size.smoothing == "cleartype" else size.smoothing,
             )
             with FREETYPE:
                 font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)
@@ -1036,6 +1040,7 @@ class FontFace:
             plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
             blank=size.blank,
             composites=self.composites,
+            instructions=self.instructions,
             strike=strike,
             outlines=outlines,
             turned_masks=turned_masks,
@@ -1133,6 +1138,8 @@ class StyledFace:
 
     def __init__(self, font: FontFace, style: NamedStyle):
         self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
+        self.full_name, self.family_alias = f"{font.family} {style.name}", ""
+        self.pitch_and_family = font.pitch_and_family
         self.truetype, self.member = font.truetype, style.member(font.names)
         self.bold_from = style.bold_from(font.truetype)
         self._font, self._number, self.style = font, style.number, style

@@ -58,6 +58,10 @@ class NamedStyle:
     width: float
     # The ascent and descent of the default design. With TrueType outlines GDI has them for all styles.
     cell: tuple[int, int]
+    # What it is called in its family, whose name comes before it in the name of the font by itself.
+    name: str = ""
+    # Its place on each axis in 2.14, which instructions can ask for.
+    coordinates: tuple[int, ...] = ()
 
     def family(self, name: str) -> str:
         """The family of the style in a font whose family has a name."""
@@ -122,7 +126,7 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
     axes, places = font["STAT"].table.DesignAxisRecord.Axis, font["STAT"].table.AxisValueArray.AxisValue
     names, slanted = font["name"], bool(font["OS/2"].fsSelection & 1)
     weight, italic = location.get("wght", font["OS/2"].usWeightClass), slanted or location.get("ital", 0) > 0
-    width, found, parts = location.get("wdth", 0), {}, []
+    width, found, parts, called = location.get("wdth", 0), {}, [], []
     for value in places:
         if value.Format == 4 and all(
             location.get(axes[record.AxisIndex].AxisTag) == record.Value for record in value.AxisValueRecord
@@ -142,14 +146,22 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
                 weight = _nominal(value)
             italic |= tag == "ital" and _nominal(value) > 0
         italic |= "italic" in name.casefold().split()
-        if value.Flags & ELIDABLE or value in parts or name.casefold() in MEMBERS:
+        if value.Flags & ELIDABLE or value in called:
+            continue
+        called.append(value)
+        if name.casefold() in MEMBERS:
             continue
         if value.Format != 4 and (tag, _nominal(value)) in (("wght", 700), ("ital", 1)):
             continue
         parts.append(value)
-    suffix = " ".join(filter(None, (names.getDebugName(value.ValueNameID) for value in parts)))
+    suffix, name = (
+        " ".join(filter(None, (names.getDebugName(value.ValueNameID) for value in values)))
+        for values in (parts, called)
+    )
+    if not name:
+        name = names.getDebugName(getattr(font["STAT"].table, "ElidedFallbackNameID", None) or 2) or "Regular"
     cell = font["OS/2"].usWinAscent, font["OS/2"].usWinDescent
-    return NamedStyle(number, suffix, round(weight), location.get("wght", weight), italic, width, cell)
+    return NamedStyle(number, suffix, round(weight), location.get("wght", weight), italic, width, cell, name)
 
 
 def _nominal(value) -> float:
@@ -184,7 +196,8 @@ def styled(data: bytes, index: int) -> tuple[bytes, int, NamedStyle | None]:
                 place = _place(font, location)
                 if not any(place.values()):
                     return data, index, style
-                return *_instance(font, location, place, number), style
+                coordinates = tuple(otRound(place[axis.axisTag] * 0x4000) for axis in font["fvar"].axes)
+                return *_instance(font, location, place, number), replace(style, coordinates=coordinates)
         except FormatError:
             return data, index, style
 

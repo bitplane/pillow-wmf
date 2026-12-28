@@ -27,6 +27,7 @@ from fontTools.ttLib.tables.otBase import BaseTable
 
 from .binary import FormatError
 from .components import Composites
+from .instructions import FontPrograms
 from .playback import PlaybackError
 
 # What fontTools raises for damaged or unsupported files.
@@ -124,11 +125,19 @@ class ListedNames(table__n_a_m_e):
         self.names = names
 
 
+class ListedPanose(NamedTuple):
+    bFamilyType: int
+    bSerifStyle: int
+    bProportion: int
+
+
 class ListedClasses(NamedTuple):
     usWeightClass: int
     usWidthClass: int
     sFamilyClass: int
+    panose: ListedPanose
     fsSelection: int
+    ulCodePageRange1: int = 0
 
 
 class ListedFont:
@@ -139,7 +148,7 @@ class ListedFont:
     that is not as it should be.
     """
 
-    NAMES = frozenset((1, 2, 16, 17, 21, 22))
+    NAMES = frozenset((1, 2, 4, 16, 17, 21, 22))
     # The length of OS/2 by its version.
     CLASSES = {0: 78, 1: 86, 2: 96, 3: 96, 4: 96, 5: 100}
 
@@ -207,7 +216,9 @@ class ListedFont:
     def _classes(self, data):
         if self.CLASSES.get(int.from_bytes(data[:2])) != len(data):
             raise ValueError("The classes are not as long as their version is")
-        return ListedClasses(*struct.unpack_from(">2H22xh30xH", data, 4))
+        weight, width, kind, *panose, selection = struct.unpack_from(">2H22xh2BxB26xH", data, 4)
+        codepages = int.from_bytes(data[78:82])
+        return ListedClasses(weight, width, kind, ListedPanose(*panose), selection, codepages)
 
 
 # What is read when some text needs it, after the face has been accepted.
@@ -324,6 +335,8 @@ class StandardStems:
     chosen: bytes | tuple[int, ...] = ()
     # The widths of upright and of level stems that each dictionary states, or else its least usual one, or None.
     given: tuple[tuple[int | None, int | None], ...] = ()
+    # The width that GDI+ goes by, by dictionary: that of upright stems, whatever the level ones have, or else theirs.
+    upright: tuple[int, ...] = (STANDARD_STEM,)
     # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
     overlapping: bool = False
     # Whether its small letters are to be bold; see ``FontFace.forces_bold``.
@@ -332,6 +345,11 @@ class StandardStems:
     def __getitem__(self, glyph: int) -> int:
         chosen = self._chosen(glyph)
         return self.widths[chosen] if chosen < len(self.widths) else STANDARD_STEM
+
+    def darkening(self, glyph: int) -> int:
+        """The width by which GDI+ darkens gray text."""
+        chosen = self._chosen(glyph)
+        return self.upright[chosen] if chosen < len(self.upright) else STANDARD_STEM
 
     def stated(self, glyph: int) -> tuple[int | None, int | None]:
         chosen = self._chosen(glyph)
@@ -366,7 +384,9 @@ class StandardStems:
             for private in dictionaries
         )
         bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
-        return cls(tuple(min(max(widths), 2 * min(widths)) for widths in stated), chosen, given, overlapping, bold)
+        upright = tuple(widths[0] for widths in stated)
+        widths = tuple(min(max(widths), 2 * min(widths)) for widths in stated)
+        return cls(widths, chosen, given, upright, overlapping, bold)
 
 
 def _number(private, name):
@@ -567,6 +587,23 @@ class TrueTypeBoxes(_Boxes):
         ):
             return None
         return Composites(self._glyph, count, self._bearing)
+
+    def programs(self, font: NumberedFont, coordinates: tuple[int, ...] = ()) -> FontPrograms:
+        """The font's instructions; ``coordinates`` are the place of its style on the axes of a variable font."""
+        controls = font.reader["cvt "] if "cvt " in font else b""
+        codes = [font[tag].program.getBytecode() if tag in font else b"" for tag in ("fpgm", "prep")]
+        return FontPrograms(
+            self._glyph,
+            len(self._starts) - 1,
+            self._metrics,
+            font["head"].unitsPerEm,
+            font_program=codes[0],
+            control_program=codes[1],
+            controls=[value for (value,) in struct.iter_unpack(">h", controls[: len(controls) & ~1])],
+            storage=getattr(font["maxp"], "maxStorage", 0),
+            twilight=getattr(font["maxp"], "maxTwilightPoints", 0),
+            coordinates=coordinates or (0,) * (len(font["fvar"].axes) if "fvar" in font else 0),
+        )
 
 
 class OutlineExtractor(T2OutlineExtractor):

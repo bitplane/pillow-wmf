@@ -4,7 +4,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from pillow_wmf import FontFace
-from pillow_wmf.embolden import _intersect, _normalize, embolden, thicken
+from pillow_wmf.embolden import _intersect, _normalize, bold_box, embolden, thicken
 from pillow_wmf.transformed_font import TransformedFont
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,26 +88,35 @@ def test_scripts_with_substitutions_leave_out_those_with_positions_alone():
 
 def test_thickened_outlines_grow_to_the_right_and_up():
     ring = [SQUARE[::-1], [(x // 2 + 64, y // 2 + 64, on) for x, y, on in SQUARE]]
-    outer, hole = thicken(ring, 40, 20, clockwise=False)
+    outer, hole = thicken(ring, (0, 40, 0, 20))
     assert outer == [(296, 0, 1), (296, 276, 1), (0, 276, 1), (0, 0, 1)]
     assert hole == [(104, 84, 1), (104, 192, 1), (192, 192, 1), (192, 84, 1)]
     # A glyph that runs the other way gets as bold.
-    assert [contour[::-1] for contour in thicken([c[::-1] for c in ring], 40, 20, clockwise=True)] == [outer, hole]
+    assert [contour[::-1] for contour in thicken([c[::-1] for c in ring], (0, 40, 0, 20))] == [outer, hole]
 
 
 def test_slanted_edges_move_as_far_as_a_box_reaches():
     """Its corners run along them, so the edge moves further than one of a pen as wide would."""
     diamond = [(400, 0, 1), (0, 400, 1), (-400, 0, 1), (0, -400, 1)]
-    # The points would move by 30, but a box 40 wide and 20 high ends before that.
-    assert thicken([diamond], 40, 20, clockwise=False) == [[(440, 10, 1), (20, 420, 1), (-400, 10, 1), (20, -400, 1)]]
+    # The points would move by 30, but a box 40 wide and 20 high ends before that. Fractions are cut off.
+    assert thicken([diamond], (0, 40, 0, 20)) == [[(440, 9, 1), (20, 420, 1), (-400, 10, 1), (20, -400, 1)]]
 
 
 def test_points_in_one_place_move_together():
     square = [(0, 0, 1), (256, 0, 1), (256, 0, 0), (256, 256, 1), (0, 256, 1), (0, 0, 0)]
     moved = [(0, 0, 1), (296, 0, 1), (296, 0, 0), (296, 276, 1), (0, 276, 1), (0, 0, 0)]
     for start in range(6):
-        [contour] = thicken([square[start:] + square[:start]], 40, 20, clockwise=False)
+        [contour] = thicken([square[start:] + square[:start]], (0, 40, 0, 20))
         assert contour == moved[start:] + moved[:start]
-    # Nothing without an area gets bolder.
-    lines = [[], [(3, 4, 1)], [(3, 4, 1), (3, 4, 1), (9, 4, 1)]]
-    assert thicken(lines, 40, 20, clockwise=False) == lines
+    points = [[], [(3, 4, 1)], [(3, 4, 1), (3, 4, 0)]]
+    assert thicken(points, (0, 40, 0, 20)) == points
+
+
+def test_bold_letters_grow_by_a_hundredth_of_the_em():
+    em = 1000 << 16
+    # In whole samples if they are level, one more to the right than to the left.
+    assert bold_box((em, 2 * em), (1, 1), whole=True) == (10 << 16, 10 << 16, 19 << 16, 20 << 16)
+    assert bold_box((em, 2 * em), (1, 1), whole=False) == (655000, 655000, 1310000, 1310000)
+    # High ones whose samples are narrow get wider alone.
+    assert bold_box((300 << 16, em), (6, 1), whole=True) == (0, 6 << 16, 0, 0)
+    assert bold_box((72 << 16, em), (6, 1), whole=True) == (0, 4 << 16, 0, 0)
