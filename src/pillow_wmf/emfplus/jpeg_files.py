@@ -28,7 +28,8 @@ JPEG_END = b"\xff\xd9"
 JPEG_TABLES, JPEG_SCAN, JPEG_RESTART, JPEG_APP1, JPEG_WITHOUT_LENGTH = 0xC4, 0xDA, 0xD0, 0xE1, (0x01, 0xD8, 0xD9)
 JPEG_PROGRESSIVE, JPEG_ADOBE = 0xC2, 0xEE
 JPEG_ALONE = b"\xff\1"  # A marker without a length, which the decoder passes.
-SCAN_WORK = 1  # Of a pixel in each scan after the first, whose work is that of the picture.
+USUAL_SCANS = 32  # More than encoders write. Pillow writes 10 for colours.
+SCAN_WORK = 1  # Of a pixel in each scan beyond those.
 JFIF = b"\xff\xe0\0\x10JFIF\0\1\1\0\0\1\0\1\0\0"  # Three samples of such a file are in YCbCr.
 JPEG_FRAMES = {*range(0xC0, 0xD0)} - {0xC4, 0xC8, 0xCC}
 # Markers of segments that may follow a scan: tables, restart intervals, comments and applications.
@@ -83,13 +84,13 @@ def read_jpeg(data: bytes, limit: int, read: Callable[[bytes], Rows] | None = No
 
 
 def charge_scans(data: bytes) -> None:
-    """The work of the scans of a file before it is decoded: each goes over the whole picture, and may take only a few
-    bytes for it."""
+    """The work of the scans of a file before it is decoded, if there are more than usual: each goes over the whole
+    picture, and may take only a few bytes for it."""
     parts = parts_of(data)
     sizes = [data[start + 5 : start + 9] for marker, start, _ in parts if marker in JPEG_FRAMES]
     pixels = max((int.from_bytes(size[:2]) * int.from_bytes(size[2:]) for size in sizes), default=0)
     scans = sum(marker == JPEG_SCAN for marker, _, _ in parts)
-    charge_bitmap_work(pixels * max(scans - 1, 0) * SCAN_WORK)
+    charge_bitmap_work(pixels * max(scans - USUAL_SCANS, 0) * SCAN_WORK)
 
 
 def _exif_apart(data: bytes) -> tuple[bytes, bytes]:

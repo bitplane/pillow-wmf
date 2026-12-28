@@ -151,9 +151,9 @@ def jpeg_in_tiff(jpeg, side):
 
 @pytest.mark.parametrize("between", [b"", b"\xff\1\xff\xd1"], ids=["", "marker without a length"])
 @pytest.mark.parametrize("file", [lambda jpeg, side: jpeg, jpeg_in_tiff])
-def test_every_scan_of_a_jpeg_image_counts(file, between):
-    side = 64
-    bitmap = Bitmap.from_file(file(many_scans(side, 80, between), side))
+def test_scans_of_a_jpeg_image_beyond_the_usual_ones_count(file, between):
+    side = 64  # In a TIFF, libtiff reads up to 100 scans.
+    bitmap = Bitmap.from_file(file(many_scans(side, 88, between), side))
     with pytest.raises(ResourceLimitError, match="Bitmap work"), GeometryBudget(0, bitmap_work=64 * side**2).activate():
         load_image(bitmap, side**2)
     with GeometryBudget(0, bitmap_work=100 * side**2).activate():
@@ -161,13 +161,17 @@ def test_every_scan_of_a_jpeg_image_counts(file, between):
 
 
 @pytest.mark.parametrize("mode", ["L", "RGB", "CMYK"])
-def test_an_ordinary_progressive_image_has_room_for_its_scans(mode):
-    side = 64
-    with BytesIO() as output:
-        Image.new(mode, (side, side)).save(output, "JPEG", progressive=True)
-        bitmap = Bitmap.from_file(output.getvalue())
-    with GeometryBudget(0, bitmap_work=32 * side**2).activate():  # Half of what one of any size has.
-        load_image(bitmap, side**2)
+def test_the_scans_of_an_ordinary_progressive_image_cost_nothing(mode):
+    left = []
+    for progressive in (False, True):
+        with BytesIO() as output:
+            Image.new(mode, (64, 64)).save(output, "JPEG", progressive=progressive)
+            bitmap = Bitmap.from_file(output.getvalue())
+        budget = GeometryBudget(0)
+        with budget.activate():
+            load_image(bitmap, 64**2)
+        left.append(budget.bitmap_work)
+    assert left[0] == left[1]
 
 
 def test_the_pixels_of_a_tile_beyond_the_picture_are_charged():
