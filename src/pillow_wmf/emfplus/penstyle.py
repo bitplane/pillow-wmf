@@ -39,7 +39,7 @@ class PenStyle:
     inset: bool = False
     centered: bool = True
     compound: tuple[float, ...] = ()
-    caps: CustomCaps = field(default_factory=CustomCaps, compare=False)
+    caps: CustomCaps = field(default=CustomCaps(), compare=False)
 
     @classmethod
     def of(cls, pen: Pen) -> "PenStyle":

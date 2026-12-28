@@ -185,7 +185,8 @@ def test_outlines_cover_the_same_whole_pixels():
                     spans.append((y, start, x))
                     start = None
         expected = {(x, y) for y, start, end in spans for x in range(start, end)}
-        assert pixels_of(pixel_outlines(spans), winding=False) == expected
+        for winding in (False, True):
+            assert pixels_of(pixel_outlines(spans, winding=winding), winding=winding) == expected
 
 
 def test_inset_pens_stay_inside_and_show_half_pixels():

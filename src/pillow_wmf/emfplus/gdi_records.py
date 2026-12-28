@@ -93,7 +93,7 @@ class GdiRecords(GdiPlusRecords, Playback):
     def begin(self) -> bool:
         m11, m12, m21, m22 = self.transform.fit[:4]
         if m11 * m22 == m12 * m21:
-            return False  # GDI cannot set the transform for a picture one pixel wide, which GDI+ makes empty.
+            return False  # GDI cannot set the transform of a picture that is squeezed onto a line.
         if not super().begin():
             return False
         x, y = self.rect[:2]

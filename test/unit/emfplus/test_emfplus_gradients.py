@@ -127,14 +127,10 @@ def test_rectangles_that_are_not_valid_are_black():
         linear_gradient(GRAY((0.0, 0.0, 0.0, 4.0)), IDENTITY)
 
 
-def test_the_reserved_colours_count():
+def test_the_reserved_colours_do_not_count():
     rect = 0.0, 0.0, 16.0, 4.0
-    with pytest.raises(InvisibleBrush):
-        linear_gradient(LinearGradientBrush(0, rect, (RED, BLUE, 0, 0)), IDENTITY)
-    # Two equal rows of two colours each would run downwards, which GDI+ does not do.
-    assert set(colors(linear_gradient(LinearGradientBrush(0, rect, (RED, RED, BLUE, BLUE)), IDENTITY), 0, 0, 9)) == {
-        RED
-    }
+    plain = colors(linear_gradient(LinearGradientBrush.create(rect, RED, BLUE), IDENTITY), 0, 0, 16)
+    assert colors(linear_gradient(LinearGradientBrush(0, rect, (RED, BLUE, 0, 0)), IDENTITY), 0, 0, 16) == plain
 
 
 def test_wild_factors_run_into_the_next_channel():

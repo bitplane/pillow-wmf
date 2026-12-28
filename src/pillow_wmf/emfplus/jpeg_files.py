@@ -6,6 +6,7 @@ from itertools import pairwise
 
 from PIL import Image, ImageChops
 
+from ..budget import charge_bitmap_work
 from ..gdi import UnsupportedOperation
 from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files
@@ -26,6 +27,9 @@ from .pixels import UnreadableImage
 JPEG_END = b"\xff\xd9"
 JPEG_TABLES, JPEG_SCAN, JPEG_RESTART, JPEG_APP1, JPEG_WITHOUT_LENGTH = 0xC4, 0xDA, 0xD0, 0xE1, (0x01, 0xD8, 0xD9)
 JPEG_PROGRESSIVE, JPEG_ADOBE = 0xC2, 0xEE
+JPEG_ALONE = b"\xff\1"  # A marker without a length, which the decoder passes.
+USUAL_SCANS = 32  # More than encoders write. Pillow writes 10 for colours.
+SCAN_WORK = 1  # Of a pixel in each scan beyond those.
 JFIF = b"\xff\xe0\0\x10JFIF\0\1\1\0\0\1\0\1\0\0"  # Three samples of such a file are in YCbCr.
 JPEG_FRAMES = {*range(0xC0, 0xD0)} - {0xC4, 0xC8, 0xCC}
 # Markers of segments that may follow a scan: tables, restart intervals, comments and applications.
@@ -48,7 +52,12 @@ def read_jpeg(data: bytes, limit: int, read: Callable[[bytes], Rows] | None = No
         raise UnsupportedOperation(f"JPEG images that Pillow reads as {image.mode}")
     # YCCK is CMYK here too, into which the decoder turns it.
     convert, work = (profiled, PROFILED_WORK) if image.mode == "CMYK" else (rgba, FILTERED_PIXEL_WORK)
-    read = read or (lambda data: convert(open_image(data, "JPEG")))
+
+    def whole(data: bytes) -> Rows:
+        charge_scans(data)
+        return convert(open_image(data, "JPEG"))
+
+    read = read or whole
 
     def rows() -> Rows:
         try:
@@ -72,6 +81,16 @@ def read_jpeg(data: bytes, limit: int, read: Callable[[bytes], Rows] | None = No
         unit = JFIF_UNITS.get(image.info.get("jfif_unit"))
         dots = (*image.info["jfif_density"], unit) if unit else (None, None)
     return EncodedImage(image.size, rows, dots, without_alpha=image.mode != "L", work=work)
+
+
+def charge_scans(data: bytes) -> None:
+    """The work of the scans of a file before it is decoded, if there are more than usual: each goes over the whole
+    picture, and may take only a few bytes for it."""
+    parts = parts_of(data)
+    sizes = [data[start + 5 : start + 9] for marker, start, _ in parts if marker in JPEG_FRAMES]
+    pixels = max((int.from_bytes(size[:2]) * int.from_bytes(size[2:]) for size in sizes), default=0)
+    scans = sum(marker == JPEG_SCAN for marker, _, _ in parts)
+    charge_bitmap_work(pixels * max(scans - USUAL_SCANS, 0) * SCAN_WORK)
 
 
 def _exif_apart(data: bytes) -> tuple[bytes, bytes]:
@@ -176,6 +195,7 @@ def samples_of(data: bytes, *, converted: bool, halved: bool = False) -> Image.I
 
     In a picture ``halved`` both ways, samples that are stored in half the size are those that are stored.
     """
+    charge_scans(data)
     image = open_image(_closed(in_ycbcr(data)), "JPEG")
     if not converted:
         image.draft("YCbCr", (image.width / 2, image.height / 2) if halved else None)
@@ -186,6 +206,7 @@ def samples_of(data: bytes, *, converted: bool, halved: bool = False) -> Image.I
 
 def first_sample(data: bytes) -> Image.Image:
     """That of a file, without the work for the others if they are colours."""
+    charge_scans(data)
     image = open_image(_closed(in_ycbcr(data)), "JPEG")
     image.draft("L", None)
     return ImageChops.invert(image.getchannel(0)) if decoded(image).mode == "CMYK" else image
@@ -196,7 +217,9 @@ def parts_of(data: bytes) -> list[tuple[int, int, int]]:
     starts, at = [], 2
     while (found := JPEG_MARKER.search(data, at)) and found[0] != JPEG_END:
         starts.append(found.start())
-        at = found.end() + int.from_bytes(data[found.end() : found.end() + 2])
+        at = found.end()
+        if found[0] != JPEG_ALONE:
+            at += int.from_bytes(data[at : at + 2])
     end = found.start() if found else len(data)
     return [(data[start + 1], start, stop) for start, stop in pairwise([*starts, end])]
 

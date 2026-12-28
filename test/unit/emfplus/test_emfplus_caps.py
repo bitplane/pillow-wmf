@@ -73,17 +73,10 @@ def test_a_cap_that_turns_against_the_line_makes_a_hole():
     assert whole - min(covered, key=len) == block(34, 19, 40, 21)
 
 
-def test_a_mirrored_pen_turns_its_caps_each_time():
+def test_a_mirrored_pen_draws_the_same_each_time():
     mirrored = pen(2.0, filled(), transform=(1.0, 0.0, 0.0, -1.0, 0.0, 0.0))
-    first, second, third = (lines(ACROSS, mirrored) for _ in range(3))
-    assert first == third != second
-    # Figures without ends count as well, but not what is out of sight, and built-in caps are always new.
-    lines([(2, 2), (9, 2), (9, 9)], mirrored, closed=True)
-    lines([(200, 2), (209, 2)], mirrored)
-    assert lines(ACROSS, mirrored) == first
-    assert lines(ACROSS, replace(mirrored)) == first
-    diamond = replace(mirrored, end_cap=LineCap.DIAMOND_ANCHOR)
-    assert lines(ACROSS, diamond) == lines(ACROSS, diamond)
+    first, second = (lines(ACROSS, mirrored) for _ in range(2))
+    assert first == second == lines(ACROSS, replace(mirrored, transform=None))
 
 
 def test_filled_caps_have_a_least_size_and_stroked_ones_do_not():

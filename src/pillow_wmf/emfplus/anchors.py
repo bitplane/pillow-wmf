@@ -73,16 +73,13 @@ class _Capper:
 
     def __init__(self, pen: PenStyle, matrix: Matrix, least_size: float):
         self.pen = pen
-        self.matrix = pen.transform @ matrix if pen.transform.kind else matrix
-        thickness = min(self.matrix.axes())
+        self.matrix = matrix
+        thickness = min((pen.transform @ matrix if pen.transform.kind else matrix).axes())
         self.pixel = divide(1.0, thickness)
         self.least = divide(least_size, thickness)
-        mirrored = sub(f32(pen.transform.m22 * pen.transform.m11), f32(pen.transform.m21 * pen.transform.m12)) < 0
-        pen.caps.turned ^= mirrored
-        self.shapes = [
-            (ANCHORS[kind], mirrored) if kind in ANCHORS else (custom, pen.caps.turned)
-            for kind, custom in ((pen.start_cap, pen.caps.start), (pen.end_cap, pen.caps.end))
-        ]
+        # GDI+ turns the custom caps of a mirrored pen again at each use. Here the same pen always draws the same.
+        self.mirrored = sub(f32(pen.transform.m22 * pen.transform.m11), f32(pen.transform.m21 * pen.transform.m12)) < 0
+        self.shapes = ANCHORS.get(pen.start_cap, pen.caps.start), ANCHORS.get(pen.end_cap, pen.caps.end)
 
     def _fill(self, shape: CapShape, outline: Outline, end: PointF, *line) -> Outline:
         depth = shape.fill_depth
@@ -103,7 +100,8 @@ class _Capper:
         spot = tuple(f32(size * value) for value in shape.stroke_spot)
         path = flattened(placed(outline, end, (-x, -y), size, spot), IDENTITY)
         charge_geometry_points(WIDENED * len(path.points))
-        # GDI+ leaves out the miter limit. The pen's transform counts twice, as the matrix already has it.
+        # GDI+ leaves out the miter limit. It also applies the pen's transform twice
+        # to see whether the stroke is thin, and widens too many. Here it counts once.
         pen = PenStyle(size, self.pen.unit, self.pen.transform, shape.start_cap, shape.end_cap, join=shape.join)
         return widen(path, pen, self.matrix) or Outline()
 
@@ -112,10 +110,10 @@ class _Capper:
         ends = (figure[0], range(len(figure))), (figure[-1], range(len(figure) - 1, -1, -1))
         result = [Outline(), Outline()]
         for build, kind in (self._fill, "fill"), (self._stroke, "stroke"):
-            for index, ((shape, turned), (end, order)) in enumerate(zip(self.shapes, ends, strict=True)):
+            for index, (shape, (end, order)) in enumerate(zip(self.shapes, ends, strict=True)):
                 outline = getattr(shape, kind, None)
                 if outline is not None and outline.points:
-                    outline = reversed_outline(outline) if turned else outline
+                    outline = reversed_outline(outline) if self.mirrored else outline
                     result[index] = build(shape, outline, end, figure, hidden, order)
         return result
 

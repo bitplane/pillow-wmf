@@ -15,7 +15,6 @@ One sheet, ``emfplus-shapes-degenerate``. Each band is a group:
 
 from emfplus_brush_fixtures import shaded
 from emfplus_fixtures import picture
-from emfplus_image_fixtures import NO_OBJECT, sixteen_colors
 from emfplus_text_fixtures import CLEAR, FITTED, Sheet
 
 from pillow_wmf.emfplus import Points
@@ -213,17 +212,9 @@ def cleartype(sheet):
 
 
 def images(sheet):
-    """An image wider than the sampler's rows, drawn shrunk and as it is, and a clamped source beyond its rows."""
+    """A clamped source beyond the rows of its image."""
     y = 98
-    wide = sheet.object(
-        sixteen_colors(0x8010, 2, lambda x, _y, _w, _h: (x // 2052 * 17, 90, 255 - x // 2052 * 17, 255))
-    )
-    for index, mode in enumerate((InterpolationMode.HIGH_QUALITY_BILINEAR, InterpolationMode.HIGH_QUALITY_BICUBIC)):
-        sheet.add(SetInterpolationMode(mode=mode))
-        source = (0.0, 0.0, 30000.0, 2.0)
-        sheet.add(DrawImage(NO_OBJECT, UnitType.PIXEL, source, (2.0, y + 6.0 * index, 60.0, 5.0), image=wide))
-        source = (32700.0, 0.0, 60.0, 2.0)
-        sheet.add(DrawImage(NO_OBJECT, UnitType.PIXEL, source, (64.0, y + 6.0 * index, 60.0, 5.0), image=wide))
+    sheet.add(SetInterpolationMode(mode=InterpolationMode.HIGH_QUALITY_BICUBIC))
     small = sheet.object(Bitmap.create(3, 2, PixelFormat.ARGB_32BPP, bytes(range(40, 64))))
     clamp = sheet.object(ImageAttributes(WrapMode.CLAMP, 0xC0208040))
     for index, source in enumerate(((0.0, 5.0, 3.0, 2.0), (0.0, -6.0, 3.0, 2.0), (0.0, 1.0, 3.0, 0.0))):

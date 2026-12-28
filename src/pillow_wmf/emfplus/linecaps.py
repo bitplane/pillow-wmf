@@ -188,21 +188,16 @@ def _miter_length(angle: float, limit: float) -> float:
     return limit
 
 
-@dataclass
+@dataclass(frozen=True)
 class CustomCaps:
-    """The custom caps of one pen object.
-
-    GDI+ reverses the paths of a mirrored pen's caps before every stroke, and
-    never back, so ``turned`` depends on how often the pen has been used.
-    """
+    """The custom caps of a pen."""
 
     start: CapShape | None = None
     end: CapShape | None = None
-    turned: bool = False
 
     @classmethod
     def of(cls, pen: Pen) -> "CustomCaps":
-        """The caps that a pen uses, always the same object for it."""
+        """The caps that a pen uses, kept with it so that they are measured only once."""
         memory = vars(pen)
         if "custom_caps" not in memory:
             memory["custom_caps"] = cls(

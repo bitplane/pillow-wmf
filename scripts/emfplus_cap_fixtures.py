@@ -156,7 +156,11 @@ def cap_dashes(sheet):
 
 
 def cap_transforms(sheet):
-    """Pens and worlds that stretch, turn and mirror. A mirrored pen turns its caps round each time it is used."""
+    """Pens and worlds that stretch, turn and mirror.
+
+    Each line has a pen of its own, and none that is made thin has a stroked cap: Windows
+    turns the caps of a mirrored pen at each use, and takes thin ones for even thinner.
+    """
     angle = 0.6
     pens = (
         (1.0, 0.0, 0.0, 3.0, 0.0, 0.0),
@@ -165,10 +169,9 @@ def cap_transforms(sheet):
         (1.0, 0.0, 0.5, -1.3, 0.0, 0.0),
     )
     start, end = filled(HEAD, inset=1.0), stroked([*HEAD, (0, -2)], (*OPEN, LINE), inset=1.0, join=LineJoin.ROUND)
-    for x, y, transform, _ in sheet.cells(pens, (0,)):
-        pen = capped(sheet, 2.2, start=start, end=end, transform=transform)
-        for row in range(3):
-            sheet.lines([(8, 7), (24, 9 + row)], pen, at=(x, y + 14 * row))
+    for x, _, (transform, last), row in sheet.cells(list(zip(pens, (end, start, end, end), strict=True)), range(3)):
+        pen = capped(sheet, 2.2, start=start, end=last, transform=transform)
+        sheet.lines([(8, 7), (24, 9 + row)], pen, at=(x, 14 * row))
     worlds = (
         (1.7, 0.0, 0.0, 0.8),
         (0.8, 0.5, -0.5, 0.8),
@@ -177,7 +180,8 @@ def cap_transforms(sheet):
     )
     for index, (world, transform) in enumerate(zip(worlds, (None, *pens[1:]), strict=True)):
         sheet.add(SetWorldTransform((*world, 16 + 32 * index, 62)))
-        sheet.lines([(-7, -6), (6, 2)], capped(sheet, 1.8, start=start, end=end, transform=transform))
+        last = start if index % 2 else end
+        sheet.lines([(-7, -6), (6, 2)], capped(sheet, 1.8, start=start, end=last, transform=transform))
         sheet.lines([(5, 8), (-6, 13)], capped(sheet, 1.0, BLACK, end=AdjustableArrowCap(3, 4, 1)))
     sheet.add(ResetWorldTransform())
     units = UnitType.DISPLAY, UnitType.PIXEL, UnitType.POINT, UnitType.INCH, UnitType.DOCUMENT, UnitType.MILLIMETER
