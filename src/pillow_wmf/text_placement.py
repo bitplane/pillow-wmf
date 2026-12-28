@@ -433,14 +433,18 @@ class _Run:
 
     @cached_property
     def baseline(self):
-        upside_down = self.strike is not None and self.quarters == 2 and self.precise_origin is not None
-        cell = self.strike.exact_cell if upside_down else self.font.alignment_cell
+        # GDI rounds where a stroke font's baseline comes to lie on the page, not the point that it is reckoned from.
+        exact = self.strike is not None and self.precise_origin is not None
+        cell = self.strike.exact_cell if exact else self.font.alignment_cell
         ascent, descent = cell or (self.font.ascent, self.font.descent)
         offset = {0: ascent, TA_BOTTOM: -descent, TA_BASELINE: 0}[self.alignment.vertical]
-        if upside_down:
-            # Upside down GDI rounds the place of a stroke font's baseline, not the reference point it is reckoned from.
-            offset = self.y - rounded(self.precise_origin[1] - offset)
-        baseline = self.y + (-offset if self.upended else offset)
+        offset = -offset if self.upended else offset
+        if not exact:
+            baseline = self.y + offset
+        elif self.quarters:
+            baseline = 2 * self.y - rounded(self.precise_origin[1] - offset)
+        else:
+            baseline = rounded(self.precise_origin[1] + offset)
         if self.mirrored_layout and self.alignment.horizontal:
             # Mirroring the run's reference edge translates both components of
             # paired spacing, while glyph order and individual offsets stay LTR.
