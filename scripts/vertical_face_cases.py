@@ -307,6 +307,26 @@ SLANTED_ITALIC = (
     (18, 3, ORDINARY, False, 26, 3300, "B", 5, 400, 1),
 )
 
+# ClearType, which is placed by its samples, and italic glyphs whose place is a hair past half a pixel.
+SLANTED_SAMPLES = (
+    (3, 12, VERTICAL, True, 20, 300, IDEOGRAPH, 5, 400, 0),
+    (12, 32, BARE, True, 23, 1200, IDEOGRAPH, 5, 400, 0),
+    (34, 19, VERTICAL, True, 26, 2100, COMMA, 5, 400, 0),
+    (25, 13, VERTICAL, True, 17, 2500, LETTER, 5, 400, 0),
+    (6, 8, VERTICAL, True, 18, 100, COMMA, 5, 400, 0),
+    (4, 15, VERTICAL, True, 18, 450, IDEOGRAPH, 5, 400, 0),
+    (4, 24, VERTICAL, True, 20, 750, IDEOGRAPH, 5, 400, 0),
+    (4, 10, VERTICAL, True, 20, 200, IDEOGRAPH, 5, 400, 0),
+    (0, 14, VERTICAL, True, 23, 370, IDEOGRAPH, 5, 400, 0),
+    (21, 31, BARE, True, 22, 1500, IDEOGRAPH, 5, 400, 0),
+    (3, 19, VERTICAL, True, 20, 600, IDEOGRAPH, 5, 400, 0),
+    (8, 31, BARE, True, 23, 1050, IDEOGRAPH, 5, 400, 0),
+    (34, 19, VERTICAL, True, 26, 2100, COMMA, 3, 400, 1),
+    (19, -3, BARE, True, 26, 3000, LETTER, 3, 400, 1),
+    (-10, 9, VERTICAL, True, 40, 300, IDEOGRAPH, 3, 400, 1),
+    (36, 25, VERTICAL, True, 40, 2100, LETTER, 3, 400, 1),
+)
+
 
 def _slanted(cells):
     return _clipped(
@@ -405,6 +425,7 @@ def emf_cases():
         "pieces": _pieces(),
         "slanted": _slanted(SLANTED),
         "slanted-italic": _slanted(SLANTED_ITALIC),
+        "slanted-samples": _slanted(SLANTED_SAMPLES),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)

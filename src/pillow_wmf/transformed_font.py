@@ -656,7 +656,7 @@ class TransformedFont(OutlineFont):
 
         Simulated italic shears them about the baseline, below which the descent lies.
         """
-        a, b, c, d = map(_fixed, leaned(matrix, self.slant))
+        a, b, c, d = map(_fixed, leaned(matrix, self.slant if self.postscript else 0))
         return a * self.turned.ascent - b * self.turned.descent, c * self.turned.ascent - d * self.turned.descent
 
     def _cleartype(self) -> bool:
@@ -757,8 +757,7 @@ class TransformedFont(OutlineFont):
         span = self.ink_spans.get(index, (0, 0))
         if self.oblique and index in self.ink_spans and not self._sideways(index):
             span = (
-                x + half_away(Fraction(self.slant * y, 0x10000))
-                for x, y in zip(span, self.ink_heights[index], strict=True)
+                x + int(Fraction(self.slant * y, 0x10000)) for x, y in zip(span, self.ink_heights[index], strict=True)
             )
         start, end = (half_away(float32(edge * length)) for edge in span)
         if self.embolden:
@@ -794,13 +793,9 @@ class TransformedFont(OutlineFont):
             (low, high, most), rows = self._outline_box(index, level=level)
             return (low, high + self._repeats() * self.embolden, most), rows
         box = []
-        if self._placed_sideways(index):
-            if level:
-                return self._level_box(index)
-            # The font's box stands upright, around the glyph as it lies at the font's ascent.
-            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em)
-        else:
-            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, slant=self.slant)
+        if level and self._placed_sideways(index):
+            return self._level_box(index)
+        extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, slant=self.slant)
         for axis, (low, high) in enumerate(extent):
             size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
             box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
