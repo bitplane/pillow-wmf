@@ -921,6 +921,12 @@ class _Run:
         rules = self.strike.slanted_rules(self.widths, self.escapement, device, matrix, spacing=spacing, steps=steps)
         return tuple(parallelogram(x * 16 + sx, y * 16 + sy, along, across) for (sx, sy), along, across in rules)
 
+    def _driver_rules(self, along):
+        """One parallelogram per rule from the run's start rounded to a pixel, offset by the driver's whole-pixel rule
+        vector, ``along`` the sum of the advances and across its thickness vector."""
+        x, y = ((value + 8) & ~15 for value in self.start)
+        return tuple(parallelogram(x + ox, y + oy, along, across) for (ox, oy), across in self.strike.driver_rules())
+
     def _rule_start(self):
         return self._project(self.start_x, self.baseline)
 
@@ -984,14 +990,7 @@ class _DriverRun(_Run):
 
     @property
     def rules(self):
-        """One parallelogram per rule from the run's start rounded to a pixel, offset by the driver's whole-pixel rule
-        vector, along the rounded sum of the advances and across its thickness vector."""
-        if not self.strike.rules:
-            return super().rules
-        x, y = ((value + 8) & ~15 for value in self.start)
-        return tuple(
-            parallelogram(x + ox, y + oy, self.total, across) for (ox, oy), across in self.strike.driver_rules()
-        )
+        return self._driver_rules(self.total) if self.strike.rules else super().rules
 
 
 class _ExplicitRun(_Run):
@@ -1031,12 +1030,9 @@ class _ExplicitRun(_Run):
         # A sheared run's box leans, on a level baseline too.
         return _offset_from(self.start, self.placed[1])
 
-    def _rule_spans(self):
-        if not self.on_axis:
-            return super()._rule_spans()
-        # An edge between pixels rounds up on the page, whichever way the run goes, as an outline font's does.
-        length = abs(ceil(Fraction(sum(self.advance_vector), 16)))
-        return [(self.rounded_pens[0], self.baseline, length if self.width >= 0 else -length)]
+    @property
+    def rules(self):
+        return self._driver_rules(self.advance_vector) if self.strike.rules and self.on_axis else super().rules
 
 
 class _SlantedRun(_Run):
