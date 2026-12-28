@@ -447,9 +447,12 @@ class GlyphSource(OutlineFont):
         size = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
         return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
 
-    def _lines(self, contour):
-        """A contour in 64ths of samples, y down, with lines for its cubic arcs."""
-        xx, xy, yx, yy = self._leaned()
+    def _lines(self, contour, *, bold: bool):
+        """A contour in 64ths of samples, y down, with lines for its cubic arcs.
+
+        Arcs are cut as the letter stands upright, but those of ``bold`` letters, whose edges have moved, as they lie.
+        """
+        xx, xy, yx, yy = (1, 0, 0, 1) if bold else self._leaned()
         return bent_lines(contour, self._lines_per_em(), (xx, yx, -xy, -yy))
 
     def _sample_matrix(self):
@@ -482,28 +485,33 @@ class GlyphSource(OutlineFont):
 
     def _with_stems(self, index: int, plain: PlainOutline, width: int, height: int) -> PlainOutline:
         """A PostScript outline in font units, its stems moved, but not those that lean."""
-        across, down = self._sample_scales(width, height)
+        across, up = self._sample_scales(width, height)
         return self.stem_hints.fitted(
             index,
             plain,
             across,
-            down,
+            up * self._em_samples()[1],
             lines=self._lines_per_em(),
             smoothed=self.smoothing is Smoothing.GRAY,
             upright=not self.oblique,
             leaning=self.oblique,
             emf_plus=True,
             large_bold=self.embolden and not self._smeared(),
+            on_side=not (self.em[0] or self.em[3]),
         )
 
+    def _em_samples(self) -> tuple[int, int]:
+        """The samples of a pixel along the em's line and up it, for letters that are level or on their side."""
+        return self.smoothing.samples if self.em[0] or self.em[3] else self.smoothing.samples[::-1]
+
     def _sample_scales(self, width: int, height: int) -> tuple[Fraction, Fraction]:
-        """The samples across and the pixels up that a font unit takes, in an em of so many pixels in 16.16."""
-        units, (across, down) = self.units_per_em, self.smoothing.samples
-        return Fraction(_entry(width * across, units), 0x10000), Fraction(_entry(height * down, units), down << 16)
+        """The samples along the em and the pixels up it that a font unit takes, by the em's pixels in 16.16."""
+        units, (across, up) = self.units_per_em, self._em_samples()
+        return Fraction(_entry(width * across, units), 0x10000), Fraction(_entry(height * up, units), up << 16)
 
     def _stems_move(self) -> bool:
-        """Whether the font's hints move the stems of level PostScript letters."""
-        if not (self.postscript and self.hinted and self.fitted) or self.em[1] or self.em[2]:
+        """Whether the font's hints move the stems of PostScript letters, which are level or on their side."""
+        if not (self.postscript and self.hinted and self.fitted) or any(self.em[1:3]) and any(self.em[::3]):
             return False
         # They move nothing in gray and unsmoothed letters that paint all that they touch.
         return self._cleartype_postscript() or self.embolden or not self._touched()
@@ -539,7 +547,7 @@ class GlyphSource(OutlineFont):
         """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel."""
         if self.postscript:
             return [
-                self._lines([((x * across, y * down), on) for (x, y), on in contour])
+                self._lines([((x * across, y * down), on) for (x, y), on in contour], bold=bold)
                 for contour in self._arcs(index, bold=bold)
             ]
         if self.hinted and self.fitted:
