@@ -388,7 +388,7 @@ class GlyphSource(OutlineFont):
         try:
             return super()._device_contours(index, arcs=arcs, bold=bold)
         except UnrealizedFont:
-            return index, [], True  # GDI+ leaves out a glyph whose outline it cannot read.
+            return index, []  # GDI+ leaves out a glyph whose outline it cannot read.
 
     def _load(self, index: int, *, bold: bool = False):
         """The advance and the outline of a glyph as its instructions fitted them, in 26.6 pixels, or None without them.
@@ -549,7 +549,7 @@ class GlyphSource(OutlineFont):
             _, outline = self._load(index, bold=bold) or (0, None)
             contours = [] if outline is None else raw_contours(outline)
             return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
-        _, contours, _ = self._device_contours(index, bold=bold)
+        _, contours = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 
     def _arcs(self, index: int, *, bold: bool):
@@ -590,7 +590,6 @@ class GlyphSource(OutlineFont):
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
         return scan_outline(
             arcs,
-            closed=self._closed(),
             points=points,
             **self._dropout_control(index),
         )
@@ -633,7 +632,7 @@ class GlyphSource(OutlineFont):
         """The outline in pixels, y down: runs of points, and whether a run is a curve from the last point."""
         if self.postscript:
             return [_runs(contour) for contour in self._arcs(index, bold=self.embolden)]
-        _, contours, _ = self._device_contours(index, arcs=True)
+        _, contours = self._device_contours(index, arcs=True)
         result = []
         for contour in contours:
             points = from_on_curve([((float(x), float(y)), on) for (x, y), on in contour], lambda value: value / 2)

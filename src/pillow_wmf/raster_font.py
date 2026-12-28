@@ -410,9 +410,7 @@ class RasterFont(RealizedFont):
             return self._smoothed(index, samples, ppem, max_pixels, repeats)()
         control = self._scan_control(index, ppem, max_pixels)
         contours, (right, down) = samples or (device_contours(slot.outline), (0, 0))
-        covered = scan_outline(
-            contours, closed=True, oriented=not self.postscript, room=(sign(right), sign(down)), **control
-        )
+        covered = scan_outline(contours, room=(sign(right), sign(down)), **control)
         if self.postscript:
             start, end, _ = self.gray_window
             covered = {(column, row) for column, row in spread(covered, (1, 0), repeats) if start <= column < end}
@@ -446,8 +444,6 @@ class RasterFont(RealizedFont):
             smoothed_mask,
             contours,
             self.smoothing,
-            closed=True,
-            oriented=not self.postscript,
             **control,
             rows=self.cleartype_rows,
             bold=bold,

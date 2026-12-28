@@ -129,7 +129,7 @@ def test_glyphs_round_from_the_precise_reference_point(fonts):
 def test_dropout_control_leaves_stretches_beside_covered_pixels():
     # A squashed, rotated bold italic glyph and the pixels Windows draws of it.
     points = [(56, 28), (361, 83), (649, 227), (431, 188), (766, 355), (679, 339)]
-    assert scan_outline([points], closed=True) == {
+    assert scan_outline([points]) == {
         (1, 0),
         *((x, 1) for x in (2, 3, 4, 5)),
         *((x, 2) for x in (5, 6, 7)),

@@ -272,7 +272,7 @@ class TransformedFont(OutlineFont):
         """The glyph's contours as path figures from its origin, in 28.4: (start, commands, closed) each."""
         if self.blank:
             return ()
-        _, contours, _ = self._device_contours(index, arcs=True)
+        _, contours = self._device_contours(index, arcs=True)
         return tuple((*figure, True) for figure in map(arc_commands, contours) if figure is not None)
 
     def _device_matrix(self):
@@ -335,7 +335,7 @@ class TransformedFont(OutlineFont):
         through, shift = self._driver_matrix(index), (0, 0)
         if self._sideways(index):
             through, shift = self.turned.matrix(through), self._shift(index)
-        samples, closed = GRAY_SAMPLES if self.smoothing else 1, a * d - b * c < 0
+        samples = GRAY_SAMPLES if self.smoothing else 1
         with self._lock:
             index, outline = self._loaded_outline(index)
             if not a or not d:
@@ -359,13 +359,13 @@ class TransformedFont(OutlineFont):
                     slope=0 if self._sideways(index) else slope if a > 0 else -slope,
                 )
             contours = postscript_contours(outline, through, self.units_per_em, samples, shift=shift)
-            return index, contours, closed
+            return index, contours
 
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
         gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
-        index, contours, closed = self._scan_contours(index, None if gray else rows, gray=gray)
+        index, contours = self._scan_contours(index, None if gray else rows, gray=gray)
         empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing=self.smoothing)
         if not contours:
             return empty
@@ -382,7 +382,7 @@ class TransformedFont(OutlineFont):
 
         def draw():
             with self._lock:
-                return self._sampled_mask(index, contours, closed, xs, ys, bold, repeats)
+                return self._sampled_mask(index, contours, xs, ys, bold, repeats)
 
         return Glyph.pending(
             PendingMask(draw, most, 64 * len(xs)),
@@ -392,7 +392,7 @@ class TransformedFont(OutlineFont):
             smoothing=self.smoothing,
         )
 
-    def _sampled_mask(self, index, contours, closed, xs, ys, bold, repeats):
+    def _sampled_mask(self, index, contours, xs, ys, bold, repeats):
         """The size, bearing and pixels of ``_sampled``'s glyph, whose ``contours`` have points at ``xs`` and ``ys``."""
         gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
@@ -409,8 +409,6 @@ class TransformedFont(OutlineFont):
         (width, height), (left, top), pixels = smoothed_mask(
             contours,
             self.smoothing,
-            closed=closed,
-            oriented=not self.postscript,
             **self._dropout_control(index),
             rows=rows,
             bold=bold,
@@ -515,7 +513,7 @@ class TransformedFont(OutlineFont):
 
     def _outline(self, index):
         """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
-        index, contours, _ = self._device_contours(index, arcs=True)
+        index, contours = self._device_contours(index, arcs=True)
         polygons = tuple(polygon for polygon in map(arc_polygon, contours) if polygon)
         points = [point for polygon in polygons for point in polygon]
         if not points:
@@ -538,7 +536,7 @@ class TransformedFont(OutlineFont):
         Past 32767 pixels the em wraps and turns the outline (see
         ``font_scaler``), but the font's box keeps the true scale.
         """
-        _, contours, _ = self._device_contours(index, arcs=True)
+        _, contours = self._device_contours(index, arcs=True)
         points = [point for contour in contours for point, _ in contour]
         if not points:
             return 0
@@ -699,7 +697,7 @@ class TransformedFont(OutlineFont):
         The bitmap is that of the outline's points, those off its curves too, in samples, and then of the whole pixels
         around them. ClearType is placed by the exact corner and shift, rounded together.
         """
-        _, contours, _ = self._device_contours(index)
+        _, contours = self._device_contours(index)
         cleartype = self._cleartype()
         if cleartype:
             scales = CLEARTYPE_SAMPLES, self.cleartype_rows
@@ -980,7 +978,7 @@ class TransformedFont(OutlineFont):
 
     def _columns(self, index: int) -> tuple[int, int]:
         """The columns of pixels whose centres an outline spans, before simulated bold: the first, and past the last."""
-        _, contours, _ = self._scan_contours(index)
+        _, contours = self._scan_contours(index)
         xs = [x for contour in contours for x, *_ in contour] or [0]
         if self._touched():
             return min(xs) // 64, -(-max(xs) // 64)
