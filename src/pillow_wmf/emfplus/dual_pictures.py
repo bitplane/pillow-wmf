@@ -37,7 +37,6 @@ from .outline import bounds
 from .pixels import PixelSource
 from .png_files import write_png
 from .records import Record
-from .red_eye import Memory
 from .row_sums import within_alpha
 from .single import IDENTITY, Matrix, PointF, add, pixel_edge, pixels_around, rounded, sub
 from .state import State
@@ -78,7 +77,6 @@ class Pictures(Canvas):
     ):
         super().__init__(recorder, surface, load)
         self._recorded = load
-        self.red_eyes = Memory()
 
     def _drawn_bitmap(self, drawn: DrawnBitmap) -> None:
         area = Extent(*drawn.record.source)
@@ -101,7 +99,7 @@ class Pictures(Canvas):
         shifted = state.coordinates.pixel_offset in SHIFTED
         area, matrix = source_to_world(record.source, destination(record), record.unit, pixels.dpi)
         box = pixels_around(bounding_box(matrix @ state.coordinates.matrix, area))
-        if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area, self.red_eyes)) is None:
+        if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area)) is None:
             return None
         part, left, top = changed
         rows = [part.straight_row(y) for y in range(part.height)]

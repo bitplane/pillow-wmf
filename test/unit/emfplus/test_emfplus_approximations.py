@@ -23,10 +23,6 @@ ACCEPTED = {
     "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else",
     # Windows wraps Thai and Lao by a dictionary of its own.
     "Thai or Lao text wrapped between words that ICU's dictionary finds, not Windows'",
-    # GDI+ allocates each red-eye correction without clearing it, and never sets two of its levels over
-    # mostly black areas. Windows drew cells of identical bytes in four ways, each as the correction
-    # before had left the levels; test_emfplus_effects keeps what it drew.
-    "Red eyes on black corrected by the levels the correction before left in GDI+'s memory",
     # An RGBA pixel has one opacity, of 8 bits, and shows the page through it: test_transparency has pixels of each
     # kind that need another opacity in each channel, or a colour that depends on the page.
     "On another background, partly transparent pixels can be up to 2 levels off by rounding",

@@ -20,7 +20,6 @@ from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_c
 from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255, over, unpremultiplied
 from .inks import Ink, PatternInk, SolidInk
 from .inks import paint as paint_pattern
-from .red_eye import Memory
 from .text_engine import TextEngine
 from .text_layers import ClearTypeRun, Layer
 
@@ -60,9 +59,6 @@ class Graphics:
 
     ``refused`` is whether GDI+ fails to draw a WMF that has played, because
     nothing in it leaves a mark.
-
-    ``red_eyes`` is what the picture's red-eye corrections leave in GDI+'s
-    memory for the next one.
     """
 
     def __init__(
@@ -80,7 +76,6 @@ class Graphics:
         self.alpha: Image.Image | None = None
         self.approximations: list[str] = []
         self.refused = False
-        self.red_eyes = Memory()
         self.fonts = ready(fonts) if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts, self.approximate)
         self.limits = limits if limits is not None else DEFAULT_LIMITS

@@ -17,7 +17,6 @@ from .image_files import load_image
 from .images import Bitmap
 from .objects import ImageAttributes
 from .pixels import PixelSource, StoredPixels, UnreadableImage
-from .red_eye import RED_EYE_MEMORY
 from .single import Matrix
 
 
@@ -110,10 +109,7 @@ class ImagePainter:
                         clip=clip,
                         effect=effect,
                         grid=grid,
-                        red_eyes=self._graphics.red_eyes,
                     )
-                    if self._graphics.red_eyes.guessed:
-                        self._graphics.approximate(RED_EYE_MEMORY)
             except UnsupportedOperation as error:
                 return str(error)  # Before anything is drawn.
         return None
