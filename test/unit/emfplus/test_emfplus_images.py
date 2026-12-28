@@ -112,8 +112,8 @@ RAW = {
     PixelFormat.RGB_32BPP: (bgra(0x00112233, 0x80445566), (0xFF112233, 0xFF445566)),
     PixelFormat.ARGB_32BPP: (bgra(0x80FF8040, 0x00FFFFFF), (0x80804020, 0x00000000)),
     PixelFormat.PARGB_32BPP: (bgra(0x80FF8040, 0x00FFFFFF), (0x80FF8040, 0x00FFFFFF)),
+    PixelFormat.GRAYSCALE_16BPP: (pack("<HH", 0x7000, 0xFFFF), (0xFF707070, 0xFFFFFFFF)),
     # Linear light, with 1.0 at 0x2000. Larger and negative values are cut off.
-    PixelFormat.GRAYSCALE_16BPP: (pack("<HH", 0x1000, 0x7000), (0xFFBCBCBC, 0xFFFFFFFF)),
     PixelFormat.RGB_48BPP: (pack("<3H3H", 0x2000, 0x1000, 0, 0x7000, 0xFFFF, 1), (0xFF00BCFF, 0xFF0000FF)),
     PixelFormat.ARGB_64BPP: (pack("<4H4H", 0x2000, 0x2000, 0, 0x1000, 0, 0, 0, 0x2001), (0x7F007F7F, 0xFF000000)),
     PixelFormat.PARGB_64BPP: (pack("<4H4H", 0x1000, 0x1000, 0, 0x1000, 1, 1, 1, 0), (0x7F007F7F, 0x00000000)),
