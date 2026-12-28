@@ -88,7 +88,7 @@ def gdi_links(links, paths):
 
     ``links`` maps a family to the files and families that it links to, in order, and ``paths`` has the files. GDI
     reads that key only when a session starts, but takes links from a process too, from files in Windows' font folder.
-    The families must be loaded already. One that takes no link is an error.
+    Private fonts must be loaded afterwards, as GDI looks for their links only then: see ``check_links``.
     """
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     names = wintypes.LPCWSTR, wintypes.LPCWSTR
@@ -105,7 +105,6 @@ def gdi_links(links, paths):
                     shutil.copy(files[name], copy)
                 check(link(family, copy.name, number, 0), f"EudcLoadLinkW({family}, {name})")
                 linked.append((family, copy))
-            check(_font_is_linked(gdi, family), f"FontIsLinked({family})")
         yield
     finally:
         for family, copy in linked:
@@ -115,19 +114,21 @@ def gdi_links(links, paths):
                 copy.unlink()
 
 
-def _font_is_linked(gdi, family):
-    """Whether GDI has a link for a family."""
+def check_links(families):
+    """Make sure that GDI has a link for each of these families."""
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     ptr, integer = ctypes.c_void_p, ctypes.c_int
     create = bind(gdi, "CreateFontW", ptr, *(integer,) * 5, *(wintypes.DWORD,) * 8, wintypes.LPCWSTR)
     select = bind(gdi, "SelectObject", ptr, ptr, ptr)
     is_linked = bind(gdi, "FontIsLinked", wintypes.BOOL, ptr)
     with reference_surface(1, 1) as (_, dc, _bits):
-        font = check(create(-20, 0, 0, 0, 400, *(0,) * 8, family), "CreateFontW")
-        previous = select(dc, font)
-        result = is_linked(dc)
-        select(dc, previous)
-        bind(gdi, "DeleteObject", wintypes.BOOL, ptr)(font)
-    return result
+        for family in families:
+            font = check(create(-20, 0, 0, 0, 400, *(0,) * 8, family), "CreateFontW")
+            previous = select(dc, font)
+            result = is_linked(dc)
+            select(dc, previous)
+            bind(gdi, "DeleteObject", wintypes.BOOL, ptr)(font)
+            check(result, f"FontIsLinked({family})")
 
 
 @contextmanager

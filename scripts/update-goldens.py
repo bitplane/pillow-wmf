@@ -3,7 +3,8 @@
 Fixtures with EMF+ text come last, in a process of their own: their fonts are
 installed for the user while it runs, and GDI would find them as well. See
 emfplus_fonts.py. So do those that GDI+ draws as version 2, whose settings
-last as long as the process.
+last as long as the process. GDI's links between fonts come after all others,
+as they last longer than that where they fail to be removed.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ import argparse
 import os
 import subprocess
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 
 from reference_cases import image_size, playback_of, reference_cases, uses_gdiplus, version_of
@@ -49,21 +49,40 @@ def names_font(source: bytes, paths) -> bool:
     return any(f"{name}\0".encode(code) in source for name in names for code in ("utf-16-le", "latin-1"))
 
 
-@contextmanager
-def links_of(cases, fonts):
-    """The links that GDI needs for these fixtures, while the context lasts."""
-    from emfplus_fonts import font_family, linked_fonts
+def bases_of(source: Path, fonts) -> list[Path]:
+    """The font files with links that GDI draws a fixture with."""
+    from emfplus_fonts import font_family
     from kerning_font import LINKS
-    from windows_wmf_render import gdi_links
 
     bases = [path for path in fonts if path.suffix != ".fon" and font_family(path) in LINKS]
-    needed = [path for path in bases if any(names_font(source.read_bytes(), [path]) for source, _, _ in cases)]
-    links, _ = linked_fonts(fonts, needed, LINKS)
-    if not links:
-        yield
-        return
-    with gdi_links(links, fonts):
-        yield
+    return [path for path in bases if names_font(source.read_bytes(), [path])]
+
+
+def render_linked(cases, fonts) -> None:
+    from emfplus_fonts import linked_fonts
+    from kerning_font import LINKS
+    from windows_wmf_render import check_links, gdi_links, private_fonts
+
+    links, _ = linked_fonts(fonts, {path for case in cases for path in bases_of(case[0], fonts)}, LINKS)
+    # GDI looks for the links of a private font while it loads it.
+    with gdi_links(links, fonts), private_fonts(fonts):
+        check_links(links)
+        for case in cases:
+            render(*case)
+
+
+def render(fixture: Path, png: Path, size) -> None:
+    from windows_wmf_render import render_emf, render_emf_plus, render_wmf, render_wmf_plus
+
+    enhanced = fixture.suffix.lower() == ".emf"
+    if uses_gdiplus(fixture):
+        draw = render_emf_plus if enhanced else render_wmf_plus
+        image = draw(fixture.read_bytes(), *size, **target_of(fixture))
+    elif enhanced:
+        image = render_emf(fixture.read_bytes(), *size)
+    else:
+        image = render_wmf(fixture.read_bytes(), *size, require_success=False)
+    save(image, png)
 
 
 def render_emf_plus_text(cases, fonts, broken=()) -> None:
@@ -99,6 +118,7 @@ def main(argv=None) -> int:
     parser.add_argument("--check", action="store_true", help="Linux-safe missing-reference preflight")
     parser.add_argument("--emf-plus-text", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--version-2", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--linked", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     cases = list(reference_cases(args.root, args.size))
     if not cases:
@@ -116,7 +136,7 @@ def main(argv=None) -> int:
     if args.version_2:
         render_version_2(version_2)
         return 0
-    from windows_wmf_render import private_fonts, render_emf, render_emf_plus, render_wmf, render_wmf_plus
+    from windows_wmf_render import private_fonts
 
     fonts = [path for suffix in ("ttf", "otf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
     fonts.append(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf")  # One with instructions.
@@ -126,26 +146,23 @@ def main(argv=None) -> int:
     if args.emf_plus_text:
         render_emf_plus_text(text, fonts, broken)
         return 0
+    own = [case for case in missing if case not in (*text, *version_2)]
+    linked = [case for case in own if bases_of(case[0], fonts)]
+    if args.linked:
+        render_linked(linked, fonts)
+        return 0
     refused = []
     with private_fonts(fonts, broken, refused):
         for path in refused:
             print(f"::warning::Windows loads no font from {path.name}: the pictures that name it are left out")
-        own = [case for case in missing if case not in (*text, *version_2)]
-        with links_of(own, fonts):
-            for fixture, png, size in own:
-                if names_font(fixture.read_bytes(), refused):
-                    print(f"left out: {fixture.name}", flush=True)
-                    continue
-                enhanced = fixture.suffix.lower() == ".emf"
-                if uses_gdiplus(fixture):
-                    draw = render_emf_plus if enhanced else render_wmf_plus
-                    image = draw(fixture.read_bytes(), *size, **target_of(fixture))
-                elif enhanced:
-                    image = render_emf(fixture.read_bytes(), *size)
-                else:
-                    image = render_wmf(fixture.read_bytes(), *size, require_success=False)
-                save(image, png)
-    for option, separate in (("--emf-plus-text", text), ("--version-2", version_2)):
+        for case in own:
+            if case in linked:
+                continue
+            if names_font(case[0].read_bytes(), refused):
+                print(f"left out: {case[0].name}", flush=True)
+                continue
+            render(*case)
+    for option, separate in (("--emf-plus-text", text), ("--version-2", version_2), ("--linked", linked)):
         if not separate:
             continue
         command = [sys.executable, __file__, option, "--root", str(args.root)]

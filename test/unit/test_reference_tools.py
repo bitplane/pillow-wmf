@@ -209,6 +209,38 @@ def test_updater_only_renders_missing_pngs(monkeypatch, tmp_path):
     assert calls[8:] == [("wmf+", b"wmf+-input", 128, 128, "window"), ("emf+", b"emf+-input", 128, 128, "window")]
 
 
+def test_updater_links_fonts_before_it_loads_them(monkeypatch, tmp_path):
+    """GDI gives a private font its links while it loads it, and none later."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from kerning_font import FALLBACK, LINKS
+
+    events = []
+
+    @contextmanager
+    def during(name):
+        events.append(name)
+        yield
+
+    native = SimpleNamespace(
+        gdi_links=lambda links, _: during(f"links of {', '.join(links)}"),
+        private_fonts=lambda *_: during("fonts"),
+        check_links=lambda links: events.append(f"check {len(links)}"),
+        render_emf=lambda *_: SimpleNamespace(save=lambda path, format: path.write_bytes(b"new-reference")),
+        **dict.fromkeys(("render_emf_plus", "render_wmf", "render_wmf_plus")),
+    )
+    monkeypatch.setitem(sys.modules, "windows_wmf_render", native)
+    main = runpy.run_path(str(SCRIPTS / "update-goldens.py"))["main"]
+    monkeypatch.setitem(main.__globals__, "os", SimpleNamespace(name="nt"))
+    children = SimpleNamespace(run=lambda command, check: main(command[2:]))
+    monkeypatch.setitem(main.__globals__, "subprocess", children)
+    (tmp_path / "128x128").mkdir()
+    (tmp_path / "linked.emf").write_bytes(f"{FALLBACK}\0".encode("utf-16-le"))
+    assert FALLBACK in LINKS
+    assert main(["--root", str(tmp_path)]) == 0
+    assert events == ["fonts", f"links of {FALLBACK}", "fonts", "check 1"]
+    assert (tmp_path / "128x128/linked.png").read_bytes() == b"new-reference"
+
+
 def test_updater_draws_emf_plus_text_in_a_process_of_its_own(monkeypatch, tmp_path):
     """Their fonts are installed there, after everything that GDI draws."""
     monkeypatch.syspath_prepend(str(SCRIPTS))
