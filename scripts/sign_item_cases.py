@@ -121,7 +121,10 @@ SIDEWAYS = (
 )
 
 
-def _text(left, top, text, advances, *, orientation=None, options=0, after=""):
+def _text(left, top, text, advances, *, orientation=None, options=0, after="", world=None):
+    if world is not None:
+        place = fixed.SetWorldTransform(*map(float, world), float(left), float(top))
+        return [place, ext_text_w(None, 0, 0, text, mode=2, scales=(0.0, 0.0))]
     if orientation is not None:
         # Windows heeds an orientation of its own only in GM_ADVANCED.
         return [ext_text_w(None, left, top, text, advances=advances, mode=2, scales=(0.0, 0.0))]
@@ -131,7 +134,7 @@ def _text(left, top, text, advances, *, orientation=None, options=0, after=""):
     return [ext_text_w(None, left, top, text, options=options, advances=advances)]
 
 
-def _sheet(runs):
+def sheet(runs):
     records = [fixed.SetBkMode(2), fixed.SetTextAlign(0)]
     for number, (x, y, family, em, turn, text, quality, weight, italic, breaks, advances, *more) in enumerate(runs):
         row, column = divmod(number, PAGE // SIDE)
@@ -156,7 +159,7 @@ def _sheet(runs):
 def emf_cases():
     whole = (PAGE // SIDE) ** 2
     for start in range(0, len(RUNS), whole):
-        yield f"emf-sign-items-{start // whole + 1}", _sheet(RUNS[start : start + whole])
-    yield "emf-sign-kerning", _sheet(KERNED)
-    yield "emf-sign-breaks", _sheet(BREAKS)
-    yield "emf-text-sideways-paper", _sheet(SIDEWAYS)
+        yield f"emf-sign-items-{start // whole + 1}", sheet(RUNS[start : start + whole])
+    yield "emf-sign-kerning", sheet(KERNED)
+    yield "emf-sign-breaks", sheet(BREAKS)
+    yield "emf-text-sideways-paper", sheet(SIDEWAYS)
