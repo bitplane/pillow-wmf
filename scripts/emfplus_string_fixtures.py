@@ -2818,6 +2818,49 @@ def turned_bold(sheet):
         sheet.text(text, at, float(size), matrix=turn(degrees) if degrees else None, style=style, family=family)
 
 
+def curved_bold(sheet):
+    """Bold letters of PostScript fonts with curves, some of them repeated and most moved by their edges."""
+    letters = (
+        # A letter's parts run differently, so which way it runs decides which of them get bold.
+        (FITTED, 0, BOLD, STROKES, "j", 53, (38, 40)),
+        (SMOOTH_FITTED, 0, BOLD, HINTED, "g", 53, (72, 69)),
+        (CLEAR, 0, BOLD, HINTED, "g", 54, (72, 28)),
+        (FITTED, 90, BOLD, HINTED, "g", 52, (12, 43)),
+        (SMOOTH, 0, BOLD | ITALIC, LETTERS, "R", 61, (-3, 44)),
+        (UNFITTED, 0, BOLD, LETTERS, "e", 53, (-2, 103)),
+        (SMOOTH_FITTED, 0, BOLD, HINTED, "g", 30, (105, 15)),
+        (FITTED, 0, BOLD, HINTED, "g", 31, (103, 79)),
+        (UNFITTED, 0, BOLD, LETTERS, "5", 30, (24, 95)),
+        (UNFITTED, 0, BOLD | ITALIC, HINTED, "g", 29, (104, 56)),
+        (CLEAR, 0, BOLD, LETTERS, "5", 51, (40, 80)),
+        (SMOOTH, 0, BOLD, LETTERS, "e", 25, (105, 35)),
+    )
+    _place(sheet, letters)
+
+
+def turned_curved_bold(sheet):
+    """The same fonts at angles, on their side and in large letters."""
+    letters = (
+        (FITTED, 30, BOLD, STROKES, "j", 55, (37, 84)),
+        (SMOOTH_FITTED, 30, BOLD, HINTED, "g", 57, (0, 71)),
+        (CLEAR, 90, BOLD, HINTED, "s", 68, (86, 83)),
+        (SMOOTH_FITTED, 90, BOLD, STROKES, "j", 52, (88, 53)),
+        (FITTED, 30, BOLD | ITALIC, HINTED, "s", 56, (-7, 111)),
+        (SMOOTH, 30, BOLD, HINTED, "s", 28, (102, 37)),
+        (UNFITTED, 30, BOLD, LETTERS, "R", 32, (103, 18)),
+        (CLEAR, 30, BOLD | ITALIC, LETTERS, "5", 69, (-8, 37)),
+        # So large that it is drawn as a path.
+        (CLEAR, 0, BOLD, LETTERS, "e", 99, (55, 52)),
+    )
+    _place(sheet, letters)
+
+
+def _place(sheet, letters):
+    for hint, degrees, style, family, text, size, at in letters:
+        sheet.hint(hint)
+        sheet.text(text, at, float(size), matrix=turn(degrees) if degrees else None, style=style, family=family)
+
+
 def varied_driver_text(sheet):
     """Simulated styles in driver strings of variable fonts, not fitted to the grid, by the advances of characters."""
     sheet.hint(UNFITTED)
@@ -3114,6 +3157,8 @@ SHEETS = {
     "contrary-names": contrary_names,
     "contrary-ways": contrary_ways,
     "turned-bold": turned_bold,
+    "curved-bold": curved_bold,
+    "turned-curved-bold": turned_curved_bold,
     "varied-driver-text": varied_driver_text,
     "wide-spaces": wide_spaces,
 }
