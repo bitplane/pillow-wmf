@@ -1,8 +1,8 @@
 """Letters that a font lacks and takes from a linked one, level, turned, on stretched pages and in fonts for vertical text.
 
-The cells of the fonts are lower than the em, as high and higher. Two of them are western for Windows and have the
-letters by which it lays out their texts itself, and one is neither. The reference workflow links them as
-``kerning_font.LINKS`` says.
+The cells of the fonts are lower than the em, as high and higher. The reference workflow links them as
+``kerning_font.LINKS`` says. Windows' language pack takes such letters of level fonts from a font of its own without
+looking at the links, so those texts skip it.
 """
 
 from dataclasses import replace
@@ -11,6 +11,8 @@ from math import cos, radians, sin
 
 from kerning_font import FALLBACK, LEADED, LINKED
 from vertical_text_cases import CENTER, LEFT, RIGHT, SIDE, Run, emf
+
+from pillow_wmf.constants import ETO_IGNORELANGUAGE
 
 UNDERLINED, CLEARTYPE = {"underline": 1}, {"quality": 5}
 WIDE, BOLD, BY_CELL = {"width": 6}, {"weight": 700}, {"height": 13}
@@ -40,7 +42,8 @@ def _sizes():
     for column, family in enumerate(FAMILIES):
         for size, (x, y) in places.items():
             text = "A\u3042" if size < 11 else "\u3042"
-            yield Run(text, family=family, size=size, window=SQUARE, opaque=True, at=(x + 42 * column, y), turn=0)
+            at, direct = (x + 42 * column, y), ETO_IGNORELANGUAGE
+            yield Run(text, family=family, size=size, window=SQUARE, opaque=True, at=at, turn=0, options=direct)
 
 
 def _turned():
@@ -54,6 +57,7 @@ def _turned():
             window=SQUARE,
             mode=1 + number % 2,
             opaque=True,
+            options=ETO_IGNORELANGUAGE,
             length=20,
             font=styles[(number + number // 3) % 4],
         )
@@ -70,6 +74,7 @@ def _stretched():
             mode=1 + number % 2,
             alignment=(LEFT, RIGHT, CENTER)[number // 2 % 3] | 24,
             opaque=True,
+            options=ETO_IGNORELANGUAGE,
             length=22,
             font=({}, WIDE)[number // 3 % 2],
         )
