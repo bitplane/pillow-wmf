@@ -10,7 +10,6 @@ from collections.abc import Iterable, Iterator
 from itertools import groupby
 
 from ..binary import ResourceLimitError
-from ..budget import charge_painting
 from ..geometry import Point, Polygon
 from ..limits import DEFAULT_MAX_GEOMETRY_POINTS
 from .areas import Area
@@ -45,14 +44,12 @@ class _Tracer:
         """Whether the pixels are one rectangle."""
         return len(self.rows) == 1 and len(self.rows[0][2]) == 2
 
-    def outlines(self, *, turned: bool = False) -> Iterator[Polygon]:
-        """The boundaries in the order of their first edges. Holes turn the same way as what is around them, unless they
-        are ``turned``."""
+    def outlines(self) -> Iterator[tuple[Polygon, bool]]:
+        """The boundaries in the order of their first edges, and whether they are holes, which turn the same way."""
         for row in range(len(self.rows)):
             for index in range(len(self.seen[row])):
                 if not self.seen[row][index]:
-                    outline = self._outline(row, index)
-                    yield outline[::-1] if turned and index & 1 else outline
+                    yield self._outline(row, index), bool(index & 1)
 
     def _joined(self, row: int, other: int) -> list[int] | None:
         """The edges of a row above or below, if there is one without a gap."""
@@ -191,38 +188,12 @@ def _joined(outline: Polygon) -> Polygon:
     ]
 
 
-def _turned(figures: list[Polygon]) -> list[Polygon]:
-    """Reverse holes, for the winding rule. GDI+ finds them by the boxes around the figures.
-
-    The figures come in the order of their upper edges, so only those that reach
-    down to the next one can contain it, or be in it.
-    """
-    boxes = []
-    for figure in figures:
-        xs, ys = zip(*figure, strict=True)
-        boxes.append((min(xs), min(ys), max(xs), max(ys)))
-
-    def contains(outer, inner):
-        return outer[0] <= inner[0] and outer[1] <= inner[1] and inner[2] <= outer[2] and inner[3] <= outer[3]
-
-    hole = [False] * len(figures)
-    active: list[int] = []
-    for index, box in enumerate(boxes):
-        active = [other for other in active if boxes[other][3] > box[1]]
-        charge_painting(len(active))
-        for other in active:
-            if contains(box, boxes[other]):
-                hole[other] = not hole[other]
-            elif contains(boxes[other], box):
-                hole[index] = not hole[index]
-        active.append(index)
-    return [figure[::-1] if turn else figure for figure, turn in zip(figures, hole, strict=True)]
-
-
-def pixel_outlines(pixels: Area | Iterable[Span], *, winding: bool = True, cut: bool = False) -> list[Polygon]:
+def pixel_outlines(pixels: Area | Iterable[Span], *, winding: bool = True) -> list[Polygon]:
     """The figures in whole pixels, whose holes turn the other way for the winding rule.
 
-    Of pixels that are ``cut`` off somewhere, the boxes don't tell which figures are holes, but their first edges do.
+    GDI+ takes a figure for a hole by the boxes around it and the others. It
+    mistakes some of a stroke that crosses itself, and then fills what should
+    stay empty. Here a figure is a hole if there are pixels left of its first edge.
     """
     if isinstance(pixels, Area):
         tracer = _Tracer(pixels.bands_from(pixels.box[1]))
@@ -234,5 +205,5 @@ def pixel_outlines(pixels: Area | Iterable[Span], *, winding: bool = True, cut: 
     if tracer.rectangle:
         top, bottom, (left, right) = tracer.rows[0]
         return [[(left, top), (right, top), (right, bottom), (left, bottom)]]
-    figures = [_joined(_cut(outline)) for outline in tracer.outlines(turned=winding and cut)]
-    return _turned(figures) if winding and not cut else figures
+    figures = ((_joined(_cut(outline)), hole) for outline, hole in tracer.outlines())
+    return [figure[::-1] if winding and hole else figure for figure, hole in figures]
