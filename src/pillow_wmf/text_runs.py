@@ -503,7 +503,8 @@ class TextRuns(TextRealization):
         # Another face's glyphs may be taller than the run's cell, and show whole, as upright.
         glyphs, linked = placed.glyphs, ()
         if stand_ins:
-            glyphs = tops_aligned(glyphs, letters, font)
+            if self.fonts.named_links:
+                glyphs = tops_aligned(glyphs, letters, font)
             linked = [glyph for glyph, (drawn, _) in zip(glyphs, letters, strict=True) if drawn is not font]
         glyphs = self._cut(glyphs, glyphs, pixels(cell), baseline_axis, linked)
         background = None
@@ -515,7 +516,7 @@ class TextRuns(TextRealization):
                 cell = recorded_area(font, placed, letters, explicit=explicit and direct, **logical)
             elif not (explicit or extra or self._covers_ink(run, letters)):
                 cell = drawn_area(font, placed, letters, explicit=False)
-            if linked:
+            if linked and self.fonts.named_links:
                 cell = paper_of_links(cell, letters, font, level=baseline_axis is not None)
             background = pixels(cell)
         rules = (face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout)

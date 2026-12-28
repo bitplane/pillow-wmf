@@ -21,13 +21,19 @@ def linked_height(cell, em):
     return height
 
 
-def link_request(request, face, link, cell, em):
-    """The request that realizes ``link`` for text in ``face``, whose cell and em are so high in logical units."""
+def link_request(request, face, link, cell, em, *, named=True):
+    """The request that realizes ``link`` for text in ``face``, whose cell and em are so high in logical units.
+
+    One that isn't ``named`` stands in for the font that Windows links. The cell of that is about as high as its em,
+    which a stand-in's need not be, so its em gets the height.
+    """
     height, width = linked_height(cell, em), 0
+    if not named:
+        height = -max(1, height)
     if not link.outline:
         return replace(request, height=height, width=0)
     if link.average_width > 0 and face.average_width > 0:
-        if face.pitch_and_family & 3 == 1:
+        if named and face.pitch_and_family & 3 == 1:
             # The average character is to be as wide as those of the monospaced font.
             across = abs(request.width) or Fraction(em) * face.average_width / face.units_per_em
             width = rounded(across)

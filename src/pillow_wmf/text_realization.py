@@ -432,21 +432,17 @@ class TextRealization:
         return request, (m11, m12, m21, m22), em_width, notional_matrix
 
     def link_request(self, request, face, link):
-        """The request for ``link``, a font linked to an outline ``face``, by the size that this is realized in."""
+        """The request for ``link``, a font linked to an outline ``face``, by the size that this is realized in.
+
+        On a page stretched unequally, Windows takes the units of the wrong axis for turned records, whose linked letters
+        are far too large or too small. This differs on purpose: they are measured as the letters around them are.
+        """
         framed, _, _, notional_matrix = self._glyph_frame(request, face)
         font = self._transformed_font(framed, face, notional_matrix)
-        frame = font.frame()
-        units = self._units_along(frame.side)
-        em = Fraction(math.hypot(*map(float, font.matrix[1::2]))) * face.units_per_em
-        return link_request(request, face, link, Fraction(frame.ascent + frame.descent, 16) * units, em * units)
-
-    def _units_along(self, direction) -> Fraction:
-        """The logical units to a device pixel along a unit vector on the device."""
-        m11, m12, m21, m22 = (float(value) for value in self._linear_transform())
-        if self._compatible_text() and m22 and not (self.font_xform and all(self.font_xform)):
-            return Fraction(1 / abs(m22))
-        x, y = direction
-        return Fraction(math.hypot(x * m22 - y * m21, y * m11 - x * m12) / abs(m11 * m22 - m12 * m21))
+        frame, em = font.frame(), Fraction(self._logical_em(request, face)[0])
+        pixels = Fraction(math.hypot(*map(float, font.matrix[1::2]))) * face.units_per_em
+        cell = Fraction(frame.ascent + frame.descent, 16) * em / pixels
+        return link_request(request, face, link, cell, em, named=self.fonts.named_links)
 
     def device_em(self):
         """The selected font's request and face, and in device pixels an em across, an em up and a logical unit along

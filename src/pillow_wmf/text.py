@@ -408,18 +408,9 @@ class FontCollection:
             if shaping is not None or not links:
                 missing = self._language_pack_face(request, face, strike, scale, shaping)
             return FontRun(strike, links, control_fallback, missing)
-        plain = {"missing_glyph": self.missing_glyph}
-        options = plain | {"advanced": advanced, "aspect": aspect, "reflect": reflect}
-        primary = face.realize(request, scale, **options)
+        options = {"advanced": advanced, "aspect": aspect, "reflect": reflect}
         faces = self._linked_faces(request, face)
-        cell = primary.alignment_cell or (primary.ascent, primary.descent)
-        cell = Fraction(sum(cell)) / abs(scale[1])
-        # The em before hinting rounds it to pixels.
-        em = abs(face.em_height(request.height)) or Fraction(primary.pixels_per_em) / abs(scale[1])
-        linked = tuple(
-            f.realize(link_request(request, face, f, cell, em), scale, **(options if f.outline else plain))
-            for f in faces
-        )
+        primary, linked = self._realize_linked(request, face, faces, scale, **options)
         fallback_faces = [f for f in faces if _shapes(f)]
         control_fallback = FontRun(primary) if faces else None
         if fallback_faces:
@@ -464,6 +455,20 @@ class FontCollection:
             if cost is not None:
                 costs.append((cost, order, candidate))
         return min(costs)[2] if costs else None
+
+    def _realize_linked(self, request, face, faces, scale, **options):
+        """An outline ``face`` and the ``faces`` linked to it, realized."""
+        plain = {"missing_glyph": self.missing_glyph}
+        primary = face.realize(request, scale, **plain, **options)
+        cell = primary.alignment_cell or (primary.ascent, primary.descent)
+        cell = Fraction(sum(cell)) / abs(scale[1])
+        # The em before hinting rounds it to pixels.
+        em = abs(face.em_height(request.height)) or Fraction(primary.pixels_per_em) / abs(scale[1])
+        linked = (
+            (link, link_request(request, face, link, cell, em, named=self.named_links), options if link.outline else {})
+            for link in faces
+        )
+        return primary, tuple(link.realize(asked, scale, **plain, **more) for link, asked, more in linked)
 
     def _linked_faces(self, request, face):
         """The faces configured to fill a face's gaps. GDI links outline, symbol and vector faces, not raster ones."""
@@ -1227,7 +1232,8 @@ class FontRun:
                 # GDI's linked-font lookup rejects zero-advance candidates,
                 # even when their cmap contains the requested character.
                 if glyph.advance:
-                    return self._aligned(glyph, fallback)
+                    # The cell of a stand-in isn't that of the font which GDI would link.
+                    return self._aligned(glyph, fallback) if self.named_links else glyph
         if replacement is not None:
             # Raw GDI output retries the linking chain with the default link
             # character (Katakana middle dot) before using the base .notdef.

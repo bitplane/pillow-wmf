@@ -52,15 +52,16 @@ def _face(name):
     return FontFace(_font(name))
 
 
-def _celled(ascent, descent):
-    """The base face with another cell."""
+def _celled(ascent, descent, name="fallback.ttf"):
+    """A font with another cell, given in thousandths of the em."""
     data = BytesIO()
-    with TTFont(BytesIO(_font("fallback.ttf")), recalcBBoxes=False) as font:
+    with TTFont(BytesIO(_font(name)), recalcBBoxes=False) as font:
+        ascent, descent = (part * font["head"].unitsPerEm // 1000 for part in (ascent, descent))
         font["hhea"].ascent, font["hhea"].descent = ascent, -descent
         font["head"].yMin, font["head"].yMax = -descent, ascent
         font["OS/2"].usWinAscent, font["OS/2"].usWinDescent = ascent, descent
         font.save(data)
-    return FontFace(data.getvalue())
+    return data.getvalue()
 
 
 @pytest.fixture
@@ -71,8 +72,8 @@ def installed(tmp_path):
     return SystemFontCollection(paths=paths)
 
 
-def _linked(link="fallback-link.ttf", **options):
-    base, link = _face("fallback.ttf"), _face(link)
+def _linked(link="fallback-link.ttf", *, base=None, **options):
+    base, link = base or _face("fallback.ttf"), _face(link)
     return FontCollection([base, link], fallbacks={base.family: (link.family,)}, **options)
 
 
@@ -268,7 +269,7 @@ def test_a_link_of_a_monospaced_font_is_as_wide_and_a_bold_one_is_emboldened():
 def test_a_link_hangs_from_the_top_of_a_cell_as_high_as_its_own(transform):
     """Its ascent is 6 pixels more than the font's, by which its letters lie lower than on the baseline."""
     base, link = _face("fallback.ttf"), _face("fallback-link.ttf")
-    low = FontCollection([_celled(600, 400), link], fallbacks={BASE: (LINK,)})
+    low = FontCollection([FontFace(_celled(600, 400)), link], fallbacks={BASE: (LINK,)})
     even = FontCollection([base, link], fallbacks={BASE: (LINK,)})
     assert _same(_picture(low, KANA, transform), _picture(even, KANA, transform, at=(0, 6)))
 
@@ -290,12 +291,30 @@ def test_the_paper_covers_what_a_links_cell_has_above_the_fonts(transform, moved
         context.set_background_mode(OPAQUE)
         context.set_background_color(0x80FF80)
 
-    fonts = FontCollection([_celled(500, 700), _face("fallback-link.ttf")], fallbacks={BASE: (LINK,)})
+    fonts = _linked(base=FontFace(_celled(500, 700)))
     plain, linked = (
         ImageChops.invert(_picture(fonts, text, transform, setup=setup, advances=(30, 30))).getbbox()
         for text in ("  ", f" {KANA}")
     )
     assert tuple(b - a for a, b in zip(plain, linked, strict=True)) == moved
+
+
+@pytest.mark.parametrize("options", (0, ETO_IGNORELANGUAGE))
+@pytest.mark.parametrize("transform", ((1, 0, 0, 1), *TRANSFORMS.values()))
+def test_an_installed_font_with_a_high_cell_draws_missing_letters_as_large_as_others(transform, options, tmp_path):
+    """The user didn't link it, so its cell says nothing about the size and paper that the linked font would have."""
+
+    def setup(context):
+        context.set_background_mode(OPAQUE)
+        context.set_background_color(0x80FF80)
+
+    def picture(name, ascent, descent):
+        paths = [tmp_path / f"{name}-{file}" for file in ("fallback.ttf", "fallback-link.ttf")]
+        paths[0].write_bytes(_font("fallback.ttf"))
+        paths[1].write_bytes(_celled(ascent, descent, "fallback-link.ttf"))
+        return _picture(SystemFontCollection(paths=paths), f"A{KANA}", transform, setup=setup, options=options)
+
+    assert _same(picture("high", 1160, 290), picture("square", 800, 200))
 
 
 def test_text_in_a_path_takes_the_outlines_of_another_face():

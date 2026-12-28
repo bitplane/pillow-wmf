@@ -115,8 +115,9 @@ def _vertical_stretched():
             length=22,
             font=style,
         )
-        # Level ones begin a pixel to the side in Windows.
-        yield run if turn else None
+        # Level ones begin a pixel to the side in Windows. In turned ones without advanced graphics, it takes the size of
+        # the linked letters from the wrong axis, which we don't.
+        yield run if turn and run.mode == 2 else None
 
 
 def emf_cases():

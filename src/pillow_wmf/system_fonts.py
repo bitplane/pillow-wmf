@@ -1103,10 +1103,7 @@ class SystemFontCollection(FontCollection):
             # even when it substitutes for the requested one.
             return self.realize(request, face, scale, advanced=advanced, aspect=aspect, reflect=reflect)
         missing = {c for c in characters if ord(c) >= 32 and not face.cmap.get(ord(c))}
-        primary, *linked = (
-            each.realize(
-                request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect, reflect=reflect
-            )
-            for each in (face, *self.fallback_faces(request, face, missing))
-        )
-        return FontRun(primary, tuple(linked), named_links=self.named_links)
+        faces = self.fallback_faces(request, face, missing)
+        options = {"advanced": advanced, "aspect": aspect, "reflect": reflect}
+        primary, linked = self._realize_linked(request, face, faces, scale, **options)
+        return FontRun(primary, linked, named_links=self.named_links)
