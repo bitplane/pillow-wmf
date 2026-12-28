@@ -249,13 +249,6 @@ def test_cleartype_halves_long_arcs():
     assert scanned(3201) == [(0, 0), (1503, 0), (2254, 801), (3006, 1601), (3006, 3201)]
 
 
-@pytest.mark.parametrize(("across", "down", "grain"), [(85, 513, 0), (100, 450, 2), (150, 1100, 2), (171, 1023, 4)])
-def test_cleartype_scans_large_arcs_coarsely(across, down, grain):
-    # Twice the area of the arc's triangle and its longer side have 28, 29, 31 and 32 bits together.
-    contour = sampled_arcs([((0, 0), 1), ((across, 0), 0), ((across, down), 1)], 6, 1)
-    assert contour[1] == (across, 0, grain)
-
-
 def test_the_points_added_to_an_outline_are_whole_units():
     # The midpoint is at 1.5 both ways, y down, and the arc turns at 66 2/3.
     assert (2, 1) in turning_arcs([((0, 64), 1), ((0, 1), 0), ((3, 2), 0), ((64, 64), 1)])
@@ -275,11 +268,12 @@ def test_a_centre_on_an_arc_is_on_its_hollow_side():
         assert scan_outline([notch], closed=closed, dropout=False) == {(1, 0)}
 
 
-def test_a_coarse_scan_puts_a_centre_close_to_an_arc_on_it():
-    # As above, but the arc passes the centre by less than half a 64th of a pixel.
-    for grain, covers in ((0, True), (2, True), (4, False)):
-        bowl = [(0, 0), (129, 0, grain), (129, 128), (0, 128)]
-        assert ((1, 0) in scan_outline([bowl], closed=False, dropout=False)) is covers
+def test_the_scan_rounds_large_arcs():
+    # The first passes the centre of the pixel (1, 0) and the second that of (11, 10), both less than a 64th inside it.
+    small = turning_arcs([((0, 0), 1), ((96, 0), 0), ((96, 33), 1), ((0, 33), 1)])
+    large = turning_arcs([((0, 0), 1), ((737, 0), 0), ((737, 741), 1), ((0, 741), 1)])
+    assert (1, 0) not in scan_outline([small], closed=False, dropout=False)
+    assert (11, 10) in scan_outline([large], closed=False, dropout=False)
 
 
 def test_a_centre_that_an_arc_touches_as_it_turns_is_on_the_edge():
