@@ -74,6 +74,7 @@ import frame_micrometre_fixtures
 import half_pixel_fixtures
 import large_arc_fixtures
 import level_text_cases
+import linked_text_cases
 import malformed_emf_cases
 import moves_fixtures
 import overlap_fixtures
@@ -474,6 +475,7 @@ def drawings():
     yield from turned_text_cases.emf_cases()
     yield from level_text_cases.emf_cases()
     yield from stretched_text_cases.emf_cases()
+    yield from linked_text_cases.emf_cases()
     yield from shaped_text_cases.emf_cases()
     yield from fitted_text_cases.emf_cases()
     yield from large_arc_fixtures.cases()

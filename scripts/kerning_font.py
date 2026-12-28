@@ -89,7 +89,11 @@ UPRIGHT_HEIGHTS, UPRIGHT_WIDTHS = "Pillow WMF Upright Mark Heights", "Pillow WMF
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL, HANGUL_MORE = "Pillow WMF Hangul", "Pillow WMF Hangul More"
 # The files and families that a family links to, in order.
-LINKS = {FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT))}
+LINKED = "Pillow WMF Linked"
+LINKS = {
+    FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT)),
+    LINKED: (("upright.ttf", UPRIGHT),),
+}
 CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
 TURNED_ARABIC = "Pillow WMF Turned Arabic"
@@ -326,6 +330,19 @@ FALLBACK_GLYPHS = {
     "period": (0x2E, 250, (60, 0, 180, 120)),
     "A": (0x41, 620, (20, 0, 560, 200)),
     "B": (0x42, 540, (60, 0, 460, 700)),
+}
+# A font for Japanese without kana, and with the letters that make a font western for Windows.
+LINKED_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 280, None),
+    "quotedbl": (0x22, 360, (60, 440, 300, 680)),
+    "A": (0x41, 600, (40, 0, 540, 260)),
+    "M": (0x4D, 840, (60, 0, 780, 640)),
+    "d": (0x64, 540, (40, 0, 480, 700)),
+    "r": (0x72, 380, (60, 0, 340, 480)),
+    "comma": (0x3001, 1000, (80, -40, 300, 180)),
+    "comma.vert": (None, 1000, (640, 520, 880, 760)),
+    "ideograph": (0x4E00, 1000, (60, 260, 940, 400)),
 }
 FALLBACK_LINK_GLYPHS = {
     ".notdef": (None, 700, (100, 0, 600, 300)),
@@ -1444,6 +1461,13 @@ def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
 
+def linked_font_bytes():
+    features = "feature vert { sub comma by comma.vert; } vert;"
+    cells = {"comma.vert": (620, 90), "ideograph": (1000, 470)}
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "windows": (740, 220), "cells": cells}
+    return font_bytes(LINKED, LINKED_GLYPHS, features, **options)
+
+
 def fallback_link_font_bytes():
     options = {"unicode": 0b1, "pages": 1 | 1 << 17, "windows": (760, 180)}
     options |= {"underline": (-220, 110), "strikeout": (300, 90)}
@@ -1819,6 +1843,7 @@ FILES = {
     "spaces.ttf": spaces_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
+    "linked.ttf": linked_font_bytes,
     "controls.ttf": controls_font_bytes,
     "specials.ttf": specials_font_bytes,
     "gaps.ttf": gaps_font_bytes,

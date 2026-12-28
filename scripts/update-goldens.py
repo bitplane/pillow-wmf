@@ -12,6 +12,7 @@ import argparse
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from reference_cases import image_size, playback_of, reference_cases, uses_gdiplus, version_of
@@ -46,6 +47,23 @@ def names_font(source: bytes, paths) -> bool:
 
     names = [font_family(path) for path in paths]
     return any(f"{name}\0".encode(code) in source for name in names for code in ("utf-16-le", "latin-1"))
+
+
+@contextmanager
+def links_of(cases, fonts):
+    """The links that GDI needs for these fixtures, while the context lasts."""
+    from emfplus_fonts import font_family, linked_fonts
+    from kerning_font import LINKS
+    from windows_wmf_render import gdi_links
+
+    bases = [path for path in fonts if path.suffix != ".fon" and font_family(path) in LINKS]
+    needed = [path for path in bases if any(names_font(source.read_bytes(), [path]) for source, _, _ in cases)]
+    links, _ = linked_fonts(fonts, needed, LINKS)
+    if not links:
+        yield
+        return
+    with gdi_links(links, fonts):
+        yield
 
 
 def render_emf_plus_text(cases, fonts, broken=()) -> None:
@@ -112,21 +130,21 @@ def main(argv=None) -> int:
     with private_fonts(fonts, broken, refused):
         for path in refused:
             print(f"::warning::Windows loads no font from {path.name}: the pictures that name it are left out")
-        for fixture, png, size in missing:
-            if names_font(fixture.read_bytes(), refused):
-                print(f"left out: {fixture.name}", flush=True)
-                continue
-            enhanced = fixture.suffix.lower() == ".emf"
-            if (fixture, png, size) in (*text, *version_2):
-                continue
-            if uses_gdiplus(fixture):
-                draw = render_emf_plus if enhanced else render_wmf_plus
-                image = draw(fixture.read_bytes(), *size, **target_of(fixture))
-            elif enhanced:
-                image = render_emf(fixture.read_bytes(), *size)
-            else:
-                image = render_wmf(fixture.read_bytes(), *size, require_success=False)
-            save(image, png)
+        own = [case for case in missing if case not in (*text, *version_2)]
+        with links_of(own, fonts):
+            for fixture, png, size in own:
+                if names_font(fixture.read_bytes(), refused):
+                    print(f"left out: {fixture.name}", flush=True)
+                    continue
+                enhanced = fixture.suffix.lower() == ".emf"
+                if uses_gdiplus(fixture):
+                    draw = render_emf_plus if enhanced else render_wmf_plus
+                    image = draw(fixture.read_bytes(), *size, **target_of(fixture))
+                elif enhanced:
+                    image = render_emf(fixture.read_bytes(), *size)
+                else:
+                    image = render_wmf(fixture.read_bytes(), *size, require_success=False)
+                save(image, png)
     for option, separate in (("--emf-plus-text", text), ("--version-2", version_2)):
         if not separate:
             continue
