@@ -245,6 +245,8 @@ def test_committed_postscript_font_is_reproducible(load_script):
         assert factory["font_bytes"](family, private, drawn) == factory[f"{font}_PATH"].read_bytes()
     sideways = factory["font_bytes"](factory["SIDEWAYS_FAMILY"], factory["ZONES"], sideways=True)
     assert sideways == factory["SIDEWAYS_PATH"].read_bytes()
+    family, private, drawn = factory["COLUMNS_FAMILY"], factory["STROKES"], factory["strokes_programs"]
+    assert factory["font_bytes"](family, private, drawn, sideways=True) == factory["COLUMNS_PATH"].read_bytes()
 
 
 @pytest.mark.parametrize(

@@ -331,32 +331,29 @@ class TransformedFont(OutlineFont):
     def _scan_contours(self, index, rows=None, *, gray=False):
         if not self.postscript:
             return super()._scan_contours(index, rows, gray=gray)
-        a, b, c, d = map(Fraction, self.matrix if self._sideways(index) else self._device_matrix())
-        through, shift = self._driver_matrix(index), (0, 0)
+        through, shift, corner = self._driver_matrix(index), (0, 0), (0, 0)
         if self._sideways(index):
             through, shift = self.turned.matrix(through), self._shift(index)
+            corner = self.turned.descent, self.turned.ascent
+        a, b, c, d = map(Fraction, through)
         samples = GRAY_SAMPLES if self.smoothing else 1
         with self._lock:
             index, outline = self._loaded_outline(index)
             if not a or not d:
                 a, b, c, d = c, d, a, b  # On its side.
-            slope = b + a * Fraction(self.slant, 0x10000)
             if not self._touched() and not (b and c):
                 # The hints are for the glyph as it stands, also where it lies on its side, and before it is sheared.
-                scales, corner = (abs(a), abs(d)), (0, 0)
-                if self._sideways(index):
-                    scales, corner = scales[::-1], (self.turned.descent, self.turned.ascent)
                 outline = self.stem_hints.fitted(
                     index,
                     outline,
-                    *scales,
+                    abs(a),
+                    abs(d),
                     lines=lines_per_em(through, self.units_per_em, samples),
                     smoothed=bool(self.smoothing),
                     corner=corner,
-                    # Simulated italic slants the level ones of a glyph on its side.
-                    level=not c and not (self.slant and self._sideways(index)),
-                    leaning=bool(b or c or self.slant),
-                    slope=0 if self._sideways(index) else slope if a > 0 else -slope,
+                    level=not c,
+                    leaning=bool(b or c),
+                    slope=b if a > 0 else -b,
                 )
             contours = postscript_contours(outline, through, self.units_per_em, samples, shift=shift)
             return index, contours

@@ -1973,9 +1973,8 @@ def postscript_forced_bold(sheet):
     _hinted_lines(sheet, FORCED, lines)
 
 
-def _hinted_lines(sheet, family, lines):
+def _hinted_lines(sheet, family, lines, y=0):
     """Lines of texts, each as (size, text, style), with how they are smoothed and how high they are."""
-    y = 0
     for hint, texts, high in lines:
         sheet.hint(hint)
         x = 1
@@ -2029,6 +2028,35 @@ def postscript_counters(sheet):
         (SMOOTH, ((20, every, 0), (21, "kn", 0)), 23),
     )
     _hinted_lines(sheet, STROKES, lines)
+
+
+def postscript_turned(sheet):
+    """Letters of many strokes and ones with arches, very small or slanted, and turned, mirrored and stretched."""
+    italic, bold = FontStyle.ITALIC, FontStyle.BOLD
+    lines = (
+        (FITTED, ((8, "c", 0), (6, "abcdefghij", 0), (7, "abcdefghi", 0)), 10),
+        (FITTED, ((13, "dijm", 0), (14, "abcg", italic)), 17),
+    )
+    _hinted_lines(sheet, STROKES, lines)
+    _hinted_lines(sheet, HINTED, ((FITTED, ((16, "mo", italic), (13, "mE", italic), (18, "msw", italic)), 20),), 27)
+    up, over, down = (0.0, -1.0, 1.0, 0.0), (-1.0, 0.0, 0.0, -1.0), (0.0, 1.0, -1.0, 0.0)
+    cells = (
+        (2, 126, up, FITTED, 12, "abcdg", 0, STROKES),
+        (18, 126, up, CLEAR, 15, "acdh", 0, STROKES),
+        (38, 126, up, FITTED, 10, "mEsg", 0, HINTED),
+        (126, 64, over, FITTED, 11, "abcdg", 0, STROKES),
+        (126, 82, over, CLEAR, 14, "mEsg", 0, HINTED),
+        (4, 72, (1.0, 0.0, 0.0, -1.0), FITTED, 9, "dg", 0, STROKES),
+        (126, 86, down, FITTED, 17, "mEg", 0, HINTED),
+        (104, 86, down, CLEAR, 16, "cdh", 0, STROKES),
+        (52, 84, (1.0, 0.0, 0.0, 1.5), FITTED, 10, "abcd", 0, STROKES),
+        (56, 106, (0.7, 0.0, 0.0, 1.0), CLEAR, 17, "cdg", bold, STROKES),
+    )
+    for x, y, matrix, hint, size, text, style, family in cells:
+        sheet.hint(hint)
+        sheet.add(Save(0), SetWorldTransform((*matrix, float(x), float(y))))
+        sheet.string(text, (0, 0, 0, 0), float(size), style=style, family=family, **TIGHT)
+        sheet.add(Restore(0))
 
 
 def postscript_flex(sheet):
@@ -3162,6 +3190,7 @@ SHEETS = {
     "postscript-strokes": postscript_strokes,
     "postscript-counters": postscript_counters,
     "postscript-flex": postscript_flex,
+    "postscript-turned": postscript_turned,
     "postscript-forced-bold": postscript_forced_bold,
     "postscript-letters": postscript_letters,
     "postscript-smooth": postscript_smooth,

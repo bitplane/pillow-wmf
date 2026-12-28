@@ -310,6 +310,8 @@ def test_standard_stems_by_glyph():
     read = StandardStems._stated(dictionaries, (0, 1))
     assert [read.stated(glyph) for glyph in range(2)] == [(80, 60), (20, 60)]
     assert [read[glyph] for glyph in range(2)] == [80, 60]
+    # In GDI+ that comes after the width of the other direction.
+    assert [read.stated(glyph, plus=True) for glyph in range(2)] == [(80, 60), (60, 60)]
 
 
 @pytest.mark.parametrize(

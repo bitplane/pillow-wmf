@@ -400,41 +400,27 @@ class GlyphSource(OutlineFont):
             return None
         width, height = self._em_size()
         try:
-            advance, outline, plain = self._hinted_outline(index, width, height, scale.turn)
+            advance, outline = self._hinted_outline(index, width, height, scale.turn)
         except ft.FT_Exception:
             return None
-        if plain is not None:
-            return advance, plain._replace(points=self._placed(plain.points, width, height, scale.turn))
         if bold:
             _redraw(outline, self._bolder(_contours(outline)))
         _transform(outline, scale.turn)
         return advance, outline
 
     def _hinted_outline(self, index: int, width: int, height: int, turn: Em):
-        """A glyph's advance and outline from FreeType, and its PostScript outline as hints have moved it."""
+        """A glyph's advance and outline from FreeType."""
         face = self._ft_face()
         flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         grids = self._offset_grids(turn)
-        plain = PlainOutline.load(face, index) if self.postscript else None
         face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
         if self.instructions is not None:
             fitted = self._fitted_glyph(index, width, height, grids)
             if fitted is not None and load_fitted(face, index, flags, fitted):
-                return fitted.advance, face.glyph.outline, None
+                return fitted.advance, face.glyph.outline
             flags |= ft.FT_LOAD_NO_HINTING
         load_placed(face, index, flags, self.composites, grids)
-        advance, outline = face.glyph.advance.x, face.glyph.outline
-        if plain is None or len(plain.points) != len(outline.points):
-            return advance, outline, None
-        if self._stems_move():
-            moved, up = self._with_stems(index, plain, width, height), 64 * self._sample_scales(width, height)[1]
-            # Letters that they leave alone need the rounding that FreeType gives them, or an edge on the centres of
-            # pixels paints them.
-            if moved.points != plain.points:
-                return advance, outline, moved._replace(points=[(x, y * up) for x, y in moved.points])
-        # As in GDI, nothing rounds these. Hints have moved them up and down alone.
-        fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
-        return advance, outline, plain._replace(points=fitted)
+        return face.glyph.advance.x, face.glyph.outline
 
     def _em_size(self) -> tuple[int, int]:
         """The pixels of the em along its axes, in 16.16."""
@@ -476,7 +462,7 @@ class GlyphSource(OutlineFont):
             return None
         if self._stems_move():
             plain = self._with_stems(index, plain, width, height)
-        return plain._replace(points=self._placed(plain.points, width, height, turn, hinted=False))
+        return plain._replace(points=self._placed(plain.points, width, height, turn))
 
     def _with_stems(self, index: int, plain: PlainOutline, width: int, height: int) -> PlainOutline:
         """A PostScript outline in font units, its stems moved, but not those that lean."""
@@ -511,10 +497,8 @@ class GlyphSource(OutlineFont):
         # They move nothing in gray and unsmoothed letters that paint all that they touch.
         return self._cleartype_postscript() or self.embolden or not self._touched()
 
-    def _placed(self, points, width: int, height: int, turn: Em, *, hinted=True) -> list[tuple[Fraction, Fraction]]:
-        """Points of PostScript outlines, across in font units and up in 26.6 pixels, through a turn or a slant.
-
-        Those that are not ``hinted`` have font units both ways, and each of their parts is rounded to 16.16 samples.
+    def _placed(self, points, width: int, height: int, turn: Em) -> list[tuple[Fraction, Fraction]]:
+        """Points of PostScript outlines, in font units, through a turn or a slant, each part rounded to 16.16 samples.
 
         The entries of the matrix from font units to samples are rounded to 16.16. ``width`` and ``height`` are the
         em's in pixels, in 16.16 too.
@@ -525,18 +509,9 @@ class GlyphSource(OutlineFont):
         def entry(part: int, em: int, samples: int) -> int:
             return _entry(part * em * samples, units)
 
-        ways = list(zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True))
-        if not hinted:
-            entries = [(entry(along, width, n), entry(up, height, n), n << 10) for (along, up), n in ways]
-            return [tuple(Fraction(_nearest(a * x) + _nearest(b * y), n) for a, b, n in entries) for x, y in points]
-        axes = [
-            (
-                Fraction(entry(along, width, samples), samples << 10),
-                Fraction(entry(up, height, samples), max(1, entry(0x10000, height, samples))),
-            )
-            for (along, up), samples in ways
-        ]
-        return [tuple(across * x + up * y for across, up in axes) for x, y in points]
+        ways = zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True)
+        entries = [(entry(along, width, n), entry(up, height, n), n << 10) for (along, up), n in ways]
+        return [tuple(Fraction(_nearest(a * x) + _nearest(b * y), n) for a, b, n in entries) for x, y in points]
 
     def _sample_contours(self, index: int, across: int, down: int, *, bold: bool):
         """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel."""
@@ -554,11 +529,7 @@ class GlyphSource(OutlineFont):
 
     def _arcs(self, index: int, *, bold: bool):
         """The contours of a PostScript glyph in 64ths of pixels, y down, with the control points of its cubic arcs."""
-        exact = not (self.hinted and self.fitted) or self._cleartype_postscript() or self._touched()
-        if exact or self._stems_move():
-            outline = self._exact(index)
-        else:
-            _, outline = self._load(index) or (0, None)
+        outline = self._exact(index)
         contours = [] if outline is None else list(raw_contours(outline, 0))
         if not bold:
             return [[((x, -y), on) for (x, y), on in contour] for contour in contours]
@@ -572,7 +543,7 @@ class GlyphSource(OutlineFont):
         return ScanRules(
             self._sample_matrix(),
             self.units_per_em,
-            stems.stated(index),
+            stems.stated(index, plus=True),
             plus=True,
             holes=not stems.overlapping,
             fitted=self.hinted and self.fitted,

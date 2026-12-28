@@ -18,6 +18,8 @@ FORCED_FAMILY = "Pillow WMF Forced"
 SIDEWAYS_FAMILY = "Pillow WMF Sideways"
 FORCED_PATH = FONT_PATH.with_name("forced.otf")
 SIDEWAYS_PATH = FONT_PATH.with_name("sideways.otf")
+COLUMNS_FAMILY = "Pillow WMF Columns"
+COLUMNS_PATH = FONT_PATH.with_name("columns.otf")
 ADVANCE = 700
 # Where the letters are once more in a font for Japanese.
 IDEOGRAPHS = 0x4E00
@@ -93,8 +95,8 @@ SIDEWAYS_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
 languagesystem hani dflt;
-feature vert { sub seven by six; } vert;
-feature vrt2 { sub seven by six; } vrt2;
+feature vert { sub %s by %s; } vert;
+feature vrt2 { sub %s by %s; } vrt2;
 """
 ADVANCES = (50, 125, 150, 250, 300, 333, 350, 450, 500, 550, 580, 650, 700, 750, 850, 950, 1150, 1250)
 TALL = "DEF"  # These have a bar without a stem beside the other, as high as the capitals.
@@ -473,7 +475,8 @@ def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000, sid
     )
     if sideways:
         # Windows only offers a font with PostScript outlines under its name with an @ if it has the feature vrt2.
-        builder.addOpenTypeFeatures(SIDEWAYS_FEATURES)
+        swap = ("seven", "six") if "seven" in programs else tuple(programs)[:-3:-1]
+        builder.addOpenTypeFeatures(SIDEWAYS_FEATURES % (swap * 2))
         builder.setupVerticalMetrics({glyph: (1000, 100) for glyph in programs})
         builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
         builder.setupVerticalOrigins({}, 800)
@@ -490,4 +493,5 @@ if __name__ == "__main__":
     STROKES_PATH.write_bytes(font_bytes(STROKES_FAMILY, STROKES, strokes_programs))
     FORCED_PATH.write_bytes(font_bytes(FORCED_FAMILY, FORCED, letters_programs))
     SIDEWAYS_PATH.write_bytes(font_bytes(SIDEWAYS_FAMILY, ZONES, sideways=True))
-    print(FONT_PATH, LETTERS_PATH, STROKES_PATH, FORCED_PATH, SIDEWAYS_PATH)
+    COLUMNS_PATH.write_bytes(font_bytes(COLUMNS_FAMILY, STROKES, strokes_programs, sideways=True))
+    print(FONT_PATH, LETTERS_PATH, STROKES_PATH, FORCED_PATH, SIDEWAYS_PATH, COLUMNS_PATH)
