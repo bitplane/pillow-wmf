@@ -163,6 +163,7 @@ def _characters(characters, options=0):
 
 # The height, angle, style and text of PostScript outlines, and where in its cell each begins.
 LETTER, COMMA = "\u3042", "\uff0c"
+ORDINARY = "Pillow WMF Test"
 OUTLINED = (
     (14, 0, {}, TEXT, (2, 2)),
     (20, 0, {"italic": 1}, "A", (2, 2)),
@@ -267,6 +268,71 @@ PIECES = (
 )
 
 
+# The place in its own cell, font, whether that is the vertical face, height, angle, text, quality, weight and italic of
+# glyphs off the axes, whose ink and paper end where the turned bitmap and the driver's own metrics put them.
+SLANTED = (
+    (6, 12, VERTICAL, True, 17, 300, LETTER, 3, 400, 0),
+    (0, 14, VERTICAL, True, 26, 450, LETTER, 3, 400, 0),
+    (-25, 31, VERTICAL, True, 40, 450, IDEOGRAPH, 3, 400, 0),
+    (-33, 22, BARE, True, 40, 300, COMMA, 3, 400, 0),
+    (7, 9, VERTICAL, True, 17, 100, LETTER, 3, 700, 0),
+    (14, 4, VERTICAL, True, 20, 3300, LETTER, 3, 700, 0),
+    (31, 21, VERTICAL, True, 26, 2100, LETTER, 3, 700, 0),
+    (23, 65, BARE, True, 40, 1200, COMMA, 3, 700, 0),
+    (7, 8, VERTICAL, True, 20, 150, LETTER, 4, 400, 0),
+    (-19, 45, BARE, True, 40, 600, COMMA, 4, 400, 0),
+    (3, 8, BARE, True, 20, 100, IDEOGRAPH, 4, 700, 0),
+    (0, 15, VERTICAL, True, 26, 450, LETTER, 4, 700, 0),
+    (12, 2, VERTICAL, True, 20, 3300, COMMA, 5, 400, 0),
+    (-2, 18, BARE, True, 26, 450, IDEOGRAPH, 5, 400, 0),
+    (-1, 22, VERTICAL, True, 26, 600, IDEOGRAPH, 5, 700, 0),
+    (13, 30, VERTICAL, False, 20, 1200, LETTER, 3, 700, 0),
+)
+SLANTED_ITALIC = (
+    (7, 9, VERTICAL, True, 17, 100, IDEOGRAPH, 3, 400, 1),
+    (29, 19, VERTICAL, True, 20, 2100, IDEOGRAPH, 3, 400, 1),
+    (5, 6, VERTICAL, True, 26, 150, LETTER, 3, 400, 1),
+    (-5, 6, VERTICAL, True, 40, 300, LETTER, 3, 400, 1),
+    (4, 20, BARE, True, 17, 600, LETTER, 3, 400, 1),
+    (-2, 8, BARE, True, 26, 150, COMMA, 3, 400, 1),
+    (13, 30, BARE, True, 20, 1200, LETTER, 3, 400, 1),
+    (12, 3, VERTICAL, True, 20, 3300, IDEOGRAPH, 3, 400, 1),
+    (4, 9, VERTICAL, True, 20, 150, IDEOGRAPH, 4, 400, 1),
+    (9, -2, BARE, True, 26, 3300, LETTER, 4, 400, 1),
+    (-2, 12, VERTICAL, True, 26, 300, COMMA, 5, 400, 1),
+    (30, 19, BARE, True, 20, 2100, IDEOGRAPH, 5, 400, 1),
+    (2, 16, VERTICAL, False, 20, 450, LETTER, 3, 400, 1),
+    (34, 19, VERTICAL, False, 26, 2100, LETTER, 4, 400, 1),
+    (10, 7, ORDINARY, False, 20, 150, "B", 3, 400, 1),
+    (18, 3, ORDINARY, False, 26, 3300, "B", 5, 400, 1),
+)
+
+
+def _slanted(cells):
+    return _clipped(
+        (
+            (
+                x,
+                y,
+                _font(
+                    1,
+                    family,
+                    -em,
+                    escapement=turn,
+                    orientation=turn,
+                    vertical=vertical,
+                    quality=quality,
+                    weight=weight,
+                    italic=italic,
+                ),
+                text,
+            )
+            for x, y, family, vertical, em, turn, text, quality, weight, italic in cells
+        ),
+        32,
+    )
+
+
 def _clipped(cells, side):
     """Records that draw each cell, a place and what draws there, in its own square of the page."""
     records = [fixed.SetBkMode(2), fixed.SetTextAlign(0)]
@@ -315,7 +381,7 @@ def _placed(places):
     for number, (x, y, family, height, angle, text) in enumerate(places):
         records += [
             *_font(1, family, -height, escapement=angle, orientation=angle),
-            # The paper behind glyphs off the axes is not known to the pixel.
+            # The paper behind PostScript glyphs off the axes is not known to the pixel.
             fixed.SetBkMode(1 if angle % 900 else 2),
             fixed.SetTextAlign(BASELINE if angle % 900 else 0),
             fixed.SetBkColor(PAPER[number % 2]),
@@ -337,6 +403,8 @@ def emf_cases():
         "boxes": _placed(BOXED),
         "bold": _bold(),
         "pieces": _pieces(),
+        "slanted": _slanted(SLANTED),
+        "slanted-italic": _slanted(SLANTED_ITALIC),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)
