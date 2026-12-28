@@ -245,6 +245,13 @@ def test_touched_pixels(contours, expected):
     assert finer == pixels
 
 
+def test_lines_that_leave_a_row_beside_a_pixel_touch_it():
+    # A part of the "e" of Nimbus Roman at 72 pixels: exactly, the line leaves the row at 148.99998 pixels.
+    x, y, next_x, next_y = (Fraction(value, 64) for value in (619343, -121559, 595695, -125015))
+    contour = [(x, y), (next_x, next_y), (next_x, y)]
+    assert touched_runs([contour]) == [(-31, 145, 150), (-30, 145, 152)]
+
+
 @pytest.mark.parametrize(
     ("quality", "em", "expected"), [(3, 400, (10, 20)), (3, 401, (9, 21)), (4, 99, (10, 20)), (4, 100, (9, 21))]
 )
