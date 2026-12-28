@@ -16,6 +16,7 @@ from arabic_font import MARKS_FAMILY as JOINED
 from arabic_font import NUMBERS_FAMILY
 from bidi_font import FAMILY as BIDI
 from cff_font import FAMILY as CFF
+from cff_font import HALVES_FAMILY as CFF_HALVES
 from cff_font import STEMS_FAMILY as CFF_STEMS
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
 from direction_font import CURVED_POSTSCRIPT_FAMILY
@@ -871,8 +872,8 @@ def upright_lean(sheet):
 
     First are cells for the hints that smooth, where the character is plain, and for the single-bit one: plain, in
     italic and in bold italic, in the font with TrueType outlines and in that with PostScript outlines, then in italic
-    in ``DrawDriverString`` and in lines from right to left, in both fonts. Smoothed italics are left out: their edges
-    differ from GDI+'s by a fringe pixel, while their places do not.
+    in ``DrawDriverString`` and in lines from right to left, in both fonts. ``upright_lean_smooth`` has the smoothed
+    italics.
 
     Glyphs that are paths follow. Three are 210 pixels wide to the em but low, in gray, the second by
     ``DrawDriverString`` and the third in a line from right to left. The last row has narrow and high ones in ClearType:
@@ -898,6 +899,22 @@ def upright_lean(sheet):
     slanted_paths(sheet, [(hint, UPRIGHT, ITALIC, *cell) for hint, *cell in wide])
     high = (0, 0, 4, 44), (ITALIC, 0, 34, 64), (ITALIC, None, 64, 82), (ITALIC, LEFTWARD, 94, 64)
     slanted_paths(sheet, [(CLEAR, UPRIGHT, *cell) for cell in high])
+
+
+def upright_lean_smooth(sheet):
+    """Smoothed upright characters in a simulated italic: a row for each hint, and in it each font in italic, in bold
+    italic, by ``DrawDriverString`` and in a line from right to left."""
+    flags, glyphs = VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP, CHARACTERS | DriverStringOption.VERTICAL
+    cells = (ITALIC, flags), (BOLD | ITALIC, flags), (ITALIC, None), (ITALIC, flags | LEFTWARD)
+    for row, (hint, size) in enumerate(zip(SMOOTHED, (18.0, 19.0, 20.0), strict=True)):
+        sheet.hint(hint)
+        for column, (family, (style, format_flags)) in enumerate(product((UPRIGHT, UPRIGHT_CFF), cells)):
+            x, y = 16 * column, 2 + 42 * row
+            if format_flags is None:
+                sheet.text("\uac00", (x + 8, y + 5), size, options=glyphs, family=family, style=style)
+            else:
+                rect = (x - 2, y, 18, 0)
+                sheet.string("\uac00", rect, size, family=family, style=style, flags=format_flags, corners=False)
 
 
 def upright_smooth(sheet):
@@ -1967,6 +1984,33 @@ def postscript_smooth(sheet):
             sheet.string("BA", (x + size // 20 + 1, y, 0, 0), float(size), style=style, family=family, **TIGHT)
             x += size * 21 // 20 + 4
         y += max(sizes) * 6 // 5 + 1
+
+
+def postscript_smooth_worlds(sheet):
+    """Gray letters with PostScript outlines, which Windows makes wider by the length of their font's standard stem.
+
+    The upper row is level, in a font that states no stem and in the same with twice the units to the em. The other
+    letters are in worlds that stretch or slant them, and in italic, in these fonts and in two that state their stem.
+    """
+    sheet.hint(SMOOTH)
+    x = 1
+    for family, size in ((CFF, 15), (CFF_HALVES, 12), (CFF, 44), (CFF_HALVES, 20)):
+        sheet.string("A", (x, 0, 0, 0), float(size), family=family, **TIGHT)
+        x += size * 3 // 4 + 4
+    wide, high, right, down = (1.5, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 1.6), (1.0, 0.0, 0.5, 1.0), (1.0, 0.5, 0.0, 1.0)
+    lines = (
+        (82, 4, ((CFF_HALVES, down, 17), (LETTERS, down, 9))),
+        (2, 44, ((CFF, wide, 13), (CFF_STEMS, wide, 11), (LETTERS, wide, 17), (CFF_HALVES, wide, 10))),
+        (2, 68, ((CFF, high, 17), (CFF_STEMS, high, 9), (LETTERS, high, 15), (CFF_HALVES, high, 14))),
+        (2, 100, ((CFF, right, 11), (CFF_STEMS, right, 13), (LETTERS, right, 22))),
+    )
+    for x, y, cells in lines:
+        for family, matrix, size in cells:
+            for style in (0, ITALIC):
+                sheet.add(Save(0), SetWorldTransform((*matrix, x, y)))
+                sheet.string("A", (0, 0, 0, 0), float(size), style=style, family=family, **TIGHT)
+                sheet.add(Restore(0))
+                x += int(size * (matrix[0] + matrix[2]) * 0.7) + 3
 
 
 def postscript_letters(sheet):
@@ -3306,6 +3350,7 @@ SHEETS = {
     "upright-cff": upright_cff,
     "upright-untabled-cff": upright_untabled_cff,
     "upright-lean": upright_lean,
+    "upright-lean-smooth": upright_lean_smooth,
     "upright-smooth": upright_smooth,
     "upright-cff-origins": upright_cff_origins,
     "upright-cff-turned": upright_cff_turned,
@@ -3365,6 +3410,7 @@ SHEETS = {
     "postscript-forced-bold": postscript_forced_bold,
     "postscript-letters": postscript_letters,
     "postscript-smooth": postscript_smooth,
+    "postscript-smooth-worlds": postscript_smooth_worlds,
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,

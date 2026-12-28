@@ -176,6 +176,7 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-postscript-turned",
         "-postscript-curves",
         "-postscript-hints",
+        "-postscript-smooth-worlds",
         "-postscript-strokes",
         "-postscript-flex",
         "-postscript-forced-bold",
