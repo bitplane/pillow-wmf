@@ -5,7 +5,7 @@ from fractions import Fraction
 from itertools import accumulate
 from math import ceil, floor
 
-from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT, TA_RTLREADING, TA_UPDATECP
+from .constants import ETO_IGNORELANGUAGE, TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT, TA_RTLREADING, TA_UPDATECP
 from .glyph import Glyph
 from .objects import FontRequest
 
@@ -89,6 +89,12 @@ class TextRun:
     blanks: frozenset[int] = frozenset()
     # Whether GDI hands the run to the language pack, which draws it item by item.
     by_item: bool = False
+
+    @property
+    def whole_advances(self):
+        """Whether the letters of an outline font go by their own device advances: in a face that goes by whole pixels
+        when level, and in a text that skips the language pack."""
+        return self.face.outline and (self.face.whole_advances or bool(self.options & ETO_IGNORELANGUAGE))
 
     @property
     def pixel(self):

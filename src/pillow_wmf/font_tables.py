@@ -311,8 +311,8 @@ def post_header(font: TTFont | ListedFont) -> tuple[tuple[int, int], int]:
     return (position, thickness), fixed
 
 
-# The stem of a font that names none, as its smoothed text has it. It is a little more than 50, by GDI+'s text.
-STANDARD_STEM = 50.001
+# The stem of a font that states none, in font units, as GDI's smoothed text has it.
+STANDARD_STEM = 50
 
 
 def italic_angle(font: TTFont) -> float:
@@ -337,8 +337,9 @@ class StandardStems:
     given: tuple[tuple[int | None, int | None], ...] = ()
     # The same as GDI+ has them, where one that isn't stated is that of the other direction before the least usual one.
     given_plus: tuple[tuple[int | None, int | None], ...] = ()
-    # The width that GDI+ goes by, by dictionary: that of upright stems, whatever the level ones have, or else theirs.
-    upright: tuple[int, ...] = (STANDARD_STEM,)
+    # The width that GDI+ goes by, by dictionary: that of upright stems, whatever the level ones have, or else theirs,
+    # or else None.
+    upright: tuple[int | None, ...] = (None,)
     # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
     overlapping: bool = False
     # Whether its small letters are to be bold; see ``FontFace.forces_bold``.
@@ -348,10 +349,10 @@ class StandardStems:
         chosen = self._chosen(glyph)
         return self.widths[chosen] if chosen < len(self.widths) else STANDARD_STEM
 
-    def darkening(self, glyph: int) -> int:
-        """The width by which GDI+ darkens gray text."""
+    def darkening(self, glyph: int) -> int | None:
+        """The width by which GDI+ darkens gray text, or None if the font states none."""
         chosen = self._chosen(glyph)
-        return self.upright[chosen] if chosen < len(self.upright) else STANDARD_STEM
+        return self.upright[chosen] if chosen < len(self.upright) else None
 
     def stated(self, glyph: int, *, plus: bool = False) -> tuple[int | None, int | None]:
         chosen, given = self._chosen(glyph), self.given_plus if plus else self.given
@@ -377,15 +378,15 @@ class StandardStems:
     @classmethod
     def _stated(cls, dictionaries, chosen=(), overlapping=False):
         dictionaries = list(dictionaries)
-        stated = [[*filter(None, _stems(private, "Std{}W"))] or [STANDARD_STEM] for private in dictionaries]
+        stated = [[*filter(None, _stems(private, "Std{}W"))] for private in dictionaries]
         given, given_plus = [], []
         for private in dictionaries:
             (upright, level), usual = _stems(private, "Std{}W"), _stems(private, "StemSnap{}")
             given.append((upright or usual[0], level or usual[1]))
             given_plus.append((upright or level or usual[0], level or upright or usual[1]))
         bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
-        upright = tuple(widths[0] for widths in stated)
-        widths = tuple(min(max(widths), 2 * min(widths)) for widths in stated)
+        upright = tuple(widths[0] if widths else None for widths in stated)
+        widths = tuple(min(max(widths), 2 * min(widths)) if widths else STANDARD_STEM for widths in stated)
         return cls(widths, chosen, tuple(given), tuple(given_plus), upright, overlapping, bold)
 
 

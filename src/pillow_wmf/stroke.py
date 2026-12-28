@@ -14,7 +14,7 @@ from .budget import charge_geometry_points
 from .constants import GM_ADVANCED
 from .gdi_math import circle_control
 from .geometry import Point, flatten_cubic
-from .mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping, fixed, round_half_away
+from .mapping import CONVERSION_LIMIT, Mapping, fixed, fixed_vectors, round_half_away
 from .numeric import float32, int32
 
 # Native circular pen silhouettes, in half-pixel units. Only one half is
@@ -67,7 +67,7 @@ def is_hairline(width: int, mapping) -> bool:
     across, down = (width * abs(scale) for scale in mapping.linear_scale)
     if fixed(across) >= 24:
         return False
-    return mapping.world == IDENTITY_TRANSFORM or fixed(down) < 24 or across * 16 >= CONVERSION_LIMIT
+    return not mapping.transformed or fixed(down) < 24 or across * 16 >= CONVERSION_LIMIT
 
 
 def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False, hairline=True) -> PenGeometry:
@@ -146,26 +146,6 @@ def turns_left(first: Point, second: Point) -> bool:
     return first[0] * second[1] < second[0] * first[1]
 
 
-def _vectors(logical, matrix) -> tuple[list[list[int]], bool]:
-    """Logical vectors in 28.4, and whether every component converts.
-
-    Each component is the float32 sum of its two float32 products through
-    the 28.4 matrix. One that is infinite, NaN or too large keeps its logical
-    value, read as 28.4: through an infinite entry, a zero component is NaN.
-    """
-    m11, m12, m21, m22 = (float32(16 * value) for value in matrix)
-    vectors, converted = [], True
-    for x, y in logical:
-        vector = []
-        for kept, a, b in ((x, m11, m21), (y, m12, m22)):
-            value = float32(float32(y * b) + float32(x * a))
-            converts = abs(value) < CONVERSION_LIMIT
-            converted &= converts
-            vector.append(fixed(value / 16) if converts else kept)
-        vectors.append(vector)
-    return vectors, converted
-
-
 def stroke_reach(width: int, mapping, *, square=False, miter_limit: float | None = None) -> tuple[int, int] | None:
     """How far a wide stroke reaches past its figure, per axis in 28.4, as GDI estimates it for its bounds.
 
@@ -179,7 +159,7 @@ def stroke_reach(width: int, mapping, *, square=False, miter_limit: float | None
     else:
         (across, _), (down, _) = mapping._transform
         matrix = across, 0.0, 0.0, down
-    vectors, _ = _vectors(((width, width), (width, -width)), matrix)
+    vectors, _ = fixed_vectors(((width, width), (width, -width)), matrix)
     reach = [(max(map(abs, components)) >> 1) + 16 for components in zip(*vectors, strict=True)]
     if square:
         reach = [value + (value >> 1) for value in reach]
@@ -264,7 +244,7 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
     # The diameters (width, 0) and (0, -width) in 28.4. A component that
     # cannot convert, as through an infinite or NaN entry, keeps its logical
     # value, read as 28.4, for GDI converts them in place.
-    vectors, converted = _vectors(((width, 0), (0, -width)), (m11, m12, m21, m22))
+    vectors, converted = fixed_vectors(((width, 0), (0, -width)), (m11, m12, m21, m22))
     if not converted:
         across, (x, y) = vectors
         down = [-x, -y]

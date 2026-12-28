@@ -22,8 +22,8 @@ class Placement:
 
     The destination is in pixels of the target. It is in units of ``world``
     if the device context has that transform, and in pixels of ``bitmap`` if
-    the records play on one. ``extended`` is whether a WMF's pens become
-    ExtCreatePen pens (see ``wmf_records``).
+    the records play on one. ``transformed`` is whether the device
+    context has a world transform where a WMF is played upright.
     """
 
     rect: Rect
@@ -31,7 +31,7 @@ class Placement:
     coordinates: Coordinates = Coordinates()
     world: Matrix | None = None
     bitmap: MetafileBitmap | None = None
-    extended: bool = False
+    transformed: bool = False
 
     @classmethod
     def whole(cls, graphics: Graphics, rect: Rect, coordinates: Coordinates | None = None) -> "Placement":

@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 from fontTools.ttLib import TTFont
+from kerning_font import font_bytes
 from PIL import ImageChops
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext, SystemFontCollection
 from pillow_wmf.complex_text import fallback_ratio
-from pillow_wmf.constants import ETO_GLYPH_INDEX, GM_ADVANCED, OPAQUE, TA_UPDATECP
+from pillow_wmf.constants import ETO_GLYPH_INDEX, ETO_IGNORELANGUAGE, GM_ADVANCED, OPAQUE, TA_UPDATECP
 from pillow_wmf.emf.recorder import Recorder
+from pillow_wmf.font import WHOLE_ADVANCE_CHARACTERS
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.objects import GlyphIndices, UnicodeText
 
@@ -289,6 +291,26 @@ def test_recorded_bounds_hold_another_faces_glyph():
 
     # Down the page, along the run; across it the box is the run's own face's.
     assert recorded(BASE)[1::2] == recorded(LINK)[1::2]
+
+
+def test_recorded_bounds_hold_the_ink_of_turned_text_that_skips_the_language_pack():
+    """GDI hands it on in the same call as the text of a font that has all of ``WHOLE_ADVANCE_CHARACTERS``."""
+    wide = (1000, (-900, 0, 1900, 700))
+    few = {".notdef": (None, 1000, (0, 0, 900, 700)), "space": (0x20, 1000, None), "A": (0x41, *wide)}
+    faces = {"few": few, "all": few | {f"uni{code:04X}": (code, *wide) for code in WHOLE_ADVANCE_CHARACTERS}}
+
+    def recorded(name, options=0, extra=0):
+        recorder = Recorder(fonts=FontCollection([FontFace(font_bytes(name, faces[name], ""))]))
+        recorder.set_graphics_mode(GM_ADVANCED)
+        font = Font(height=-20, quality=3, face_name=name.encode(), escapement=300, orientation=300)
+        recorder.select_object(recorder.create_font(font))
+        recorder.set_text_character_extra(extra)
+        recorder.ext_text_out(100, 100, UnicodeText("AA"), options=options, advances=(20, 20))
+        return recorder.bounds
+
+    plain, direct = recorded("few"), recorded("all")
+    assert plain[0] > direct[0]
+    assert recorded("few", ETO_IGNORELANGUAGE) == recorded("few", extra=1) == recorded("all", extra=1) == direct
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,7 @@ from pillow_wmf.postscript_outline import (
     covering_samples,
     postscript_contours,
     stem_darkening,
+    stem_width,
     whole_advance,
 )
 from pillow_wmf.smoothing import gray_levels, smeared_samples
@@ -270,15 +271,16 @@ def test_the_standard_stem_of_slanted_text_follows_the_rounded_matrix(along, sam
     assert covering_samples(50, *(part / 65536 for part in along)) == samples
 
 
-# As much of a pixel up to half a pixel's stem and between one and 1.75 pixels, and less in between and beyond.
+# 8 up to two samples' stem and 5 between four and seven, with more in between and fewer beyond.
 @pytest.mark.parametrize(
-    ("stem", "pixels", "part"),
-    [(50, 0, 1 / 2), (50, 10, 1 / 2), (50, 15, 13 / 32), (50, 20, 5 / 16), (50, 35, 5 / 16), (50, 40, 5 / 32)]
-    + [(50, 45, 0), (200, 40, 0)],
+    ("stem", "along", "added"),
+    [(50, (0, 0), 8), (50, (0.04, 0), 8), (50, (0.06, 0), 7), (50, (0.08, 0), 5), (50, (0.14, 0), 5)]
+    + [(50, (0.158, 0), 3), (50, (0.18, 0), 0), (200, (0.158, 0), 0), (50, (0, -0.06), 7)]
+    # Without a standard stem, that of a slanted em is somewhat wider, and any other a little.
+    + [(50, (0.066, 0.022), 6), (None, (0.066, 0.022), 5), (50, (0.176, 0), 1), (None, (0.176, 0), 0)],
 )
-def test_gray_text_of_gdiplus_widens_thin_stems(stem, pixels, part):
-    assert stem_darkening(stem, 1000, pixels) == part
-    assert stem_darkening(2 * stem, 2000, pixels) == part
+def test_gray_text_of_gdiplus_widens_thin_stems(stem, along, added):
+    assert stem_darkening(stem_width(stem, 1000, *along)) == added
 
 
 def test_gray_levels_of_thin_stems_are_raised():
@@ -331,7 +333,7 @@ def test_standard_stems_by_glyph():
         ({"StdVW": 83, "StdHW": 38}, 76, 83),
         ({"StdVW": 40, "StdHW": 60}, 60, 40),
         ({"StdHW": 60}, 60, 60),
-        ({}, STANDARD_STEM, STANDARD_STEM),
+        ({}, STANDARD_STEM, None),
     ],
 )
 def test_gdiplus_darkens_by_the_upright_stems_alone(private, covering, darkening):
@@ -365,7 +367,7 @@ def test_gdiplus_scans_a_contour_from_the_point_where_the_font_starts_it(monkeyp
 def test_gdiplus_darkens_each_glyph_by_its_own_dictionary():
     dictionaries = SimpleNamespace(StdVW=83, StdHW=38), SimpleNamespace(StdVW=20, StdHW=90)
     stems = StandardStems._stated(dictionaries, (0, 1, 7))
-    assert [stems.darkening(glyph) for glyph in range(4)] == [83, 20, STANDARD_STEM, 83]
+    assert [stems.darkening(glyph) for glyph in range(4)] == [83, 20, None, 83]
 
 
 def test_standard_stems_that_cannot_be_read_are_the_usual_ones():

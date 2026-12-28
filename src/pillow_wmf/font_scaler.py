@@ -67,7 +67,7 @@ def leaned(matrix, slant) -> tuple:
     return a, b, c, d
 
 
-def _length(x, y) -> int:
+def rough_length(x, y) -> int:
     """The length of a 16.16 vector as the driver for PostScript outlines has it, which needs no square root."""
     x, y = abs(x), abs(y)
     return max(x, y) + (min(x, y) * SMALLER_PART + 0x8000 >> 16)
@@ -77,7 +77,7 @@ def em_sides(matrix, units_per_em, samples=1) -> tuple[int, int]:
     """The samples that an em takes along its line and up by a ``matrix`` as in ``OutlineFont``, so many a pixel, in
     16.16 as Windows measures them."""
     a, b, c, d = (samples * fix(value) * units_per_em for value in matrix)
-    return _length(a, c), _length(b, d)
+    return rough_length(a, c), rough_length(b, d)
 
 
 def lines_per_em(matrix, units_per_em, samples=1, *, plus=False) -> float:
@@ -95,7 +95,7 @@ def stem_scales(matrix, units_per_em, *, plus=False, fitted=True) -> tuple[float
         a, b, c, d = c, d, a, b  # On its side.
     if fitted and not (b and c) and lines_per_em(matrix, units_per_em, plus=plus) >= LEAST_LINES:
         return abs(a) / 0x10000, abs(d) / 0x10000
-    return (_length(a, c) / 0x10000,) * 2
+    return (rough_length(a, c) / 0x10000,) * 2
 
 
 def hypotenuse(a, b):

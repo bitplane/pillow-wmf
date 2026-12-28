@@ -1150,6 +1150,23 @@ def test_text_whose_font_name_gdi_cannot_hold_is_drawn_as_shapes():
     assert not texts and ink(halves(metafile)[1])
 
 
+@pytest.mark.parametrize(("size", "bend"), ((59.0, 1), (53.0, 2)))
+def test_text_that_a_transform_squeezes_onto_a_line_is_drawn_as_shapes(size, bend):
+    """In single precision the inverse that places its letters is missing or far off."""
+
+    def draw(recorder, font, format):
+        recorder.set_text_rendering_hint(TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT)
+        recorder.set_world_transform((2.0, 2.0, 2.0, 2.0 + bend * 2**-22, 10.0, 10.0))
+        recorder.draw_string("AB", replace(font, em_size=size), (0, 0, 0, 0), 0xFF000000, format)
+
+    metafile, texts, _ = drawn(draw, "Pillow WMF CFF", FONTS)
+    assert not texts
+    data = metafile.to_bytes()
+    boxes = [ink(render(data, (340, 340), fonts=FONTS, playback=half).convert("L")) for half in ("gdi+", "gdi")]
+    assert all(boxes)
+    assert max(abs(one - other) for one, other in zip(*boxes, strict=True)) <= 2
+
+
 def ink(image):
     """The box of what is darker than the paper."""
     return image.point(lambda level: 255 * (level < 250)).getbbox()

@@ -168,6 +168,43 @@ def enlarged(window, viewport, scales) -> tuple[tuple[int, int], tuple[int, int]
     return tuple(rounded(side * finer) or 1 for side in window), tuple(rounded(side) or 1 for side in larger)
 
 
+def inverse(matrix) -> tuple[float, float, float, float] | None:
+    """The inverse of a matrix from the logical plane to 28.4, or None where GDI cannot invert it.
+
+    GDI computes it in float32. For a scale alone each axis takes the other's
+    scale over their product, m22 / (m11 m22), which is not always the nearest
+    float32 to 1 / m11. That is why halves round up on a page scaled by four
+    sevenths but down at two thirds and four fifths.
+    """
+    f = float32
+    m11, m12, m21, m22 = matrix
+    determinant = f(f(m22 * m11) - f(m21 * m12))
+    if not determinant:
+        return None
+    return f(m22 / determinant), -f(m12 / determinant), -f(m21 / determinant), f(m11 / determinant)
+
+
+def fixed_vectors(logical, matrix) -> tuple[list[list[int]], bool]:
+    """Logical vectors in 28.4, and whether every component converts.
+
+    Each component is the float32 sum of its two float32 products through
+    the 28.4 matrix. One that is infinite, NaN or too large keeps its logical
+    value, read as 28.4: through an infinite entry, a zero component is NaN.
+    Others from 2**27 pixels on wrap in 32 bits.
+    """
+    m11, m12, m21, m22 = (float32(16 * value) for value in matrix)
+    vectors, converted = [], True
+    for x, y in logical:
+        vector = []
+        for kept, a, b in ((x, m11, m21), (y, m12, m22)):
+            value = float32(float32(y * b) + float32(x * a))
+            converts = abs(value) < CONVERSION_LIMIT
+            converted &= converts
+            vector.append(int32(fixed(value / 16)) if converts else kept)
+        vectors.append(vector)
+    return vectors, converted
+
+
 @dataclass
 class Mapping:
     mode: int = MM_ANISOTROPIC
@@ -182,6 +219,9 @@ class Mapping:
     # Float32 world transform applied before the page mapping; GM_ADVANCED
     # is required. A rotating or shearing transform needs an identity page.
     world: tuple[float, float, float, float, float, float] = IDENTITY_TRANSFORM
+    # Whether the DC has a world transform that is worked into the page here, as where a metafile plays another.
+    # It changes how pens and boxes are drawn.
+    world_in_page: bool = False
     # Whether MM_ISOTROPIC extents were set since the page was last used,
     # which is when GDI makes its units square.
     unsquared: bool = False
@@ -208,6 +248,11 @@ class Mapping:
     @property
     def rtl(self):
         return bool(self.layout & LAYOUT_RTL)
+
+    @property
+    def transformed(self) -> bool:
+        """Whether GDI takes the DC to have a world transform."""
+        return self.world_in_page or self.world != IDENTITY_TRANSFORM
 
     @cached_property
     def rotated(self) -> bool:
@@ -563,13 +608,8 @@ class Mapping:
         if inside_frame:
             across = inside_frame if left <= right else -inside_frame
             down = inside_frame if top <= bottom else -inside_frame
-            m11, m12, m21, m22 = self._linear()
-
-            def inset(x, y):
-                sums = (float32(float32(y * b) + float32(x * a)) for a, b in ((m11, m21), (m12, m22)))
-                return tuple(round_half_away(16 * value) + 1 >> 1 for value in sums)
-
-            (x0, y0), (x1, y1) = inset(-across, down), inset(across, down)
+            vectors, _ = fixed_vectors(((-across, down), (across, down)), self._linear())
+            (x0, y0), (x1, y1) = ([value + 1 >> 1 for value in vector] for vector in vectors)
             rt = rt[0] + x0, rt[1] + y0
             lt = lt[0] + x1, lt[1] + y1
             lb = lb[0] - x0, lb[1] - y0
@@ -586,34 +626,24 @@ class Mapping:
     def fixed_logical_point(self, x16: int, y16: int) -> tuple[int, int]:
         """GDI's device-to-logical mapping of a 28.4 point.
 
-        DPtoLP, GetClipBox and GetCurrentPositionEx use it. GDI inverts the
-        world-to-device matrix in float32, in 28.4 units: for a scale alone
-        each axis takes the other's scale over their product, m22 / (m11 m22),
-        which is not always the nearest float32 to 1 / m11. That is why
-        halves round up on a page scaled by four sevenths but down at two
-        thirds and four fifths. The 28.4 value times the inverse is
-        rounded half away from zero, and so is the inverted translation
-        added to it. A unit scale shifts by the 28.4 translation's whole
-        pixels instead.
+        DPtoLP, GetClipBox and GetCurrentPositionEx use it. The 28.4 value
+        times the ``inverse`` is rounded half away from zero, and so is the
+        inverted translation added to it. A unit scale shifts by the 28.4
+        translation's whole pixels instead.
         """
         f = float32
         m11, m12, m21, m22, dx, dy = (f(value * 16) for value in self.device_world)
         x, y = x16 >> 4, y16 >> 4
+        if m11 == m22 == 16 and not (m12 or m21):
+            return x - (fixed(dx / 16) >> 4), y - (fixed(dy / 16) >> 4)
+        inverted = inverse((m11, m12, m21, m22))
+        if inverted is None:
+            return 0, 0
+        i11, i12, i21, i22 = inverted
         x16, y16 = f(x16), f(y16)
         if not (m12 or m21):
-            if m11 == m22 == 16:
-                return x - (fixed(dx / 16) >> 4), y - (fixed(dy / 16) >> 4)
-            determinant = f(m11 * m22)
-            if not determinant:
-                return 0, 0  # GDI cannot invert the transform.
-            i11, i22 = f(m22 / determinant), f(m11 / determinant)
             tx, ty = round_half_away(-f(i11 * dx)), round_half_away(-f(i22 * dy))
             return round_half_away(f(x16 * i11)) + tx, round_half_away(f(y16 * i22)) + ty
-        determinant = f(f(m22 * m11) - f(m21 * m12))
-        if not determinant:
-            return 0, 0
-        i11, i22 = f(m22 / determinant), f(m11 / determinant)
-        i12, i21 = -f(m12 / determinant), -f(m21 / determinant)
         tx = round_half_away(-f(f(i21 * dy) + f(i11 * dx)))
         ty = round_half_away(-f(f(i22 * dy) + f(i12 * dx)))
         return (
@@ -625,8 +655,7 @@ class Mapping:
     def inverts(self) -> bool:
         """Whether GDI can invert the world-to-device matrix, as realizing a font needs unless it is the identity.
 
-        It inverts the 28.4 matrix in float32 as ``device_logical_point``
-        does. The inverse fails where the determinant is zero, or where the
+        The ``inverse`` fails where the determinant is zero, or where the
         inverted translation is too large to convert to an integer: a scale
         small enough that a translation of a few pixels is billions of
         logical units.
@@ -635,14 +664,13 @@ class Mapping:
         m11, m12, m21, m22, dx, dy = (f(value * 16) for value in self.device_world)
         if m11 == m22 == 16 and not (m12 or m21):
             return True
-        determinant = f(f(m22 * m11) - f(m21 * m12))
-        if not determinant:
+        inverted = inverse((m11, m12, m21, m22))
+        if inverted is None:
             return False
         if not (dx or dy):
             return True
-        i11, i22 = f(m22 / determinant), f(m11 / determinant)
+        i11, i12, i21, i22 = inverted
         if m12 or m21:
-            i12, i21 = -f(m12 / determinant), -f(m21 / determinant)
             translation = f(f(i21 * dy) + f(i11 * dx)), f(f(i22 * dy) + f(i12 * dx))
         else:
             translation = f(i11 * dx), f(i22 * dy)

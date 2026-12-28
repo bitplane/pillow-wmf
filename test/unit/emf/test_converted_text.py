@@ -69,6 +69,14 @@ def test_text_in_both_directions(text, alignment, angle, ruled):
     assert differing(recorded(text, angle=angle, alignment=alignment, ruled=ruled), dpi=96) == 0
 
 
+@pytest.mark.parametrize("advances", ((), (7,)))
+@pytest.mark.parametrize(("angle", "alignment"), ((900, 0), (2700, TA_RIGHT), (900, TA_CENTER)))
+def test_turned_and_ruled_text_without_a_letter(angle, alignment, advances):
+    # The page goes by whole pixels of the reference device, and only the ends of the text show where it lies.
+    dc = recorded(" ", angle=angle, alignment=alignment, ruled=True, advances=advances)
+    assert differing(dc, dpi=300) == 0
+
+
 def moved(dc):
     dc.set_window_origin(-25, -25)
 

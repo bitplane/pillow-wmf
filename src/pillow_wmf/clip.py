@@ -473,6 +473,8 @@ def outline_region(contours, fill_mode: int = ALTERNATE, *, loose: bool = True) 
     contours = tuple(contours)
     if too_tall(contours):
         return None
+    # The remainders of sides over nine million rows tall can overflow on Windows, which moves such a side by a pixel.
+    # That is a bug, and we keep the side where it belongs.
     xs = [x for contour in contours for x, _ in contour]
     if not xs or max(xs) - min(xs) < 2**31 or len(contours) > 1 or not _two_sided(contours[0]):
         # On Windows the sides of several outlines, or of one that turns back, do not wrap however wide they are.

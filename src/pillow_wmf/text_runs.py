@@ -249,7 +249,7 @@ class TextRuns(TextRealization):
             measured=self.measuring,
             grows=not self.mapping.rotated and min(self.mapping.linear_scale) > 0,
             part=part,
-            whole_advances=face.whole_advances,
+            whole_advances=run.whole_advances,
             ansi_run=characters is None or set(characters) <= single_byte_characters(ansi_page),
             mixed_run=characters is not None and mixes_pages(characters, ansi_page),
             covers_ink=face.turned is not None or one_item,
@@ -388,11 +388,13 @@ class TextRuns(TextRealization):
         # along the escapement in logical units.
         inverse = float32(1 / float32(unit * float(scale)))
         extents = tuple(round_away(float32(pen * inverse)) for pen in pens)
-        box = strike.oriented_box(widths, centres, (run.fixed_origin[0] + dx, run.fixed_origin[1] + dy))
+        box = strike.oriented_box(
+            widths, centres, (run.fixed_origin[0] + dx, run.fixed_origin[1] + dy), paired=rises is not None
+        )
         # GetTextExtentExPoint reports the cells' spans in logical units:
         # over a logical unit's device length along the glyph baseline and
         # along its vertical, whatever transform or stretch maps the run.
-        low, high, top, bottom = strike.oriented_cells(widths, centres, bold=False)
+        low, high, top, bottom = strike.oriented_cells(widths, centres)
         size = tuple(
             round_away(float32(float32(span) * float32(1 / (16 * float(scale) * float(unit)))))
             for span, unit in zip((high - low, top - bottom), strike.oriented_units(), strict=True)
@@ -456,9 +458,8 @@ class TextRuns(TextRealization):
         rotating = bool(matrix[1] or matrix[2] or request.escapement % 3600)
         placing = {"advances": run.advances, "baseline": baseline, "spaces": spaces}
         if not explicit:
-            # Glyph indexes and faces that go by whole pixels when level go by the letters' own device advances, not
-            # whole logical units.
-            whole = face.whole_advances or run.glyph_indices is not None
+            # Glyph indexes go by the letters' own device advances too, not whole logical units.
+            whole = run.whole_advances or run.glyph_indices is not None
             placing |= own_advances(
                 font, letters, spaces, baseline, unit, logical_length, rotating=rotating, extra=extra, whole=whole
             )
@@ -488,7 +489,9 @@ class TextRuns(TextRealization):
         if self.state.opaque_background:
             if self.measuring and (explicit or not extra):
                 logical = {} if explicit or not rotating else {"scale": scale, "spacing": sum(spaces)}
-                cell = recorded_area(font, placed, letters, explicit=explicit and face.whole_advances, **logical)
+                # Text that the language pack lays out has a box of its steps alone.
+                direct = run.whole_advances or bool(self.state.text_state.character_extra)
+                cell = recorded_area(font, placed, letters, explicit=explicit and direct, **logical)
             elif not (explicit or extra or self._covers_ink(run, letters)):
                 cell = drawn_area(font, placed, letters, explicit=False)
             background = pixels(cell)

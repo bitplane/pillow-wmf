@@ -168,6 +168,7 @@ STRING_FONTS = [
         "bars.otf",
         "cff.otf",
         "cff-stems.otf",
+        "cff-halves.otf",
         "direction-curves.otf",
         "letters.otf",
         "hinted.otf",

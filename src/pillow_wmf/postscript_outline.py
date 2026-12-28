@@ -7,13 +7,14 @@ smoothing makes up for stems thinner than a pixel.
 from fractions import Fraction
 from functools import partial
 from itertools import pairwise
-from math import ceil, hypot
+from math import ceil, floor, hypot
 from typing import NamedTuple
 
-from .font_scaler import fix, lines_per_em
+from .font_scaler import fix, fix_mul, lines_per_em, rough_length
 from .freetype_face import fine_points
 from .mapping import rounded
-from .outline_scan import cubic_lines
+from .numeric import half_away
+from .outline_scan import cubic_lines, raw_contours
 from .smoothing import GRAY_SAMPLES
 
 # Samples an em up to which lines follow curves the most closely, and from which they don't follow them any less.
@@ -24,9 +25,10 @@ STEEPNESS = (1 << 30) // 42
 MOST_HALVES, WIDEST_ARC = 6, 0x7F0000
 # From this many samples an em, outlines paint every sample that they touch, and their curves have fewer lines.
 LARGE = 400
-# Thousandths of a pixel that a stem is wide, and the part of a pixel that DirectWrite's gray text adds. Found by
-# measuring too.
-DARKENING = (0, Fraction(1, 2)), (500, Fraction(1, 2)), (1000, Fraction(5, 16)), (1750, Fraction(5, 16)), (2250, 0)
+# The part of the em, in 16.16, that GDI+ takes as the stem of a font that states none: about a twentieth.
+USUAL_STEM = 0xCCD
+# Samples across that a stem is wide, and the samples of all the rows of a pixel that DirectWrite's gray text adds.
+DARKENING = (0, 8), (2, 8), (4, 5), (7, 5), (9, 0)
 
 
 def _strayed(size) -> int:
@@ -161,6 +163,36 @@ def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0
     return contours
 
 
+def path_commands(outline, matrix, *, shift=(0, 0)):
+    """The contours of an outline in font units as figures of a path in 28.4: the start, then lines and cubic curves.
+
+    It goes through a ``matrix`` as in ``OutlineFont`` and moves by ``shift`` pixels. The points are in 65536ths of a
+    pixel, y down, as is each product, and lose what is below a 16th.
+    """
+    a, b, c, d = map(fix, matrix)
+    right, down = (half_away(65536 * Fraction(pixels)) for pixels in shift)
+    figures = []
+    for contour in raw_contours(outline, 0):
+        points = [
+            (
+                (
+                    half_away(a * u) + half_away(b * v) + right >> 12,
+                    half_away(c * u) + half_away(d * v) + down >> 12,
+                ),
+                on,
+            )
+            for (u, v), on in contour
+        ]
+        start = at = points[0][0]
+        rest, commands = iter(points[1:] + points[: not points[-1][1]]), []
+        for point, on in rest:
+            command = (at, point) if on else (at, point, next(rest)[0], next(rest)[0])
+            at = command[-1]
+            commands.append(command)
+        figures.append((start, tuple(commands)))
+    return figures
+
+
 def covering_samples(stem, *along) -> int:
     """How many of a pixel's samples make it as good as covered: as many as the font's standard ``stem`` covers, but at
     least two. ``along`` is how far a font unit of its width goes on the device, along both axes if the text slants.
@@ -169,13 +201,25 @@ def covering_samples(stem, *along) -> int:
     return max(2, min(GRAY_SAMPLES**2, GRAY_SAMPLES**2 * width >> 16))
 
 
-def stem_darkening(stem, units_per_em: int, pixels: int) -> Fraction:
-    """The part of a pixel by which DirectWrite makes letters wider in gray text, by the font's standard ``stem``."""
-    width = Fraction(stem) * pixels * 1000 / units_per_em
+def stem_width(stem, units_per_em: int, x, y) -> int:
+    """The 16.16 width that a font's standard ``stem``, or the usual one if it is None, has in GDI+'s text.
+
+    ``x`` and ``y`` are how far a font unit of its width goes. The usual one is a part of the em, whose length
+    ``rough_length`` measures."""
+    x, y = fix(x), fix(y)
+    if stem is None:
+        return fix_mul(rough_length(x * units_per_em, y * units_per_em), USUAL_STEM)
+    return int(stem * hypot(x, y))
+
+
+def stem_darkening(width: int) -> int:
+    """How many samples in all the rows of a pixel DirectWrite adds to the right edges of gray letters, by the
+    ``stem_width`` of their standard stem in samples."""
+    width = Fraction(width, 0x10000)
     for (start, high), (end, low) in pairwise(DARKENING):
         if width <= end:
-            return high + (low - high) * max(width - start, 0) / (end - start)
-    return Fraction(0)
+            return floor(high + (low - high) * max(width - start, 0) / (end - start) + Fraction(1, 2))
+    return 0
 
 
 class PlainOutline(NamedTuple):

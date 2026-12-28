@@ -1109,6 +1109,22 @@ def test_painting_has_a_cumulative_allowance():
         solid.pat_blt(0, 0, 64, 64, 0xF00021)  # Rows of one colour take less.
 
 
+def test_the_width_of_a_pen_in_32_bits_decides_whether_its_line_fits():
+    """Windows fills a picture with a dot a little wider than 2**27 pixels. One a little narrower is too wide for it."""
+
+    def drawn(pixels):
+        dc = RasterContext(8, 8)
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(pixels, 0.0, 0.0, pixels, 4.0, 4.0)
+        dc.select_object(dc.create_pen(0, 1, 0x0000FF))
+        dc.move_to(0, 0)
+        dc.line_to(0, 0)
+        return dc.image.convert("RGB").getcolors()
+
+    assert drawn(2.0**26) == drawn(2.0**27 + 138816) == [(64, (255, 0, 0))]
+    assert drawn(2.0**27 - 8) == [(64, (255, 255, 255))]
+
+
 def test_pens_a_quarter_pixel_across_or_less_are_thickened_to_half_a_pixel():
     def pen(world, width=3, geometric=True):
         mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
@@ -1209,6 +1225,29 @@ def test_an_escapement_needs_the_glyph_axes_apart_unless_it_follows_the_orientat
     dc.set_text_alignment(24)
     dc.ext_text_out(0, 0, UnicodeText("A"), 0, None)
     assert bool(ink(dc)) is drawn
+
+
+def stroke_text(text, world, advances=(), escapement=0):
+    dc = advanced(*world, 30, 30, size=60, fonts=faces("vector.fon"))
+    dc.select_object(dc.create_font(FontRequest(-12, 0, escapement, quality=3, face_name="Pillow WMF Several")))
+    dc.set_text_alignment(24)
+    dc.set_background_mode(1)
+    dc.ext_text_out(0, 0, UnicodeText(text), 0, None, advances)
+    return ink(dc)
+
+
+def test_advances_of_stroke_letters_that_a_world_makes_infinite_count_for_nothing():
+    """The inverse of a nearly singular world can lose the direction of the letters, whose logical unit then has
+    no end. GDI makes zero of what is too large for an integer."""
+    world = -0.5076350569725037, 0.6841818690299988, -1.2071986198425293, 1.6270418167114258
+    run = stroke_text("AB", world, advances=(40, 40))
+    assert run and run == stroke_text("A", world) | stroke_text("B", world)
+
+
+def test_an_escapement_needs_the_axes_of_stroke_letters_apart():
+    world = -1.9580247402191162, 0.7246902585029602, -1.9580247402191162, 0.7246901988983154
+    assert stroke_text("A", world)
+    assert not stroke_text("A", world, escapement=300)
 
 
 @pytest.mark.parametrize(

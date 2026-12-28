@@ -186,6 +186,21 @@ def turned_advances(sheet):
     sheet.text("ABAB", (92, 100), 8.5, matrix=(0.8, 0.35, 0.0, 1.0, 0.0, 0.0))
 
 
+def sheared_advances(sheet):
+    """Realized advances along baselines that shear lifts off the device's axis, flat and steep, in each smoothing.
+
+    The columns are regular and bold letters and a face with instructions.
+    """
+    shears = (1.0, 0.45, 0.0, 1.0), (0.6, -1.0, 0.0, 1.0), (1.0, -0.4, 1.0, 0.0), (0.4, 0.9, 1.0, 0.0)
+    for row, hint in enumerate((FITTED, UNFITTED, SMOOTH_FITTED, CLEAR)):
+        sheet.hint(hint)
+        for column, (style, family) in enumerate(((0, FAMILY), (BOLD, FAMILY), (0, STATE))):
+            for place, shear in enumerate(shears[2 * (column % 2) :][:2]):
+                size = 7.3 + 1.1 * column + 0.7 * row + 0.45 * place
+                x, y = 3 + 42 * column + 21 * place, 12 + 30 * row + 14 * (shear[1] < 0)
+                sheet.text("ABBA", (x, y), size, style=style, family=family, matrix=(*shear, 0.0, 0.0))
+
+
 def vertical(sheet):
     """Glyphs turn clockwise, and are centred on their positions by the ascent and descent of the font."""
     for column, hint in enumerate((FITTED, UNFITTED)):
@@ -400,6 +415,7 @@ SHEETS = {
     "advances": advances,
     "matrices": matrices,
     "turned-advances": turned_advances,
+    "sheared-advances": sheared_advances,
     "vertical": vertical,
     "styles": styles,
     "large": large,

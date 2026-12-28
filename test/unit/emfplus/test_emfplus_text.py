@@ -224,6 +224,14 @@ def test_grid_fitting_rounds_advances_to_pixels(face):
     assert [oblique(index) for index in (A, B, SPACE)] == [600, 450, 300]
 
 
+@pytest.mark.parametrize("linear", [(1.0, 0.4, 0.0, 1.0), (0.4, -1.0, 0.0, 1.0), (1.0, 0.4, 1.0, 0.0)])
+def test_sheared_baselines_round_advances_to_sixteenths(face, linear):
+    """Such a baseline is off the axes of the device, and may be steeper than half a right angle."""
+    for embolden, pixels in (False, 6.625), (True, 7.625):
+        advance = compatible_advances(face, 11.0, linear, embolden=embolden)
+        assert advance(A) == round(pixels / 11 * face.units_per_em)
+
+
 def test_advances_that_instructions_may_change(face):
     """Then the glyph itself is measured, unless the font has tables that make it needless."""
 

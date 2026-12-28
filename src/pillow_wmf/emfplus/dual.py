@@ -350,7 +350,8 @@ class _Conversion:
         self.writer.add(record)
         if not accepted(read):
             player.effect.refused(record)
-            if draws:
+            # A sound record without any text, shapes or points draws nothing. An image needs three points, and is lost.
+            if draws and (not isinstance(read, Record) or isinstance(read, drawing.DrawImagePoints)):
                 raise NoRecords(f"an EMF+ record {kind:#x} that GDI+ refuses")
         elif isinstance(image := self._image(read), MetafileImage):
             player.effect.take(used=False)  # GDI+ draws a metafile without it.
