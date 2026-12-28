@@ -113,6 +113,7 @@ RAW = {
     PixelFormat.ARGB_32BPP: (bgra(0x80FF8040, 0x00FFFFFF), (0x80804020, 0x00000000)),
     PixelFormat.PARGB_32BPP: (bgra(0x80FF8040, 0x00FFFFFF), (0x80FF8040, 0x00FFFFFF)),
     # Linear light, with 1.0 at 0x2000. Larger and negative values are cut off.
+    PixelFormat.GRAYSCALE_16BPP: (pack("<HH", 0x1000, 0x7000), (0xFFBCBCBC, 0xFFFFFFFF)),
     PixelFormat.RGB_48BPP: (pack("<3H3H", 0x2000, 0x1000, 0, 0x7000, 0xFFFF, 1), (0xFF00BCFF, 0xFF0000FF)),
     PixelFormat.ARGB_64BPP: (pack("<4H4H", 0x2000, 0x2000, 0, 0x1000, 0, 0, 0, 0x2001), (0x7F007F7F, 0xFF000000)),
     PixelFormat.PARGB_64BPP: (pack("<4H4H", 0x1000, 0x1000, 0, 0x1000, 1, 1, 1, 0), (0x7F007F7F, 0x00000000)),
@@ -140,10 +141,9 @@ def test_every_colour_at_every_alpha_is_premultiplied_as_gdiplus_does():
     assert premultiply(b"") == b""
 
 
-@pytest.mark.parametrize("pixel_format", (PixelFormat.GRAYSCALE_16BPP, PixelFormat.CMYK_32BPP))
-def test_formats_that_gdiplus_does_not_convert(pixel_format):
+def test_the_format_that_gdiplus_does_not_convert():
     with pytest.raises(UnreadableImage):
-        load_image(Bitmap.create(1, 1, pixel_format, bytes(4)))
+        load_image(Bitmap.create(1, 1, PixelFormat.CMYK_32BPP, bytes(4)))
 
 
 def test_sizes_are_checked_before_anything_is_allocated():

@@ -167,6 +167,8 @@ ROWS: dict[int, Callable[[bytes, int], bytes]] = {
     PixelFormat.RGB555_16BPP: _high(_pixel555),
     PixelFormat.RGB565_16BPP: _high(_pixel565),
     PixelFormat.ARGB1555_16BPP: _high(_pixel1555),
+    # GDI+ does not draw these. We do, on purpose, and read them as light like its other channels of 16 bits.
+    PixelFormat.GRAYSCALE_16BPP: _wide(1, lambda grey: _pixel64(grey, grey, grey, LINEAR_ONE)),
     PixelFormat.RGB_24BPP: _row24,
     PixelFormat.RGB_32BPP: _row32,
     PixelFormat.ARGB_32BPP: lambda data, width: premultiply(data[: 4 * width]),

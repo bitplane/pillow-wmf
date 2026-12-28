@@ -132,8 +132,8 @@ def test_the_default_image_stands_in():
 
 
 def test_unreadable_images_draw_nothing():
-    grey = bitmap(0, 0, 0, 0, pixel_format=PixelFormat.GRAYSCALE_16BPP)
-    graphics, omissions = picture(draw(), image=grey)
+    unread = bitmap(0, 0, 0, 0, pixel_format=PixelFormat.CMYK_32BPP)
+    graphics, omissions = picture(draw(), image=unread)
     assert not omissions and not painted(graphics)
 
 
