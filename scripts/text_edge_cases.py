@@ -92,6 +92,31 @@ ADVANCES = (
     (16, 12, "Samples Moved", 17, 1950, "ST", 3, 400, 0, (0, 0), (-1, 1)),
     (14, 12, "Samples Moved", 14, 1500, "ABA", 4, 400, 1, (0, 0), (0, -3, -3)),
 )
+# Glyphs on their side whose top is close to half a pixel, and two parts of a turned PostScript text.
+TOPS = (
+    *(
+        (16, 16, "Turned Signs", 10, turn, "\u2013", quality, weight, 0, (0, 0), (), VERTICAL)
+        for weight in (400, 700)
+        for quality in (3, 5)
+        for turn in (900, 1800, 2700)
+    ),
+    *(
+        (16, 16, "Vertical Back", 10, turn, "\uff0c\u4e00", 5, 400, 0, (0, 0), (), VERTICAL)
+        for turn in (250, 1150, 1550, 2450)
+    ),
+)
+# Accents on a turned space whose width is part of a unit over a whole one.
+TURNED_SPACES = tuple(
+    (4, 14, f"Upright Mark {name}", em, 300, f" {mark}", quality, 400, 0, (0, 0), (), style)
+    for name, mark, quality, style, sizes in (
+        ("Shapes", "\u309a", 5, VERTICAL, (9, 13, 16)),
+        ("Shapes", "\u309a", 3, VERTICAL, (12, 19, 22)),
+        ("Heights", "\u3099", 3, VERTICAL, (9, 13, 16)),
+        ("Heights", "\u3099", 5, VERTICAL, (12, 19, 22)),
+        ("Heights", "\u3099", 5, {}, (9, 12, 13, 16)),
+    )
+    for em in sizes
+)
 
 
 def emf_cases():
@@ -102,3 +127,5 @@ def emf_cases():
     yield "emf-text-marks-on-spaces", sign_item_cases.sheet(MARKS)
     yield "emf-text-soft-hyphens", sign_item_cases.sheet(HYPHENS)
     yield "emf-text-ink-before-advances", sign_item_cases.sheet(ADVANCES)
+    yield "emf-text-half-tops", sign_item_cases.sheet(TOPS)
+    yield "emf-text-turned-spaces", sign_item_cases.sheet(TURNED_SPACES)
