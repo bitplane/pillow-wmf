@@ -669,8 +669,7 @@ def scan_rows(
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
-    pixel is the one whose centre is nearer to the middle of the stretch; "rows"
-    leaves the columns' stretches as they are without it. PostScript outlines have none of this: with the rules in
+    pixel is the one whose centre is nearer to the middle of the stretch. PostScript outlines have none of this: with the rules in
     ``postscript`` they are scanned by ``scan_letters``.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
@@ -810,7 +809,7 @@ def scan_rows(
             if first is None or not stubs and stub(0, column, first):
                 continue
             if column not in covered[first - 1] and column not in covered[first]:
-                chosen = first - 1 if smart is True and beyond(0, column, start, end, first) < 0 else first
+                chosen = first - 1 if smart and beyond(0, column, start, end, first) < 0 else first
                 if chosen < top:
                     chosen = first if room[1] >= 0 else None
                 elif chosen > bottom:
@@ -838,8 +837,6 @@ def smoothed_mask(
     ``bold`` (see ``sampled_bold``), that of PostScript outlines by ``repeats`` pixels to the right, and it is cut to
     a ``window`` of columns (see ``cleartype_levels``). ``covering`` is for ``gray_levels``."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if smoothing == "gray" else (CLEARTYPE_SAMPLES, rows)
-    if smoothing == "cleartype" and control.get("smart"):
-        control["smart"] = "rows"  # As the small ClearType text of real files has it.
     runs = covered_runs(contours, closed=closed, scale=(across, down), **control)
     if repeats:
         runs = smeared_samples(runs, repeats)
