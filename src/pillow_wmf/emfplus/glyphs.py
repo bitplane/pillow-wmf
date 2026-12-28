@@ -333,7 +333,7 @@ class GlyphSource(OutlineFont):
         if self._smeared():
             return _repeated_samples(self._em_across() if self._grows_by_axes() else pixels, samples)
         if smoothing is Smoothing.GRAY and not self.embolden:
-            darkening = stem_darkening(self.standard_stems[index], self.units_per_em, pixels)
+            darkening = stem_darkening(self.standard_stems.darkening(index), self.units_per_em, pixels)
             return floor(darkening * samples + Fraction(1, 2))
         return 0
 

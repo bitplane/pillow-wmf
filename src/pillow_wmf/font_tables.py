@@ -324,6 +324,8 @@ class StandardStems:
     chosen: bytes | tuple[int, ...] = ()
     # The widths of upright and of level stems that each dictionary states, or else its least usual one, or None.
     given: tuple[tuple[int | None, int | None], ...] = ()
+    # The width that GDI+ goes by, by dictionary: that of upright stems, whatever the level ones have, or else theirs.
+    upright: tuple[int, ...] = (STANDARD_STEM,)
     # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
     overlapping: bool = False
     # Whether its small letters are to be bold; see ``FontFace.forces_bold``.
@@ -332,6 +334,11 @@ class StandardStems:
     def __getitem__(self, glyph: int) -> int:
         chosen = self._chosen(glyph)
         return self.widths[chosen] if chosen < len(self.widths) else STANDARD_STEM
+
+    def darkening(self, glyph: int) -> int:
+        """The width by which GDI+ darkens gray text."""
+        chosen = self._chosen(glyph)
+        return self.upright[chosen] if chosen < len(self.upright) else STANDARD_STEM
 
     def stated(self, glyph: int) -> tuple[int | None, int | None]:
         chosen = self._chosen(glyph)
@@ -366,7 +373,9 @@ class StandardStems:
             for private in dictionaries
         )
         bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
-        return cls(tuple(min(max(widths), 2 * min(widths)) for widths in stated), chosen, given, overlapping, bold)
+        upright = tuple(widths[0] for widths in stated)
+        widths = tuple(min(max(widths), 2 * min(widths)) for widths in stated)
+        return cls(widths, chosen, given, upright, overlapping, bold)
 
 
 def _number(private, name):
