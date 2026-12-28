@@ -1685,6 +1685,24 @@ def signs():
     ranges = (0xA1, 0x370), (0x2000, 0x2E80), (0x2E80, 0x3400), (0xA700, 0xA720), (0xFE10, 0xFE70), (0xFF00, 0xFFF0)
     kinds = [chr(code) for ends in ranges for code in range(*ends) if unicodedata.category(chr(code))[0] in "LNPS"]
     beside = [text for sign in kinds for text in (sign + other + sign for other in "A1\u2026\u3042\u4e00\u05d0")]
+    # The other signs and digits of scripts, and the first and last letter of each kind in a row of 128.
+    rows, others = {}, []
+    for code in (*range(0x370, 0x2000), *range(0x3400, 0xD800), *range(0xF900, 0xFFF0), *range(0x10000, 0x40000)):
+        kind = unicodedata.category(chr(code))
+        if kind in ("Lo", "Lu", "Ll"):
+            first = rows.setdefault((code >> 7, kind, unicodedata.name(chr(code), "").partition(" ")[0]), [code, code])
+            first[1] = code
+        elif kind[0] in "LNPS":
+            others.append(code)
+    others += {code for ends in rows.values() for code in ends}
+    beside += [f"{chr(code)}{other}{chr(code)}" for code in sorted(others) for other in "A1\u2026"]
+    marks = "\u0300", "\u05b0", "\u064b", "\u093e", "\u0e31", "\u0e4d", "\u17b6", "\u20dd", "\u3099"
+    beside += [
+        before + "\u25cc" + mark + after
+        for before in ("", *"A1\u2026\u05d0\u0915")
+        for mark in ("", *marks)
+        for after in ("", *"A1\u2026\u05d0\u0915")
+    ]
 
     def items(calls, surface, name, height):
         shaper = INDIC["Uniscribe"](surface.dc)
