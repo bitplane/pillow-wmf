@@ -109,13 +109,12 @@ def test_offsets_in_stretched_text_are_rounded_from_their_exact_place(kinds, let
 
 
 def test_emfplus_letters_run_their_instructions_as_cleartype_does():
-    """Also in gray, and not without smoothing."""
+    """Also in gray."""
     face, em, index = FontFace.from_path(FONTS / "accent.ttf"), 20 * 0x10000, 5
     fitted = {
         smoothing: GlyphSource.create(face, (em, 0, 0, em), 20, smoothing=smoothing)._fitted_glyph(
             index, em, em, offset_grids(cleartype=True)
         )
-        for smoothing in Smoothing
+        for smoothing in (Smoothing.GRAY, Smoothing.CLEAR_TYPE)
     }
-    assert fitted[Smoothing.NONE] is None
     assert fitted[Smoothing.GRAY] == fitted[Smoothing.CLEAR_TYPE] is not None

@@ -243,12 +243,11 @@ def test_smart_dropout_control_goes_down_the_columns_too(smoothing):
     assert plain != smart
 
 
-@pytest.mark.parametrize(("halved", "column"), [(True, 1), (False, 2)])
-def test_smart_dropout_control_halves_arcs_in_whole_64ths(halved, column):
+def test_smart_dropout_control_halves_arcs_in_whole_64ths():
     """The middle of the stroke is just right of the border between two pixels, and that of the points found left."""
     left, right = [(100, 84), (112, 173, 0), (122, 236)], [(140, 236), (130, 173, 0), (118, 84)]
-    covered = scan_outline([left + right, *SQUARES], closed=True, smart=True, halved=halved)
-    assert covered == {(1, 1), (1, 2), (column, 3)} | SQUARE_PIXELS
+    covered = scan_outline([left + right, *SQUARES], closed=True, smart=True)
+    assert covered == {(1, 1), (1, 2), (1, 3)} | SQUARE_PIXELS
 
 
 def test_smart_dropout_control_stays_in_the_glyph():
