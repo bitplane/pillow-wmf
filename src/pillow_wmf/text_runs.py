@@ -25,7 +25,7 @@ from .font_scaler import driver_matrix, without_traces
 from .freetype_face import UnrealizedFont
 from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
-from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, mixes_pages, single_byte_characters
+from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
 from .text_layout import TextAlignment, TextLayout, shown_within
 from .text_math import glyph_spaces, text_rotation
 from .text_placement import break_places, layout_text, parallelogram, run_glyphs
@@ -97,10 +97,12 @@ class TextRuns(TextRealization):
         characters always, ASCII digits with ETO_NUMERICSLOCAL, and neutrals
         when the DC's mirroring differs from the reading order. A raster face
         of a single-byte charset whose codes start past the space hands it
-        every run. So does a face with layout rules for Latin, unless its
-        advances are whole pixels, as those of Windows' own text fonts are,
-        and any other outline face with a run that has characters it lacks, or
-        signs that Windows draws in a font of its own.
+        every run. So does an outline face, unless its advances are whole
+        pixels, as those of Windows' own text fonts are; that shows where the
+        face has layout rules for Latin or the run is of several items, which
+        are measured one by one. Any other outline face hands it a run that
+        has characters it lacks, or signs that Windows draws in a font of its
+        own.
         The language pack reads the run right to left exactly when the DC's
         mirroring and the reading order differ.
         """
@@ -119,7 +121,12 @@ class TextRuns(TextRealization):
         if (
             any(COMPLEX if flag is None else flag & tested for flag in flags)
             or spaceless(face)
-            or (has_latin_rules(face) and not face.whole_advances and face.turned is None)
+            or (
+                face is not None
+                and face.outline
+                and not face.whole_advances
+                and ((has_latin_rules(face) and face.turned is None) or not is_one_item(characters))
+            )
             or (face is not None and (lacks_letters(characters, face) or leaves_signs(characters, face)))
         ):
             return True, reading != self.mapping.rtl
@@ -251,7 +258,6 @@ class TextRuns(TextRealization):
             part=part,
             whole_advances=run.whole_advances,
             ansi_run=characters is None or set(characters) <= single_byte_characters(ansi_page),
-            mixed_run=characters is not None and mixes_pages(characters, ansi_page),
             covers_ink=face.turned is not None or one_item,
             in_items=run.by_item and not one_item and face.turned is None,
             coded=run.coded,

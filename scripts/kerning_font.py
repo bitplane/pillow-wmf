@@ -76,7 +76,7 @@ from pathlib import Path
 
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 FAMILY_WHOLE = "Pillow WMF Kerning Whole"
-ANY_MARKS = "Pillow WMF Any Marks"
+ANY_MARKS, POINTED_FORMS = "Pillow WMF Any Marks", "Pillow WMF Pointed Forms"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 LOOSE_ACCENTS = "Pillow WMF Loose Accents"
 UPRIGHT = "Pillow WMF Upright"
@@ -1029,6 +1029,22 @@ def any_marks_font_bytes():
     return font_bytes(ANY_MARKS, MARKS_GLYPHS | forms, ANY_MARKS_FEATURES, **HEBREW_BITS)
 
 
+_POINTED = (".notdef", "space", "dottedcircle", "alef", "bet", "shin", "shindot", "holam", "patah")
+
+
+def pointed_forms_font_bytes():
+    """Without any layout, with a presentation form for vav with holam and one for bet with rafe, and none with a dagesh."""
+    points = {"dagesh": (0x5BC, 120, (20, 200, 100, 300)), "rafe": (0x5BF, 220, (20, 520, 200, 580))}
+    forms = {
+        "vav": (0x5D5, 300, (60, 0, 240, 420)),
+        "vavholam": (0xFB4B, 320, (40, 0, 160, 700)),
+        "betrafe": (0xFB4C, 560, (40, 0, 560, 620)),
+    }
+    letters = {name: MARKS_GLYPHS[name] for name in _POINTED}
+    glyphs = letters | points | forms
+    return font_bytes(POINTED_FORMS, glyphs, "", **HEBREW_BITS)
+
+
 def plain_marks_font_bytes():
     """Without the points, which the shaping library composes by itself in such a font."""
     glyphs = {name: shape for name, shape in MARKS_GLYPHS.items() if not 0x591 <= (shape[0] or 0) <= 0x5C7}
@@ -1788,6 +1804,7 @@ FILES = {
     "plain-marks.ttf": plain_marks_font_bytes,
     "loose-accents.ttf": loose_accents_font_bytes,
     "any-marks.ttf": any_marks_font_bytes,
+    "pointed-forms.ttf": pointed_forms_font_bytes,
     "upright.ttf": upright_font_bytes,
     "upright-cff.otf": upright_cff_font_bytes,
     "upright-plain-cff.otf": upright_plain_cff_font_bytes,

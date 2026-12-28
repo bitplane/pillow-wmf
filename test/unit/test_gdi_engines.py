@@ -89,8 +89,9 @@ def test_a_form_with_two_points_needs_no_form_with_one_in_the_font():
     ("text", "glyphs", "widths", "places"),
     [
         (BET + PATAH, PATAH + BET, [0, 560], [150, 0]),
-        # The point after another keeps its width, also after a dagesh that has no form with its letter.
-        (BET + DAGESH + PATAH, PATAH + DAGESH + BET, [260, 0, 560], [0, 280, 0]),
+        # The font has forms with a dagesh, but not of this letter: the point after it is a first one again.
+        (BET + DAGESH + PATAH, PATAH + DAGESH + BET, [0, 0, 560], [-130, 0, 0]),
+        # It has none with a holam, after which a point keeps its width.
         (BET + HOLAM + PATAH, PATAH + HOLAM + BET, [260, 0, 560], [0, 210, 0]),
         (PATAH, PATAH, [260], [0]),
     ],
@@ -219,6 +220,7 @@ def test_lao_has_no_circles_and_needs_no_layout(face):
 
 def test_thaana_signs_without_a_letter_stand_on_circles():
     assert drawn(run("Thaana", ABAFILI + HAA))[0] == HAA + ABAFILI + CIRCLE
+    assert drawn(run("Thaana", ABAFILI))[0] == ABAFILI + CIRCLE
 
 
 @pytest.mark.parametrize(

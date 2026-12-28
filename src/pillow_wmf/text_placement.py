@@ -146,8 +146,6 @@ class _Run:
     upended: bool = False
     # Whether the run is of glyph indices, or the ANSI code page holds all of its characters.
     ansi_run: bool = False
-    # Whether the ANSI code page holds some of its characters, but not all.
-    mixed_run: bool = False
     # Whether the paper of the run begins where its ink does if that is before the run.
     covers_ink: bool = False
     # Whether the language pack draws the run in several items: its paper then begins where the run does.
@@ -737,12 +735,8 @@ class _Run:
             # A recording DC bounds the run by its rounded logical extent, in 28.4.
             extent = self._logical(Fraction(total, 65536), down=self.quarters == 2)
             return ceil(Fraction(rounded(extent * scale * 16), 16))
-        if self.device_run or not self.mixed_run:
-            # The cell takes the rounded logical extent, in 28.4.
-            return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
-        # A run of characters of the ANSI code page and of others floors it, unless a non-uniform GM_ADVANCED scale
-        # draws the run.
-        return ceil((Fraction(total, 65536) // scale) * scale)
+        # The cell takes the rounded logical extent, in 28.4.
+        return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
 
     def _reach(self, glyph):
         """Where a glyph with paired advances starts and ends along the baseline, from its origin.
