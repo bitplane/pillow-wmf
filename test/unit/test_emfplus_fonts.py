@@ -170,6 +170,7 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-hints",
         "-synthetic",
         "-upright-lean",
+        "-upright-lean-smooth",
         "-upright-smooth",
         "-upright-cff-turned",
         "-postscript-counters",

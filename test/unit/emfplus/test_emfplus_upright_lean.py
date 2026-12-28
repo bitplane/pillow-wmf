@@ -21,8 +21,8 @@ UNFITTED, FITTED = TextRenderingHint.SINGLE_BIT_PER_PIXEL, TextRenderingHint.SIN
 SMOOTH, SMOOTH_FITTED = TextRenderingHint.ANTIALIAS, TextRenderingHint.ANTIALIAS_GRID_FIT
 CLEAR = TextRenderingHint.CLEAR_TYPE_GRID_FIT
 HINTS = (UNFITTED, FITTED, SMOOTH, SMOOTH_FITTED, CLEAR)
-SYLLABLE, KANA, IDEOGRAPH = "\uac00", "\u3042", "\u4e00"
-RIGHTWARD, LEFTWARD = Flag.DIRECTION_VERTICAL, Flag.DIRECTION_VERTICAL | Flag.DIRECTION_RIGHT_TO_LEFT
+KANA, IDEOGRAPH = "\u3042", "\u4e00"
+RIGHTWARD = Flag.DIRECTION_VERTICAL
 DRIVER = None  # In the place of the format's flags: by DrawDriverString.
 
 
@@ -50,58 +50,6 @@ def drawn(name, character, at, em, hint, style=0, flags=RIGHTWARD, *, size=64, r
 
 def ink(image):
     return ImageChops.invert(image.convert("RGB")).getbbox()
-
-
-def edges(image, x, y):
-    """The edges of a shape around a point, by how much of the pixels it covers: its left and right in the row
-    through the point, then its top and bottom four pixels before the point and three after it."""
-
-    def reach(points):
-        return sum(1 - sum(image.getpixel(point)) / 765 for point in points)
-
-    row = -reach((at, y) for at in range(x)), reach((at, y) for at in range(x, image.width))
-    columns = [
-        (-reach((at, down) for down in range(y)), reach((at, down) for down in range(y, image.height)))
-        for at in (x - 4, x + 3)
-    ]
-    return (*row, *columns[0], *columns[1])
-
-
-@pytest.mark.parametrize(
-    ("hint", "name", "style", "route", "windows"),
-    [
-        (SMOOTH, TRUETYPE, ITALIC, RIGHTWARD, (-5.7, 6.4, -6.4, 4.3, -4.1, 6.6)),
-        (SMOOTH, TRUETYPE, BOLD | ITALIC, RIGHTWARD, (-6.0, 7.2, -6.1, 4.5, -3.8, 7.0)),
-        (SMOOTH, TRUETYPE, ITALIC, DRIVER, (-7.0, 5.2, -6.0, 4.6, -3.6, 7.1)),
-        (SMOOTH, TRUETYPE, ITALIC, LEFTWARD, (-8.0, 4.2, -5.6, 5.0, -3.3, 7.4)),
-        # Two pixels higher than with the hints that fit text to the grid.
-        (SMOOTH, POSTSCRIPT, ITALIC, RIGHTWARD, (-5.7, 6.8, -6.5, 4.3, -4.2, 6.6)),
-        (SMOOTH, POSTSCRIPT, BOLD | ITALIC, RIGHTWARD, (-6.0, 7.2, -6.4, 4.5, -4.1, 7.0)),
-        (SMOOTH, POSTSCRIPT, ITALIC, DRIVER, (-7.0, 5.5, -6.1, 4.6, -3.8, 7.1)),
-        (SMOOTH, POSTSCRIPT, ITALIC, LEFTWARD, (-8.0, 4.5, -5.8, 5.0, -3.4, 7.4)),
-        (SMOOTH_FITTED, TRUETYPE, ITALIC, RIGHTWARD, (-5.7, 6.4, -6.6, 4.0, -4.3, 6.4)),
-        (SMOOTH_FITTED, TRUETYPE, BOLD | ITALIC, RIGHTWARD, (-6.2, 7.0, -6.5, 4.1, -4.1, 6.5)),
-        (SMOOTH_FITTED, TRUETYPE, ITALIC, DRIVER, (-7.0, 5.2, -6.3, 4.4, -4.0, 6.9)),
-        (SMOOTH_FITTED, TRUETYPE, ITALIC, LEFTWARD, (-7.7, 4.4, -6.0, 4.6, -3.6, 7.1)),
-        (SMOOTH_FITTED, POSTSCRIPT, ITALIC, RIGHTWARD, (-5.7, 6.8, -4.5, 6.3, -2.2, 8.6)),
-        (SMOOTH_FITTED, POSTSCRIPT, BOLD | ITALIC, RIGHTWARD, (-6.0, 7.0, -4.4, 6.5, -2.1, 9.0)),
-        (SMOOTH_FITTED, POSTSCRIPT, ITALIC, DRIVER, (-7.0, 5.5, -4.1, 6.6, -1.8, 9.1)),
-        (SMOOTH_FITTED, POSTSCRIPT, ITALIC, LEFTWARD, (-7.7, 4.8, -3.9, 7.0, -1.5, 9.3)),
-        (CLEAR, TRUETYPE, ITALIC, RIGHTWARD, (-5.7, 6.3, -7.0, 4.0, -4.7, 6.0)),
-        (CLEAR, TRUETYPE, BOLD | ITALIC, RIGHTWARD, (-6.3, 6.7, -7.0, 4.0, -5.0, 6.1)),
-        (CLEAR, TRUETYPE, ITALIC, DRIVER, (-7.1, 4.9, -6.6, 4.0, -4.0, 6.7)),
-        (CLEAR, TRUETYPE, ITALIC, LEFTWARD, (-7.7, 4.3, -6.1, 4.4, -4.0, 7.0)),
-        (CLEAR, POSTSCRIPT, ITALIC, RIGHTWARD, (-5.7, 6.3, -5.0, 6.0, -2.7, 8.0)),
-        (CLEAR, POSTSCRIPT, BOLD | ITALIC, RIGHTWARD, (-5.9, 7.1, -4.0, 7.0, -2.0, 9.0)),
-        (CLEAR, POSTSCRIPT, ITALIC, DRIVER, (-7.1, 4.9, -4.6, 6.0, -2.0, 8.8)),
-        (CLEAR, POSTSCRIPT, ITALIC, LEFTWARD, (-7.7, 4.3, -4.1, 6.4, -2.0, 9.0)),
-    ],
-)
-def test_smoothed_characters_slant_down_the_column(hint, name, style, route, windows):
-    """The edges are those of Windows, to which they are near but not equal."""
-    at = (28, 19) if route is DRIVER else (18, 16)
-    measured = edges(drawn(name, SYLLABLE, at, 18.0, hint, style, route), 29, 29)
-    assert all(abs(value - other) < 0.4 for value, other in zip(measured, windows, strict=True)), measured
 
 
 # Glyphs too large for bitmaps, in fonts stretched so that they fit the picture: across for gray, down for ClearType.
