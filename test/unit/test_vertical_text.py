@@ -335,6 +335,13 @@ def test_the_paper_of_slanted_glyph_indices_ends_where_windows_ended_it(fonts):
     assert [x for x in range(16) if image.getpixel((x, 108)) < 255] == list(range(1, 13))
 
 
+def test_the_paper_of_slanted_letters_reaches_the_corner_that_windows_painted():
+    fonts = FontCollection([FontFace.from_path(FONTS / "accent-whole.ttf")])
+    settings = {"mode": GM_ADVANCED, "opaque": True}
+    image = _drawn(fonts, "Pillow WMF Accent Whole", -10, 600, (150, 130), (117, 83), (-1, 1), "!!!", **settings)
+    assert [x for x in range(110, 128) if _marks(image).getpixel((x, 70))] == [119, 120, 121]
+
+
 @pytest.mark.parametrize("turn", (0, UP))
 @pytest.mark.parametrize("whole", (True, False))
 def test_the_language_pack_draws_a_face_with_latin_substitutions_unless_its_advances_are_whole(whole, turn):

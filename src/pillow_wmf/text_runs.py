@@ -467,9 +467,18 @@ class TextRuns(TextRealization):
         placing = {"advances": run.advances, "baseline": baseline, "spaces": spaces}
         if not explicit:
             # Glyph indexes go by the letters' own device advances too, not whole logical units.
-            whole = run.whole_advances or run.glyph_indices is not None
+            whole, indices = run.whole_advances, run.glyph_indices is not None
             placing |= own_advances(
-                font, letters, spaces, baseline, unit, logical_length, rotating=rotating, extra=extra, whole=whole
+                font,
+                letters,
+                spaces,
+                baseline,
+                unit,
+                logical_length,
+                rotating=rotating,
+                extra=extra,
+                whole=whole,
+                indices=indices,
             )
         placed = place_run(
             font,
