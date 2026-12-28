@@ -194,6 +194,7 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-turned-bold",
         "-curved-bold",
         "-stems-on-side",
+        "-smoothed-as-whole",
         "-bent-axes",
         "-small-letters",
         "-small-bold",

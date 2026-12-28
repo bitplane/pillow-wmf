@@ -703,8 +703,10 @@ def string_layers(
         # A brush is prepared for each shape, before any of them is painted.
         own = replace(stage, grid=grid, ink=copied(stage.ink))
         if isinstance(item, PlacedText):
-            item.stage = own
-            layers += engine.draw(item, item.realization, mode.contrast, copy=copy)
+            item.stage, realization = own, item.realization
+            if realization.source is None and grid is None:
+                realization = replace(realization, smoothing=Smoothing.NONE)
+            layers += engine.draw(item, realization, mode.contrast, copy=copy)
         else:
             pen = PenStyle(item.width, UnitType.PIXEL)
             layers.append(Layer(aliased.stroke_shape(polyline((item.start, item.end)), pen, own), own.ink, grid))
@@ -794,7 +796,7 @@ def _reaches(rect: tuple[float, float, float, float], stage: aliased.Stage) -> b
 
 
 def _smooth_rules(text: PlacedText, mode: TextMode) -> bool:
-    """Whether lines are anti-aliased, as the glyphs may be."""
+    """Whether lines and glyphs filled as paths are anti-aliased. The string's own font decides it for all of them."""
     as_path = text.realization.source is None
     if mode.smoothing is not Smoothing.GRAY or text.realization.smoothing is not Smoothing.GRAY:
         return False

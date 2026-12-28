@@ -2137,6 +2137,40 @@ def postscript_flex(sheet):
     _hinted_lines(sheet, HINTED, lines)
 
 
+def postscript_arches(sheet):
+    """Unsmoothed letters whose arches cross themselves between their stems, a hundredth of a pixel apart at 16."""
+    lines = (
+        (FITTED, ((16, "mm", 0), (16, "omE", BOLD), (16, "mE", ITALIC), (10, "m", 0)), 21),
+        (FITTED, ((15, "msm", 0), (17, "mE", 0), (18, "mg", BOLD)), 24),
+        (FITTED, ((19, "msm", 0), (20, "mE", 0), (12, "mm", 0)), 26),
+        (FITTED, ((22, "mgm", 0), (23, "ms", 0)), 28),
+        (FITTED, ((26, "mEm", 0), (24, "mm", 0)), 29),
+    )
+    _hinted_lines(sheet, HINTED, lines)
+
+
+def smoothed_as_whole(sheet):
+    """Upright characters in a simulated italic that are paths, in columns whose own letters aren't.
+
+    The font of the column decides for all of its characters whether they are smoothed. With the hint that also fits
+    letters to the grid, only turned columns are.
+    """
+    flags = VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP
+    wide, turned = (1.4, 0.0, 0.0, 1.0), (1.38, 0.2, -0.2, 1.0)
+    cells = (
+        (SMOOTH_FITTED, UPRIGHT_CFF, ITALIC, wide, "\u3001", -153, -9),
+        (SMOOTH, UPRIGHT_CFF, ITALIC, wide, "\u3001", -110, -9),
+        (SMOOTH_FITTED, UPRIGHT, BOLD | ITALIC, wide, "\u3001", -69, -9),
+        (SMOOTH_FITTED, UPRIGHT, ITALIC, wide, "\u3042", -36, 14),
+        (SMOOTH_FITTED, UPRIGHT_CFF, ITALIC, turned, "\u3001", -66, 38),
+    )
+    for hint, family, style, world, text, x, y in cells:
+        sheet.hint(hint)
+        sheet.add(Save(0), SetWorldTransform((*world, float(x), float(y))))
+        sheet.string(text, (0, 0, 110, 0), 110.0, family=family, style=style, flags=flags, corners=False)
+        sheet.add(Restore(0))
+
+
 def devanagari(sheet):
     """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
 
@@ -3385,6 +3419,8 @@ SHEETS = {
     "postscript-strokes": postscript_strokes,
     "postscript-counters": postscript_counters,
     "postscript-flex": postscript_flex,
+    "postscript-arches": postscript_arches,
+    "smoothed-as-whole": smoothed_as_whole,
     "postscript-turned": postscript_turned,
     "postscript-forced-bold": postscript_forced_bold,
     "postscript-letters": postscript_letters,

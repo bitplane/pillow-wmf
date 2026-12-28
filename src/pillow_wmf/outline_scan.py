@@ -4,13 +4,14 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from fractions import Fraction
 from functools import cache, lru_cache, partial
-from itertools import chain, pairwise, repeat
+from itertools import chain, repeat
 from math import floor, lcm
 from operator import itemgetter
 
 from .budget import charge_painting
 from .font_scaler import fix_mul
 from .geometry import flatten_cubic
+from .numeric import half_away
 from .postscript_scan import scan_letters
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels, smeared_samples
 
@@ -694,43 +695,69 @@ def rounded_over(extent, samples, moved=0):
     return floor((quotient + round(65536 * moved) + 32768) / 65536)
 
 
+def _touched_columns(x, y, next_x, next_y):
+    """The first and last pixel that a line from its lower end on touches in each row above, in 65536ths, y up.
+
+    The line is followed from row to row in whole numbers that start from two rounded products, so it can be a pixel
+    off where it leaves a row by the side of a pixel.
+    """
+    column, end = x >> 16, next_x >> 16
+    first, last = y >> 16, next_y >> 16
+    if first == last or column == end:
+        return [(min(column, end), max(column, end))] * (last - first + 1)
+    across, up = next_x - x, next_y - y
+    if (abs(across) | up) & 0x60000000:
+        across, up = across >> 2, up >> 2
+    below = fix_mul((y & 0xFFFF) - 0x10000, across)
+    if across < 0:
+        beyond = fix_mul(-(x & 0xFFFF), up) + below
+        ends = [column - max(0, -(-(beyond - across * i) // up)) for i in range(last - first)]
+        # Only the first of them can be beyond the end.
+        ends[1:] = [max(end, reached) for reached in ends[1:]]
+        return list(zip([*ends, end], [column, *ends], strict=True))
+    beyond = fix_mul((x & 0xFFFF) - 0x10000, up) - below
+    ends = [column + max(0, (beyond + across * i) // up + 1) for i in range(last - first)]
+    ends[1:] = [min(end, reached) for reached in ends[1:]]
+    return list(zip([column, *ends], [*ends, end], strict=True))
+
+
 def touched_runs(contours, scale=(1, 1)):
     """The pixels that any of an outline of lines lies in, as the runs of ``covered_runs``."""
-    contours, unit = _integral(contours, scale)
-    whole = 64 * unit
-    edges = [
-        (*start[::-1], *end[::-1], 1) if start[1] < end[1] else (*end[::-1], *start[::-1], -1)
-        for start, end in _segments(contours)
-        if start[1] != end[1]
-    ]
-    if not edges:
+    lines = []
+    for contour in contours:
+        points = [(half_away(1024 * scale[0] * x), half_away(-1024 * scale[1] * y)) for x, y, *_ in contour]
+        lines += zip(points, points[1:] + points[:1], strict=True)
+    if not lines:
         return []
-    top, bottom = min(edge[0] for edge in edges), max(edge[2] for edge in edges)
-    charge_painting((bottom - top) // whole * len(edges) // 4)
-    # Between two of these heights no edge starts or ends, and all of it is in one row.
-    heights = {height for edge in edges for height in (edge[0], edge[2])}
-    heights.update(range((top // whole + 1) * whole, bottom, whole))
-    edges.sort(reverse=True)
-    active, pieces = [], defaultdict(list)
-    for high, low in pairwise(sorted(heights)):
-        active = [edge for edge in active if edge[2] > high]
-        while edges and edges[-1][0] == high:
-            active.append(edges.pop())
-        crossings = []
-        for y, x, next_y, next_x, direction in active:
-            down = next_y - y
-            ends = [x * down + (next_x - x) * (height - y) for height in (high, low)]
-            crossings.append(
-                (sum(ends) / down, min(ends) // (down * whole), -(-max(ends) // (down * whole)), direction)
-            )
-        # The inner ones of edges that cross within the row can reach further than the outer ones.
-        winding, reached = 0, []
-        for _, first, stop, direction in sorted(crossings):
-            reached += first, stop
-            winding += direction
-            if not winding:
-                pieces[high // whole].append((min(reached), max(reached)))
-                reached = []
+    heights = [y for (_, y), _ in lines]
+    charge_painting((max(heights) - min(heights) >> 16) * len(lines) // 4)
+    rows = defaultdict(list)
+    for start, end in lines:
+        direction = 1 if start[1] < end[1] else -1
+        (x, y), (next_x, next_y) = (start, end) if direction > 0 else (end, start)
+        # What ends at the side of a pixel does not touch the next one.
+        whole, next_whole = not y & 0xFFFF, not next_y & 0xFFFF
+        if y == next_y and whole:
+            continue
+        next_y -= next_whole
+        beside = x == next_x and not x & 0xFFFF
+        x, next_x = x - (x >= next_x and not x & 0xFFFF), next_x - (next_x >= x and not next_x & 0xFFFF)
+        first, last = y >> 16, next_y >> 16
+        for row, (left, right) in enumerate(_touched_columns(x, y, next_x, next_y), first):
+            # Each of the row's two sides that the line meets counts.
+            sides = (row > first or whole) + (row < last or next_whole)
+            rows[row].append((left, right, left + beside, direction * sides))
+    pieces = {}
+    for row, edges in rows.items():
+        pieces[-row - 1] = runs = []
+        winding, start, stop = 0, None, None
+        for left, right, inner, sides in sorted(edges):
+            if start is not None and left >= stop and not winding and len(edges) > 2:
+                runs.append((start, stop))
+                start = None
+            start, stop = (inner, right + 1) if start is None else (min(start, inner), max(stop, right + 1))
+            winding += sides
+        runs.append((start, stop))
     return _merged(pieces)
 
 

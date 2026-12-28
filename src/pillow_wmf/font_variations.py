@@ -4,6 +4,7 @@ What reads a font finds the style's outlines, widths and metrics where those of 
 """
 
 import struct
+from array import array
 from dataclasses import dataclass, replace
 from io import BytesIO
 from math import inf
@@ -14,7 +15,7 @@ from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.ttLib.tables.otBase import OTTableReader, OTTableWriter
 from fontTools.ttLib.tables.otTables import VarStore
 from fontTools.varLib.builder import buildVarData, buildVarRegionList, buildVarStore
-from fontTools.varLib.models import normalizeLocation
+from fontTools.varLib.models import normalizeLocation, supportScalar
 from fontTools.varLib.varStore import VarStoreInstancer
 
 from .binary import FormatError
@@ -291,6 +292,31 @@ def _advances(font: NumberedFont, place: dict[str, float]) -> dict[str, int]:
     }
 
 
+def _cut_inferred(font: NumberedFont, place: dict[str, float]) -> None:
+    """Move the points that ``gvar`` leaves out by whole units, as Windows does.
+
+    It cuts how far each entry moves them, and rounds the points that an entry names only once they are summed.
+    """
+    outlines, metrics = font["glyf"], font["hmtx"].metrics
+    for name, entries in font["gvar"].variations.items():
+        for entry in entries:
+            named = [change is not None for change in entry.coordinates]
+            if all(named) or not (share := supportScalar(place, entry.axes)):
+                continue
+            points, control = outlines._getCoordinatesAndControls(name, metrics)
+            entry.calcInferredDeltas(points, control.endPts)
+            # In single precision, or a unit could be lost to noise.
+            (share,) = array("f", (share,))
+            across, down = (
+                array("f", [change * share for change in array("f", changes)])
+                for changes in zip(*entry.coordinates, strict=True)
+            )
+            entry.coordinates = [
+                (x, y) if kept else (int(x), int(y)) for kept, x, y in zip(named, across, down, strict=True)
+            ]
+            entry.axes = {}
+
+
 def _straight(font: NumberedFont, place: dict[str, float], number: int) -> bytes:
     """The ``fvar`` table with a style where it is without ``avar``, which FreeType has rules of its own for."""
     data = bytearray(font.getTableData("fvar"))
@@ -326,6 +352,8 @@ def _instance(
     advances = None if outlines or "HVAR" not in font else _advances(font, place)
     average = font["OS/2"].xAvgCharWidth
     limits = instancer.NormalizedAxisLimits({tag: (value,) * 3 for tag, value in place.items()})
+    if "gvar" in font:
+        _cut_inferred(font, place)
     for tag, vary in VARYING.items():
         if tag in font:
             getattr(instancer, vary)(font, limits)

@@ -20,7 +20,7 @@ from pillow_wmf.carried_fonts import CarriedFont
 from pillow_wmf.embedded_fonts import FontReader
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.text_engine import Text, resolve
-from pillow_wmf.font_variations import COMPARED, compared, named_styles
+from pillow_wmf.font_variations import COMPARED, compared, named_styles, styled
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.positioning import Positions
 from pillow_wmf.system_fonts import SystemFontCollection
@@ -328,6 +328,23 @@ def test_places_on_an_axis_have_16_bits(load_script, postscript, weight, advance
     face = FontCollection([FontFace(script["style_font"]("fine"))]).resolve(request("Styles Fine"))
     glyph = face.cmap[ord("A")]
     assert (face.design_advances[glyph], face.ink_spans[glyph]) == (advance, ink)
+
+
+def test_points_that_a_font_leaves_out_move_by_whole_units(load_script):
+    """The B's right corners, one named and one not, move by -59.999 and by 117.87. Windows cuts it for the other."""
+    script = load_script("style_font.py")
+    script["FONTS"]["cut"] = script["Styled"](
+        "Styles Cut",
+        {"Narrow": (80,), "Wide": (139.29,)},
+        {"wdth": [{"value": 80, "name": "Narrow"}, {"value": 139.29, "name": "Wide"}]},
+        axes=(script["WIDTH"],),
+    )
+    data = script["style_font"]("cut")
+    corners = []
+    for number in (1, 2):
+        with TTFont(BytesIO(styled(data, number << 16)[0])) as font:
+            corners.append([x for x, _ in font["glyf"][font.getBestCmap()[ord("B")]].coordinates][2:])
+    assert corners == [[291, 290], [467, 468]]
 
 
 def drawn(face):

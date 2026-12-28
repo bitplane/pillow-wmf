@@ -34,7 +34,13 @@ def _taken(degrees):
 
 
 # How much of a pixel lines take from each side of letters with thin stems, by how far they go across for a pixel down.
-TAKEN = ((_slope(7.5), ONE // 16), (_slope(52.5), _taken(45)), (_slope(67.5), _taken(60)), (_slope(82.5), _taken(75)))
+# A line that leans by exactly a limit belongs to the steeper ones only at the first limit.
+TAKEN = (
+    (_slope(7.5) + 1, ONE // 16),
+    (_slope(52.5), _taken(45)),
+    (_slope(67.5), _taken(60)),
+    (_slope(82.5), _taken(75)),
+)
 
 
 def _times(a, b):
@@ -213,7 +219,7 @@ class _Glyph:
                 place = _Cross(across, line)
                 if self.shift:
                     lean = abs(slope)
-                    place.taken = next((taken for limit, taken in TAKEN if lean <= limit), HALF)
+                    place.taken = next((taken for limit, taken in TAKEN if lean < limit), HALF)
                 places.append(place)
                 crossings.append(place)
                 across, line = across + rising * slope, line + rising * ONE
