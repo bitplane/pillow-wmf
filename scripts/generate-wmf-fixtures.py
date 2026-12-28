@@ -23,6 +23,7 @@ import escape_cases
 import far_box_fixtures
 import fitted_text_cases
 import layout_fixtures
+import level_text_cases
 import palette_fixtures
 import path_boundary_fixtures
 import pen_integration_fixtures
@@ -86,6 +87,7 @@ def all_cases():
     yield from text_spacing_cases.cases()
     yield from centred_text_cases.cases()
     yield from turned_text_cases.cases()
+    yield from level_text_cases.cases()
     yield from stretched_text_cases.cases()
     yield from shaped_text_cases.cases()
     yield from vertical_face_cases.wmf_cases()
