@@ -63,6 +63,13 @@ class Frame:
     descent_vector: tuple[int, int]
 
 
+def _nearest_start(first, samples) -> int:
+    """The pixels from the edge before a ClearType bitmap's first sample to the edge nearest to it. The ink starts
+    ``first`` 64ths of a pixel from the origin."""
+    start = Fraction(first) / 64
+    return cleartype_start(start + Fraction(samples // 2, samples), samples) - cleartype_start(start, samples)
+
+
 def device_box(bounds, matrix) -> tuple[float, float]:
     """The device width and height of a font's notional bounding box (left, bottom, right, top) through a matrix."""
     left, bottom, right, top = bounds
@@ -436,10 +443,12 @@ class TransformedFont(OutlineFont):
             top, height = first, last - first
             if not self._off_axes():
                 left += self._raised(index, 0, floor(min(xs) / 64), across[0])
-                if not gray and self.matrix[0] and self._placed_sideways(index):
+                if not gray and self._placed_sideways(index):
                     # The bitmap starts at the pixel edge nearest to its first sample, not at the one before it.
-                    start = Fraction(min(xs)) / 64
-                    left += cleartype_start(start + Fraction(1, 2)) - cleartype_start(start)
+                    if self.matrix[0]:
+                        left += _nearest_start(min(xs), samples)
+                    else:
+                        top += _nearest_start(min(ys), rows)
                 top += self._raised(index, 1, first, low)
         if self._off_axes():
             left, top = (at + by for at, by in zip((left, top), self._slanted(index)[0], strict=True))
@@ -641,11 +650,17 @@ class TransformedFont(OutlineFont):
             right, down = self._corner(self.matrix)
             return (right, down) if self.postscript else (rounded(right), -rounded(-down))
         a, b, c, d = map(_fixed, self.matrix)
-        _, top = self.turned.cell(index)
-        top *= self._room()
         descent = self.turned.descent
-        # Halves go to the right and to the top.
-        return rounded(a * top) + rounded(-b * descent), -rounded(-c * top) - rounded(d * descent)
+        # Halves of the descent go to the right and to the top.
+        return self._top(index, a) + rounded(-b * descent), self._top(index, c) - rounded(d * descent)
+
+    def _top(self, index, along) -> int:
+        """The pixels from a glyph's top to its origin, along one of the page's axes.
+
+        The driver scales it to 64ths of a pixel first, as it does the outline's points.
+        """
+        _, top = self.turned.cell(index)
+        return half_away(Fraction(rounded(along * top * self._room() * 64), 64))
 
     def _room(self) -> Fraction:
         """The share of its em that a glyph on its side is drawn at, which leaves room for simulated bold."""
@@ -811,17 +826,15 @@ class TransformedFont(OutlineFont):
         it lies at the font's ascent.
         """
         left, _, right, _ = self.bounds
-        _, top = self.turned.cell(index)
-        top *= self._room()
         box = []
         for axis, along in enumerate(map(Fraction, self.matrix[::2])):
             if not along:
                 box.append((-inf, inf, inf))
                 continue
             low, high = sorted((along * left, along * right))
-            # The glyph's own top is at the scale of ``_shift``, the ascent only in a level run.
+            # The glyph's own top is as in ``_shift``, the ascent at its scale only in a level run.
             ascent = (along if axis else _fixed(along)) * self.turned.ascent
-            by = half_away(ascent) - half_away(_fixed(along) * top)
+            by = half_away(ascent) - self._top(index, _fixed(along))
             box.append((floor(low) - (1 if axis else 2) - by, ceil(high) + 1 - by, inf))
         return box
 

@@ -31,12 +31,12 @@ from .text_math import glyph_spaces, text_rotation
 from .text_placement import break_places, layout_text, parallelogram, run_glyphs
 from .text_realization import TextRealization
 from .text_transform import (
-    baseline_vector,
     decoration_areas,
     drawn_area,
     escapement_extents,
     escapement_unit,
     logical_extents,
+    logical_scale,
     logical_unit,
     own_advances,
     place_run,
@@ -444,14 +444,16 @@ class TextRuns(TextRealization):
         matrix, upem = font.matrix, face.units_per_em
         # The device baseline is the realized font's x axis.
         along = (font.advance_matrix or matrix)[::2]
-        unit, logical_length = logical_unit(along, linear, font.unit(*along))
-        baseline = baseline_vector(along, unit)
+        direction = font.unit(*along)
+        unit, logical_length = logical_unit(along, linear, direction)
+        baseline = *direction, logical_scale(unit)
         if font.advance_matrix is not None and not self._compatible_text():
             # GDI turns the escapement's own unit vector into the device.
             turned = escapement_unit(request.escapement, self._linear_transform())
             if turned is not None:
                 baseline = turned[:2] + baseline[2:]
-        side = baseline_vector(matrix[1::2], logical_unit(matrix[1::2], linear, font.unit(*matrix[1::2]))[0])
+        up = font.unit(*matrix[1::2])
+        side = *up, logical_scale(logical_unit(matrix[1::2], linear, up)[0])
         scale = baseline[2]
         extra = round_half_away(float32(self.character_extra(face, run.advances) * scale))
         spaces = self._letter_spaces(run, font, letters, stand_ins, extra, scale)
