@@ -30,6 +30,7 @@ import windows_wmf_render as native
 from pillow_wmf import emf
 from pillow_wmf.binary import FormatError
 from pillow_wmf.emfplus import ObjectAssembler, payloads
+from pillow_wmf.emfplus.images import MetafileImage
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.system import Object
 from pillow_wmf.font_family import FontNames
@@ -186,7 +187,7 @@ LISTING_PATIENCE = 60  # Seconds to wait for DirectWrite.
 
 
 def metafile_families(source: bytes) -> set[str]:
-    """The families of all EMF+ font objects in an EMF. A file that is none has no families."""
+    """The families of all EMF+ font objects in an EMF and the pictures in it. A file that is none has no families."""
     families, assembler = set(), ObjectAssembler()
     try:
         metafile = emf.Metafile.from_bytes(source)
@@ -195,8 +196,11 @@ def metafile_families(source: bytes) -> set[str]:
     for _, payload in payloads(metafile):
         for part in payload.records:
             record = assembler.add(part)
-            if isinstance(record, Object) and isinstance(font := record.decode(), Font):
-                families.add(font.family)
+            drawn = record.decode() if isinstance(record, Object) else None
+            if isinstance(drawn, Font):
+                families.add(drawn.family)
+            elif isinstance(drawn, MetafileImage):
+                families |= metafile_families(drawn.data)
     return families
 
 
