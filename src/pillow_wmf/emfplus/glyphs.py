@@ -745,13 +745,16 @@ class CompatibleMeasures:
         if self.tabled and (pixels := _scaled_width(self.face, index, self.tabled, em)) is not None:
             pixels += bool(source.embolden and pixels)
             return fix_div(pixels << 16, em)
+        scaled, wider = source._scaler().across(width), bool(source.embolden and width)
+        if xx and xy:
+            # A baseline off the axes of the device keeps sixteenths of a pixel, whatever the instructions make of it.
+            pixels = (scaled + 2 & -4) / 64 + wider
+            return floor(float32(pixels / max(em, abs(xy)) * 65536) * 65536 + 0.5)
         # The run of instructions that gives widths without smoothing is left out for text on its side.
         fits = source.hinted and (xx or source.smoothing is not Smoothing.NONE)
         if fits and width and (loaded := source._load(index)) is not None:
-            pixels = loaded[0] + 32 >> 6
-        else:
-            pixels = source._scaler().across(width) + 32 >> 6
-        pixels += bool(source.embolden and width)
+            scaled = loaded[0]
+        pixels = (scaled + 32 >> 6) + wider
         return floor(float32(pixels * abs(across if em > abs(xy) else up)) * 65536 + 0.5)
 
     def cell(self, index: int) -> tuple[int, int]:
