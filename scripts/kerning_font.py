@@ -89,10 +89,11 @@ UPRIGHT_HEIGHTS, UPRIGHT_WIDTHS = "Pillow WMF Upright Mark Heights", "Pillow WMF
 FALLBACK, FALLBACK_LINK = "Pillow WMF Fallback", "Pillow WMF Fallback Link"
 HANGUL, HANGUL_MORE = "Pillow WMF Hangul", "Pillow WMF Hangul More"
 # The files and families that a family links to, in order.
-LINKED = "Pillow WMF Linked"
+LINKED, LEADED = "Pillow WMF Linked", "Pillow WMF Leaded"
 LINKS = {
     FALLBACK: (("fallback-link.ttf", FALLBACK_LINK), ("upright.ttf", UPRIGHT)),
     LINKED: (("upright.ttf", UPRIGHT),),
+    LEADED: (("upright.ttf", UPRIGHT),),
 }
 CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
@@ -1461,11 +1462,11 @@ def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
 
-def linked_font_bytes():
+def linked_font_bytes(family=LINKED, windows=(740, 220)):
     features = "feature vert { sub comma by comma.vert; } vert;"
     cells = {"comma.vert": (620, 90), "ideograph": (1000, 470)}
-    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "windows": (740, 220), "cells": cells}
-    return font_bytes(LINKED, LINKED_GLYPHS, features, **options)
+    options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "windows": windows, "cells": cells}
+    return font_bytes(family, LINKED_GLYPHS, features, **options)
 
 
 def fallback_link_font_bytes():
@@ -1844,6 +1845,8 @@ FILES = {
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "linked.ttf": linked_font_bytes,
+    # Its cell is higher than the em, where that of linked.ttf is lower and that of fallback.ttf as high.
+    "leaded.ttf": partial(linked_font_bytes, LEADED, (930, 270)),
     "controls.ttf": controls_font_bytes,
     "specials.ttf": specials_font_bytes,
     "gaps.ttf": gaps_font_bytes,
