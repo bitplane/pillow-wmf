@@ -62,7 +62,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from enum import Enum
 from fractions import Fraction
-from functools import cached_property
+from functools import cache, cached_property, lru_cache
 from itertools import accumulate, groupby, pairwise
 from operator import add, itemgetter, sub
 from typing import NamedTuple
@@ -135,6 +135,9 @@ _ANY_LAYOUT = frozenset(("SINHALA", "TIBETAN", "MONGOLIAN", "PHAGS-PA"))
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
 # Punctuation, signs and Latin letters of the width of an ideograph, which are items apart from the letters beside them.
 EASTERN_SIGN = "eastern sign"
+# Signs of no script, and small and wide digits: items apart from any letters.
+SIGN, RAISED = "sign", "raised DIGITS"
+KANA = "KANA"
 PLACEHOLDER = "dotted circle"
 SUPPLEMENT = "Syriac supplement"
 CONTROL, WESTERN = "control", "LATIN"
@@ -235,15 +238,12 @@ IDEOGRAPHIC = "IDEOGRAPHIC"
 # Hangul with a mark of others, which Windows does not shape, but draws as it does kana, where a font lacks some of it.
 ACCENTED_HANGUL = "accented Hangul"
 # Where a mark after a letter doesn't make an item one that needs layout.
-_WITH_LOOSE_MARKS = frozenset(
-    (WESTERN, "CJK", "HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "BOPOMOFO", IDEOGRAPHIC, ACCENTED_HANGUL)
-)
+_WITH_LOOSE_MARKS = frozenset((WESTERN, "CJK", KANA, "BOPOMOFO", IDEOGRAPHIC, ACCENTED_HANGUL))
 _EASTERN = _WITH_LOOSE_MARKS - {WESTERN}
-_KANA = frozenset(("HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA"))
 # The marks for voice and for tone of East Asia, which have no width whatever the font says.
 _EASTERN_MARKS = frozenset("\u302a\u302b\u302c\u302d\u302e\u302f\u3099\u309a")
 _TONES_OF_HANGUL = "\u302e\u302f"
-_WITH_FEW_MARKS = frozenset((WESTERN, "CYRILLIC", "HIRAGANA", IDEOGRAPHIC))
+_WITH_FEW_MARKS = frozenset((WESTERN, "CYRILLIC", KANA, IDEOGRAPHIC))
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
 _WITH_VARIATIONS = frozenset((SINHALA, KHMER, MYANMAR, HANGUL, PLACEHOLDER, *_UNIVERSAL))
@@ -254,7 +254,7 @@ _DANDAS, _CARRIERS = "\u0964\u0965", " " + CIRCLE
 def _script_of_mark(character):
     """The script of a combining mark that no script has for itself: most go with letters of all scripts."""
     if character in "\u3099\u309a":
-        return "HIRAGANA"
+        return KANA
     if character == "\ufe2e":
         return "CYRILLIC"
     kind = KINDS[kind_of(ord(character))]
@@ -269,6 +269,7 @@ def _supplement(character):
     return "\u0860" <= character < "\u0870"
 
 
+@lru_cache(4096)
 def _script(character):
     """The script Uniscribe itemizes a character by. The digits of India and of Khmer are apart from the letters."""
     code, category = ord(character), unicodedata.category(character)
@@ -301,24 +302,52 @@ def _script(character):
         return digits if category == "Nd" and digits in _DIGITS_APART else script
     if category == "Cc":
         return CONTROL
-    # The signs of currencies are Latin beside any letters, but for the sheqel and the dong.
-    if category == "Sc" and 0x20A0 <= code < 0x20D0 and code not in (0x20AA, 0x20AB):
-        return WESTERN
     if _is_eastern_sign(code, category):
         return EASTERN_SIGN
     if "0" <= character <= "9":
         return NUMBER
-    if 0xFFA0 <= code < 0xFFDD:
-        return HANGUL
-    if category[0] in "LM":
+    if category[0] in "LNPS" and code > 0xA0:
+        return _script_by_name(character, code, category)
+    if category[0] == "M":
         name = unicodedata.name(character, "LATIN").split()[0]
         return name if name != "COMBINING" else _script_of_mark(character)
-    if category == "Nd" and (script := unicodedata.name(character).split()[0]) in (*_INDIAN, *_SARA_AM):
-        return script + _OWN_DIGITS
-    if 0x900 <= code < 0xD80 and category[0] in "NPS" and character not in _APART_SIGNS:
-        # Fractions, currency signs and the like, which are of the script of their block.
-        return unicodedata.name(character).split()[0]
-    return NEUTRAL
+    return WESTERN if "A" <= character <= "Z" or "a" <= character <= "z" else NEUTRAL
+
+
+def _script_by_name(character, code, category):
+    """The script of a letter, sign or digit beyond ASCII. Signs of no script are one of their own, or are Latin."""
+    kind, *letter = unicodedata.decomposition(character).split()[:2] or ("",)
+    raised = kind in ("<super>", "<sub>")
+    if category in ("Nd", "No") and (raised or kind == "<wide>"):
+        return RAISED
+    if code < 0xC0 or 0x2B0 <= code < 0x370 and not raised:
+        return WESTERN
+    if 0x2010 <= code < 0x2B5A or 0x1F000 <= code < 0x1FB00:
+        # The hyphen that doesn't break, small letters, currencies and fractions are Latin.
+        western = code == 0x2011 or 0x2090 <= code < 0x20AA or 0x20AC <= code < 0x20D0 or 0x2150 <= code < 0x2190
+        return WESTERN if western else SIGN
+    if category == "Lm" and raised:
+        return _script(chr(int(letter[0], 16)))
+    name = unicodedata.name(character, "")
+    first = name.partition(" ")[0]
+    if "KATAKANA" in name or " KANA " in name or first in ("HIRAGANA", "HENTAIGANA") or 0x3300 <= code < 0x3358:
+        return KANA
+    if "HANGUL" in name:
+        return HANGUL
+    if first == "HANGZHOU" or 0x2E80 <= code < 0x2FE0 or code in (0x3005, 0x3007, 0x303B):
+        return "CJK"
+    if category[0] == "L" and first != "MODIFIER":
+        return first or ("TANGUT" if 0x17000 <= code < 0x19000 else WESTERN)
+    if category == "Nd" and first != SINHALA:
+        return first + _OWN_DIGITS
+    return first if first in _named_scripts() and character not in _APART_SIGNS else WESTERN
+
+
+@cache
+def _named_scripts():
+    """The first words of the names of letters, which are those of scripts."""
+    names = (unicodedata.name(character, "") for character in map(chr, range(0x370, 0x1D000)) if character.isalpha())
+    return frozenset(name.partition(" ")[0] for name in names) - {"MODIFIER"}
 
 
 def _is_eastern_sign(code, category):
@@ -371,8 +400,6 @@ def _scripts_along(characters):
         if character == GRAPHEME_JOINER and scripts and scripts[-1] in _UNIVERSAL:
             script = scripts[-1]
         if character == GRAPHEME_JOINER and before in _INDIAN:
-            script = before
-        if character in "\u3099\u309a" and before in _KANA:
             script = before
         if script not in (NEUTRAL, NUMBER):
             latest = script
@@ -1108,9 +1135,7 @@ PLAIN_ENGINES = {
         "ARMENIAN": "armn",
         "GEORGIAN": "geor",
         "CJK": "hani",
-        "HIRAGANA": "kana",
-        "KATAKANA": "kana",
-        "KATAKANA-HIRAGANA": "kana",
+        KANA: "kana",
         "BOPOMOFO": "bopo",
         "ETHIOPIC": "ethi",
         "CHEROKEE": "cher",
@@ -1224,7 +1249,7 @@ class ComplexRun:
         for index in members:
             missing = self._missing(script, index)
             lacked = missing is None and not (pieces and pieces[-1][0]) and self._lacked_mark(script, index)
-            if lacked and script not in (*_KANA, HANGUL) and self.whole[index] in _EASTERN_MARKS:
+            if lacked and script not in (KANA, HANGUL) and self.whole[index] in _EASTERN_MARKS:
                 missing = lacked  # Only a kana and a syllable of Hangul go along.
             elif lacked:
                 # The letter that a mark is on goes to the other face with it.
