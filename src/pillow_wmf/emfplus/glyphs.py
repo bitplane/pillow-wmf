@@ -81,15 +81,14 @@ def enlarged(linear: Linear, units_per_em: int) -> Linear | None:
 
 
 def _entry(numerator: int, denominator: int) -> int:
-    """The entry of a matrix in 16.16: a quotient to the nearest whole number."""
-    return (2 * numerator // denominator + 1) // 2
+    """The entry of a matrix in 16.16: a quotient to the nearest whole number, away from 0 for one between two."""
+    size = (2 * abs(numerator) + denominator) // (2 * denominator)
+    return size if numerator >= 0 else -size
 
 
 def _nearest(value) -> int:
     """The nearest whole number, away from 0 for one between two."""
-    part, whole = value.numerator, value.denominator
-    size = (2 * abs(part) + whole) // (2 * whole)
-    return size if part >= 0 else -size
+    return _entry(value.numerator, value.denominator)
 
 
 def _aligned(linear: Linear) -> bool:
