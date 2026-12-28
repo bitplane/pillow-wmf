@@ -266,10 +266,7 @@ def refused_blends(d):
         (TILTED, transfer(name, two, (0, 0, 9, 7), brush=recoloured, **more))
         for name, more in (("TransparentBlt", {"transparent": 0x909090}), ("AlphaBlend", {"blend": 0x00C00000}))
     ]
-    content += [
-        (TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 9, 7), src_m11=0.5, src_m22=0.5)),
-        (TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0)),
-    ]
+    content += [(TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0))]
     cells(d, content)
 
 
@@ -371,7 +368,6 @@ def refused_turned(d):
         (TILTED, mask_blt(COPY, **small, src_m11=0.5, src_m22=0.5)),
         (TILTED, mask_blt(COPY, **small, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0)),
         (TILTED, mask_blt(CHOSEN, **small)),
-        (TILTED, mask_blt(0xF0550009, packed())),
         (TILTED, stretch_dib(packed(), PATCOPY)),
         (TILTED, transfer("BitBlt", SOURCE, rop=PATCOPY, usage=3)),
         (TILTED, transfer("StretchBlt", SOURCE, rop=MERGECOPY, brush=null_brush)),

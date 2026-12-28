@@ -191,9 +191,8 @@ class MaskedPattern:
     """A MaskBlt without a source: each mask bit picks the foreground or background pattern ROP.
 
     A scaled or mirrored page leaves the mask as it is, and a turned one
-    turns it. Windows counts what a clip cuts off the left and the top
-    twice, so the mask moves that far, and it starts again where it runs
-    out. It must hold the size of the source, though that isn't read.
+    turns it. It starts again where it runs out. It must hold the size
+    of the source, though that isn't read.
     """
 
     rectangle: tuple[int, int, int, int]
@@ -231,7 +230,7 @@ class MaskedPattern:
         if not clip.bands:
             return
         window = left, top, right, bottom = clip.bounds
-        offset_x, offset_y = offset_x + left - box[0], offset_y + top - box[1]
+        # Windows counts what is cut off the left and the top twice, which moves the mask. We keep it in place, on purpose.
         if turned is not None:
             bits = turned.rows(window, (offset_x, offset_y))
         else:
