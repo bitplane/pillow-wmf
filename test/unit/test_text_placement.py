@@ -61,7 +61,7 @@ def test_glyph_ids_need_an_advance_each_however_they_are_drawn(name, angle, worl
         dc.ext_text_out(30, 30, GlyphIndices((2, 3, 2)), options=options, advances=advances)
 
 
-@pytest.mark.parametrize("alignment,position", [(25, (139, 67)), (27, (21, 67)), (31, (80, 80))])
+@pytest.mark.parametrize("alignment,position", [(25, (139, 67)), (27, (21, 67)), (31, (80, 67))])
 def test_paired_advance_current_position(alignment, position):
     dc = context()
     dc.set_text_alignment(alignment)

@@ -187,7 +187,7 @@ def test_realization_matches_native_metrics_and_device_advances(face, height, wi
     assert tuple(font.glyph(c, 10000).advance for c in "A B") == advances
 
 
-@pytest.mark.parametrize("alignment,position", [(25, (70, 30)), (27, (50, 30)), (31, None)])
+@pytest.mark.parametrize("alignment,position", [(25, (70, 30)), (27, (50, 30)), (31, (60, 30))])
 def test_current_position_alignment_uses_run_width(alignment, position):
     result = layout_text(MetricFont(), "AB", 60, 30, aligned(alignment), (), opaque=False, max_pixels=100)
     assert result.position == position

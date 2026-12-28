@@ -55,8 +55,6 @@ def _moving():
     scripts = (ARABIC_TEXT, ARABIC), (THAI_TEXT, THAI), (HEBREW_TEXT, BIDI)
     for (row, (text, family)), (half, turn) in product(enumerate(scripts), enumerate((0, OVER))):
         for (number, window), alignment in product(enumerate(PAGES), (CENTER, RIGHT)):
-            if turn and family == BIDI and alignment == CENTER and window in ((80, 150), (60, 90)):
-                alignment = LEFT  # Where its centred text leaves the position there is unknown.
             across = (34 if turn else 60) if alignment == RIGHT else (14 if turn else 16)
             at = across + number % 2 * 64, 7 + row * 40 + half * 15 + number // 2 * 10
             yield _run(

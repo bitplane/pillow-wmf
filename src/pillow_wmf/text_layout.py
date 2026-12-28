@@ -25,11 +25,6 @@ class TextAlignment:
     half_centered: bool = False
 
     @property
-    def moves(self):
-        """Whether a run takes the current position along. A centred one leaves it as it was."""
-        return self.updates and self.horizontal != TA_CENTER
-
-    @property
     def of_parts(self):
         """The alignment by which the language pack places the parts of a run."""
         return replace(self, horizontal=0) if self.half_centered else self
@@ -41,7 +36,10 @@ class TextAlignment:
         return tuple(int(value / 2) for value in end) if self.horizontal == TA_CENTER else (0, 0)
 
     def onward(self, end):
-        """How far such a run takes the current position from its reference point: to its other end."""
+        """How far such a run takes the current position from its reference point: to its other end, a centred one not.
+
+        Still, that leaves the position as a point of the device, which reads back as a whole pixel's.
+        """
         if self.horizontal == TA_CENTER:
             return 0, 0
         return tuple(-value for value in end) if self.horizontal == TA_RIGHT else tuple(end)
