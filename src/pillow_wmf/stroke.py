@@ -152,6 +152,7 @@ def _vectors(logical, matrix) -> tuple[list[list[int]], bool]:
     Each component is the float32 sum of its two float32 products through
     the 28.4 matrix. One that is infinite, NaN or too large keeps its logical
     value, read as 28.4: through an infinite entry, a zero component is NaN.
+    Others from 2**27 pixels on wrap in 32 bits.
     """
     m11, m12, m21, m22 = (float32(16 * value) for value in matrix)
     vectors, converted = [], True
@@ -161,7 +162,7 @@ def _vectors(logical, matrix) -> tuple[list[list[int]], bool]:
             value = float32(float32(y * b) + float32(x * a))
             converts = abs(value) < CONVERSION_LIMIT
             converted &= converts
-            vector.append(fixed(value / 16) if converts else kept)
+            vector.append(int32(fixed(value / 16)) if converts else kept)
         vectors.append(vector)
     return vectors, converted
 
