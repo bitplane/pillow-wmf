@@ -102,8 +102,8 @@ def test_postscript_letters_run_as_windows_has_them(name, letters, clockwise):
 
 def test_a_turned_contour_gets_as_bold_and_keeps_its_direction():
     for strength in (1, 2, 3):
-        [usual] = embolden([block(0, 0, 40, 40)], strength, strength - 1, grid_fitted=True)
-        [turned] = embolden([block(0, 0, 40, 40, turned=True)], strength, strength - 1, grid_fitted=True, turned=[True])
+        [usual] = embolden([block(0, 0, 40, 40)], strength, strength - 1)
+        [turned] = embolden([block(0, 0, 40, 40, turned=True)], strength, strength - 1, turned=[True])
         assert turned == usual[::-1]
 
 
@@ -218,3 +218,13 @@ def test_smoothed_letters_get_as_bold_when_they_slant(face, smoothing):
         pytest.skip("In gray text PostScript letters slant first, and get wider")
     upright, slanted = (covered(emfplus(face, "a", 400, smoothing, italic=italic)) for italic in (False, True))
     assert mean(slanted) == pytest.approx(mean(upright), abs=0.05)
+
+
+def test_a_font_unit_is_rounded_before_the_em_scales_it():
+    """In a letter turned by 10 degrees a nearly level edge ends a sample further by it, as Windows draws it."""
+    face = FontFace.from_path(FONTS / "cff-stems.otf")
+    em = 4130583, -728332, 728332, 4130583
+    source = GlyphSource.create(face, em, 64, smoothing=Smoothing.CLEAR_TYPE, embolden=True)
+    index = face.cmap[ord("B")]
+    covered_samples = source._covered(index, source._sample_contours(index, 6, 1, bold=True))
+    assert max(x for x, y in covered_samples if y == -32) == 115

@@ -439,10 +439,8 @@ class GlyphSource(OutlineFont):
     def _sample_matrix(self):
         """That from font units to samples, as in ``OutlineFont``."""
         (xx, xy, yx, yy), (across, down) = self._leaned(), self.smoothing.samples
-        unit = self.units_per_em << 16
-        return tuple(
-            Fraction(*part) for part in ((xx * across, unit), (yx * across, unit), (xy * down, unit), (yy * down, unit))
-        )
+        parts = xx * across, yx * across, xy * down, yy * down
+        return tuple(Fraction(self._per_unit(part), 0x10000) for part in parts)
 
     def _lines_per_em(self) -> Fraction:
         return lines_per_em(self._sample_matrix(), self.units_per_em, plus=True)
@@ -484,8 +482,12 @@ class GlyphSource(OutlineFont):
 
     def _sample_scales(self, width: int, height: int) -> tuple[Fraction, Fraction]:
         """The samples along the em and the pixels up it that a font unit takes, by the em's pixels in 16.16."""
-        units, (across, up) = self.units_per_em, self._em_samples()
-        return Fraction(_entry(width * across, units), 0x10000), Fraction(_entry(height * up, units), up << 16)
+        across, up = self._em_samples()
+        return Fraction(self._per_unit(width * across), 0x10000), Fraction(self._per_unit(height * up), up << 16)
+
+    def _per_unit(self, em: int) -> int:
+        """What a font unit takes of an em, by the unit's own part of the em, which is rounded to 30 bits first."""
+        return _entry(em * _entry(1 << 30, self.units_per_em), 1 << 30)
 
     def _stems_move(self) -> bool:
         """Whether the font's hints move the stems of PostScript letters, which are level or on their side."""
@@ -501,10 +503,9 @@ class GlyphSource(OutlineFont):
         em's in pixels, in 16.16 too.
         """
         xx, xy, yx, yy = turn
-        units = self.units_per_em << 16
 
         def entry(part: int, em: int, samples: int) -> int:
-            return _entry(part * em * samples, units)
+            return self._per_unit(_entry(part * em, 0x10000) * samples)
 
         ways = zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True)
         entries = [(entry(along, width, n), entry(up, height, n), n << 10) for (along, up), n in ways]

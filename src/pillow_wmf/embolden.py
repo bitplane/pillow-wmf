@@ -364,23 +364,19 @@ def smeared(image: Image.Image) -> Image.Image:
     return result
 
 
-def embolden(contours, x_strength: int, y_strength: int = 0, *, grid_fitted: bool, turned=None):
+def embolden(contours, x_strength: int, y_strength: int = 0, *, turned=None):
     """Embolden contours of (x, y, on) 26.6 points, y up, clockwise outside.
 
-    ``x_strength`` and ``y_strength`` are whole pixels. A grid-fitted outline
-    puts a strength's odd pixel on the right and top; otherwise each side
-    takes half. ``turned`` tells which contours run the other way round, and
+    ``x_strength`` and ``y_strength`` are whole pixels, or whole font units of an
+    outline that is scaled later. The odd one of a strength goes on the right
+    and top. ``turned`` tells which contours run the other way round, and
     they keep doing so.
     """
     turned = turned or [False] * len(contours)
     # ``top`` offsets edges facing up and ``bottom`` edges facing down, and the
     # outline then moves up by ``bottom``: the odd pixel goes to the lower half.
-    if grid_fitted:
-        left, top = (x_strength >> 1) << 6, (y_strength >> 1) << 6
-        right, bottom = (x_strength - (x_strength >> 1)) * 64, (y_strength - (y_strength >> 1)) * 64
-    else:
-        left = right = x_strength << 5
-        bottom = top = y_strength << 5
+    left, top = (x_strength >> 1) << 6, (y_strength >> 1) << 6
+    right, bottom = (x_strength - (x_strength >> 1)) * 64, (y_strength - (y_strength >> 1)) * 64
     simple = x_strength == 1
     result = []
     for contour, against in zip(contours, turned, strict=True):
