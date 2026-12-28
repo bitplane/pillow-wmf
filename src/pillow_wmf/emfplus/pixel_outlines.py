@@ -45,12 +45,14 @@ class _Tracer:
         """Whether the pixels are one rectangle."""
         return len(self.rows) == 1 and len(self.rows[0][2]) == 2
 
-    def outlines(self) -> Iterator[Polygon]:
-        """The boundaries in the order of their first edges. Holes turn the same way as what is around them."""
+    def outlines(self, *, turned: bool = False) -> Iterator[Polygon]:
+        """The boundaries in the order of their first edges. Holes turn the same way as what is around them, unless they
+        are ``turned``."""
         for row in range(len(self.rows)):
             for index in range(len(self.seen[row])):
                 if not self.seen[row][index]:
-                    yield self._outline(row, index)
+                    outline = self._outline(row, index)
+                    yield outline[::-1] if turned and index & 1 else outline
 
     def _joined(self, row: int, other: int) -> list[int] | None:
         """The edges of a row above or below, if there is one without a gap."""
@@ -217,8 +219,11 @@ def _turned(figures: list[Polygon]) -> list[Polygon]:
     return [figure[::-1] if turn else figure for figure, turn in zip(figures, hole, strict=True)]
 
 
-def pixel_outlines(pixels: Area | Iterable[Span], *, winding: bool = True) -> list[Polygon]:
-    """The figures in whole pixels, whose holes turn the other way for the winding rule."""
+def pixel_outlines(pixels: Area | Iterable[Span], *, winding: bool = True, cut: bool = False) -> list[Polygon]:
+    """The figures in whole pixels, whose holes turn the other way for the winding rule.
+
+    Of pixels that are ``cut`` off somewhere, the boxes don't tell which figures are holes, but their first edges do.
+    """
     if isinstance(pixels, Area):
         tracer = _Tracer(pixels.bands_from(pixels.box[1]))
     else:
@@ -229,5 +234,5 @@ def pixel_outlines(pixels: Area | Iterable[Span], *, winding: bool = True) -> li
     if tracer.rectangle:
         top, bottom, (left, right) = tracer.rows[0]
         return [[(left, top), (right, top), (right, bottom), (left, bottom)]]
-    figures = [_joined(_cut(outline)) for outline in tracer.outlines()]
-    return _turned(figures) if winding else figures
+    figures = [_joined(_cut(outline)) for outline in tracer.outlines(turned=winding and cut)]
+    return _turned(figures) if winding and not cut else figures

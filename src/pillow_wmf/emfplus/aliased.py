@@ -69,6 +69,8 @@ from .widening import widened
 
 DISPLAY_DPI = 96.0  # Of the reference. Files for a much finer device get smaller anchors.
 LIMIT = 2.0**30  # GDI+ draws nothing that reaches further, in pixels.
+# Of figures with more rows than these beyond the clip, inset pens look at those that are so near to it.
+FAR_ROWS, NEAR_ROWS = 4096, 1024
 # What GDI+ adds to the bounds of drawn rectangles.
 RECTANGLE_MARGIN = float32(1.001)
 
@@ -272,29 +274,36 @@ def _filled(area: Iterable[Outline], clip: Clip | None = None) -> Iterator[Polyg
     return (vertices for piece in area for vertices, _ in polygons(piece, IDENTITY, clip))
 
 
-def _inside(figures: Outline, stage: Stage) -> tuple[Clip, Area]:
-    """The box of figures, and their pixels in it.
+def _inside(figures: Outline, stage: Stage) -> tuple[Clip, Area, bool]:
+    """The box of figures, and their pixels in it, and whether that is only the part around the clip.
 
-    What an inset pen draws depends on all pixels of the stroke, also on those outside
-    the clip, which therefore count as generated geometry.
+    GDI+ smooths the steps of a stroke's outline from its first pixel on, so what an inset pen draws depends on all
+    pixels, also on those outside the clip, which therefore count as generated geometry. Far from them the steps are
+    nearly always the same, though, and of huge figures only the rows around the clip are looked at.
     """
     clip = stage.clip
     inside = [vertices for vertices, _ in polygons(figures, stage.matrix)]
     if not inside:
-        return EMPTY.box, EMPTY
+        return EMPTY.box, EMPTY, False
 
     def pixel(end, axis):
         return end(point[axis] for vertices in inside for point in vertices) >> 4
 
     box = pixel(min, 0), pixel(min, 1), pixel(max, 0) + 1, pixel(max, 1) + 1
+    top, bottom = max(box[1], clip[1]), min(box[3], clip[3])
+    if far := box[3] - box[1] - max(bottom - top, 0) > FAR_ROWS:
+        top, bottom = max(box[1], clip[1] - NEAR_ROWS), min(box[3], clip[3] + NEAR_ROWS)
+        if top >= bottom:
+            return EMPTY.box, EMPTY, True
+        box = box[0], top, box[2], bottom
     visible = max(min(box[3], clip[3]) - max(box[1], clip[1]), 0)
     charge_geometry_points(8 * (box[3] - box[1] - visible))  # About what a row takes.
-    return box, Area.rows(whole_pixels(inside, figures.winding, box))
+    return box, Area.rows(whole_pixels(inside, figures.winding, box)), far
 
 
-def _inner_pixels(area: Iterable[Outline], box: Clip, inside: Area) -> list[Polygon]:
+def _inner_pixels(area: Iterable[Outline], box: Clip, inside: Area, cut: bool) -> list[Polygon]:
     """The pixels of a wide stroke that are ``inside``, as outlines in sixteenths."""
-    outlines = pixel_outlines(inside.clip(whole_pixels(_filled(area), True, box)))
+    outlines = pixel_outlines(inside.clip(whole_pixels(_filled(area), True, box)), cut=cut)
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 
