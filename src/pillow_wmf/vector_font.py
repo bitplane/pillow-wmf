@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
-from math import ceil, copysign, cos, floor, hypot, radians, sin
+from math import ceil, copysign, cos, floor, hypot, inf, radians, sin
 from typing import TYPE_CHECKING
 
 from .binary import ResourceLimitError
@@ -47,8 +47,8 @@ from .font_weight import mapper_class_cost, simulates_bold
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
 from .glyph import Glyph, GlyphCache, StrokedPath
-from .mapping import rounded
-from .numeric import efloat_sqrt, float32, round_away
+from .mapping import round_half_away, rounded
+from .numeric import efloat_sqrt, float32
 from .stroke import cosmetic_line
 from .text_encoding import BLANK_CONTROLS
 from .text_math import glyph_spaces
@@ -65,7 +65,7 @@ _QUARTERS = ((0, 1), (1, 0), (0, -1), (-1, 0))
 
 def _turned(length, vector):
     """A 28.4 length along a unit vector, each axis rounded half away from zero."""
-    return round_away(float32(length * vector[0])), round_away(float32(length * vector[1]))
+    return round_half_away(float32(length * vector[0])), round_half_away(float32(length * vector[1]))
 
 
 def _length(x, y):
@@ -96,7 +96,9 @@ def _scale_along(mapping, vector, product=float32):
     m11, m12, m21, m22 = (float32(value / determinant) for value in (m22, -m12, -m21, m11))
     x = float32(product(m11 * vector[0]) + product(m21 * vector[1]))
     y = float32(product(m12 * vector[0]) + product(m22 * vector[1]))
-    return float32(1 / float32(_length(x, y) * 0.0625))
+    length = float32(_length(x, y) * 0.0625)
+    # A nearly singular mapping can lose the vector. GDI takes its infinite products for none.
+    return float32(1 / length) if length else inf
 
 
 class VectorFontFace(BitmapFontFace):
@@ -326,7 +328,7 @@ class _GlyphAxes:
 
     def __init__(self, strike):
         across, up = float(strike.horizontal * 16), float(strike.vertical * 16)
-        m11, m12, m21, m22 = (float(value) for value in strike.matrix)
+        m11, m12, m21, m22 = (float(value) for value in strike.matrix or (1, 0, 0, 1))
         # The 28.4 images of a design unit along the baseline and up the glyphs, and their lengths.
         self.along = float32(across * m11), float32(across * m12)
         self.up = float32(-up * m21), float32(-up * m22)
@@ -580,7 +582,7 @@ class VectorStrike(CodedGlyphs):
         scale = _scale_along(tuple(map(float, transform)), unit, product=float)
         quad = tuple(int(axis * 2**32) / 2**32 for axis in unit)
         advances = [int(float32(width * self._axes.along_length)) for width in widths]
-        each, shared = (round_away(float32(value * scale)) for value in (extra, break_extra))
+        each, shared = (round_half_away(float32(value * scale)) for value in (extra, break_extra))
         steps = glyph_spaces(advances, breaks, each, break_count, shared)
         return [(step, (quad[0] * step, quad[1] * step)) for step in steps]
 
@@ -604,7 +606,7 @@ class VectorStrike(CodedGlyphs):
         length = efloat_sqrt(
             float32(float32(float32(total[1] * 0.0625) ** 2) + float32(float32(total[0] * 0.0625) ** 2))
         )
-        right = round_away(float32(length * 16)) + max(high - pen, 0)
+        right = round_half_away(float32(length * 16)) + max(high - pen, 0)
         ascent, descent = axes.ascent, axes.descent
 
         corners = []
@@ -758,13 +760,13 @@ class VectorStrike(CodedGlyphs):
             along_unit = cosine * kx / norm, -sine * ky / norm
 
         def across(length):
-            return round_away(length * across_unit[0]), round_away(length * across_unit[1])
+            return round_half_away(length * across_unit[0]), round_half_away(length * across_unit[1])
 
         def along(length):
-            return round_away(length * along_unit[0]), round_away(length * along_unit[1])
+            return round_half_away(length * along_unit[0]), round_half_away(length * along_unit[1])
 
         def turn(pen):
-            return round_away(pen * table_cosine * kx), round_away(-pen * table_sine * ky)
+            return round_half_away(pen * table_cosine * kx), round_half_away(-pen * table_sine * ky)
 
         up, down = across(ascent), across(descent)
         vertical = alignment.vertical
@@ -781,9 +783,9 @@ class VectorStrike(CodedGlyphs):
             if spacing is not None:
                 pen += spacing[index]
         # A spaced run moves back by the sum of its steps, others by their length along the baseline.
-        end = turn(pen) if spacing is not None else along(round_away(hypot(*turn(pen))))
+        end = turn(pen) if spacing is not None else along(round_half_away(hypot(*turn(pen))))
         back = alignment.back(end)
-        extent = round_away(hypot(*turn(max(pen, reach))))
+        extent = round_half_away(hypot(*turn(max(pen, reach))))
         origins = tuple((lift[0] - back[0] + dx, lift[1] - back[1] + dy) for dx, dy in pens)
         run = along(extent + sum(self._driver_overhang()))
         top = {0: (0, 0), TA_BOTTOM: (-up[0] - down[0], -up[1] - down[1]), TA_BASELINE: (-up[0], -up[1])}[vertical]
@@ -826,7 +828,7 @@ class VectorStrike(CodedGlyphs):
         pens, total = [], 0
         for advance in [0, *advances]:
             total += advance
-            pens.append(round_away(float32(float32(total) * unit)))
+            pens.append(round_half_away(float32(float32(total) * unit)))
         end = _turned(pens[-1], base)
         shift = alignment.back(end)
         start = lift[0] - shift[0], lift[1] - shift[1]
@@ -859,8 +861,8 @@ class VectorStrike(CodedGlyphs):
         inverse = float32(1 / unit)
         pen, extents = 0, []
         for index, width in enumerate(widths):
-            pen += self._driver_advance(width) + (round_away(spacing[index]) if spacing is not None else 0)
-            extents.append(round_away(float32(pen * inverse)))
+            pen += self._driver_advance(width) + (round_half_away(spacing[index]) if spacing is not None else 0)
+            extents.append(round_half_away(float32(pen * inverse)))
         return tuple(extents)
 
     def paired_origins(self, widths, escapement, alignment, *, steps, rises, frame=None):
@@ -988,6 +990,8 @@ class VectorStrike(CodedGlyphs):
             return float32(float32(u[0] * v[1]) - float32(u[1] * v[0]))
 
         determinant = cross(side, base)
+        if not determinant:
+            raise UnrealizedFont("The glyphs' base and side are parallel")
         along = float32(cross(side, escape) / determinant)
         across = float32(cross(escape, base) / determinant)
         return _DriverFrame(escape, along, across, self_length, rise_length)
@@ -1017,7 +1021,7 @@ class VectorStrike(CodedGlyphs):
 
         def logical(length, scale):
             # A 28.4 logical length along the escapement or vertical, in device 28.4.
-            return round_away(float32(float32(length / 16) * scale))
+            return round_half_away(float32(float32(length / 16) * scale))
 
         axis = not by and not base[1] and not side[0]
         pad = int(ascent / 16)
@@ -1027,7 +1031,7 @@ class VectorStrike(CodedGlyphs):
                 return abs(height)
             term = float32(float32(along / half) ** 2)
             norm = efloat_sqrt(float32(float32(float32(across / height) ** 2) + term))
-            return round_away(float32(1 / norm))
+            return round_half_away(float32(1 / norm))
 
         def extent(width):
             # The 28.4 advance, its vector, and the radii behind and ahead.
@@ -1052,7 +1056,7 @@ class VectorStrike(CodedGlyphs):
         start = (0, 0)
         if vertical != TA_BASELINE:
             drop = ascent if vertical == 0 else descent
-            start = -round_away(float32(drop * side[0])), -round_away(float32(drop * side[1]))
+            start = -round_half_away(float32(drop * side[0])), -round_half_away(float32(drop * side[1]))
 
         pen, total, rise, risen, origins, centres, pens = 0, 0, 0, 0, [], [], []
         for index, width in enumerate(widths):
@@ -1080,26 +1084,26 @@ class VectorStrike(CodedGlyphs):
             frame.extend((start, tuple(centres), tuple(pens), unit))
         return tuple(origins), alignment.onward(end)
 
-    def oriented_cells(self, widths, centres, escapement=None, *, bold=True):
+    def oriented_cells(self, widths, centres, escapement=None, *, paired=False):
         """Bound the cells of a run turned apart from its glyphs, in its glyphs' 28.4 frame.
 
         Returns the least and greatest reach along the glyph baseline and
         the greatest and least height across it. The opaque box spans
-        them; GetTextExtentExPoint reports their spans, without the bold
-        overhang, as the run's size.
+        them; GetTextExtentExPoint reports their spans as the run's size.
+
+        The driver calls upright letters free of bearings, bold or not, and
+        GDI then takes a cell for its advance. It looks at their overhang
+        all the same when it lays out ``paired`` advances.
         """
-        include_bold = bold
         axes, frame = self._axes, self.driver_frame(escapement)
-        base, side = axes.base, axes.side
-        bold, italic = self._driver_overhang()
+        overhang = sum(self._driver_overhang()) if self.italic or paired else 0
         low = high = top = bottom = None
-        right_angle = (not base[0] and not side[1]) or (not base[1] and not side[0])
         for width, (centre, rise) in zip(widths, centres, strict=True):
             cell = self._driver_advance(width)
-            origin = round_away(float32(centre * frame.along)) - int(cell / 2)
-            lift = round_away(float32(centre * frame.across)) + rise
+            origin = round_half_away(float32(centre * frame.along)) - int(cell / 2)
+            lift = round_half_away(float32(centre * frame.across)) + rise
             low = origin - 4 if low is None else min(low, origin - 4)
-            reach = origin + cell + 4 + italic + (0 if right_angle or not include_bold else bold)
+            reach = origin + cell + 4 + overhang
             high = reach if high is None else max(high, reach)
             top = lift if top is None else max(top, lift)
             bottom = lift if bottom is None else min(bottom, lift)
@@ -1110,24 +1114,24 @@ class VectorStrike(CodedGlyphs):
         *_, mapping = self._turns(escapement)
         return _layout_length(mapping, self._axes.base), _layout_length(mapping, self._axes.side)
 
-    def oriented_box(self, widths, centres, start, escapement=None):
+    def oriented_box(self, widths, centres, start, escapement=None, *, paired=False):
         """The opaque box of a run turned apart from its glyphs, from its 28.4 start: pixel corners.
 
-        GDI bounds the glyph cells in the glyphs' own frame. Along the
-        glyph baseline each cell spans its advance plus the bold and italic
-        overhang, centred on the glyph's centre projected onto that
-        baseline, and padded by 4/16 pixel each side; across it, the
-        ascent to the descent from the centre's projection onto the glyph's
-        vertical. The escapement's unit vector is split between the two in
-        single precision, and each projection rounds half away from zero.
-        Each corner sums its two terms along the glyph's unit vectors,
-        each rounded half away from zero. Glyphs turned by right angles
+        GDI bounds the glyph cells in the glyphs' own frame. Along the glyph
+        baseline each cell spans its advance plus any overhang, centred
+        on the glyph's centre projected onto that baseline, and padded
+        by 4/16 pixel each side; across it, the ascent to the descent
+        from the centre's projection onto the glyph's vertical. The
+        escapement's unit vector is split between the two in single
+        precision, and each projection rounds half away from zero. Each
+        corner sums its two terms along the glyph's unit vectors, each
+        rounded half away from zero. Glyphs turned by right angles
         instead fill whole pixels from the start's nearest pixel corner,
-        outward to cover each extent, and one pixel further at the far end
-        along the glyph baseline.
+        outward to cover each extent, and one pixel further at the far
+        end along the glyph baseline.
         """
         base, side = self._axes.base, self._axes.side
-        low, high, top, bottom = self.oriented_cells(widths, centres, escapement)
+        low, high, top, bottom = self.oriented_cells(widths, centres, escapement, paired=paired)
 
         if not base[0] and not side[1]:
             # Turned by a right angle: whole pixels about the start's pixel.
@@ -1172,17 +1176,17 @@ class VectorStrike(CodedGlyphs):
     def strokes(self, source):
         """The glyph's strokes in 28.4 device units from its cell origin on the baseline.
 
-        Points are held within the cell: no further right than the start of
-        its last pixel column, nor lower than a pixel above its bottom; the
-        cell reflects with the glyph. Italic moves a point right by half its
-        height above the bottom of the cell, in whole design units, and lets
-        it leave the cell on the right.
+        Points are held within the cell and its bold and italic overhang: no
+        further right than the start of the last pixel column, nor lower
+        than a pixel above the bottom; the cell reflects with the glyph.
+        Italic moves a point right by half its height above the bottom of
+        the cell, in whole design units.
         """
         font = self.font
         if self.matrix is not None:
             return self._turned_strokes(source)
         across, down = self.reflection or (1, 1)
-        right = (self.advance(source.width) - 1 + self.bold_offset) * 16 if across > 0 else -16
+        right = (self.advance(source.width) - 1) * 16 + sum(self._driver_overhang()) if across > 0 else -16
         below = font.pixel_height - font.ascent if down > 0 else font.ascent
         bottom = int(below * self.vertical * 16) - 16
 
@@ -1192,10 +1196,8 @@ class VectorStrike(CodedGlyphs):
             scale = self.stroke_scale if self.stroke_scale is not None else float32(self.horizontal)
             sx, sy = float32(scale * 16) * across, float32(float32(self.vertical) * 16) * down
             if self.italic:
-                horizontal = int(float32((x + (font.pixel_height - y) // 2) * sx))
-            else:
-                horizontal = min(int(float32(x * sx)), right)
-            return horizontal, min(int(float32((y - font.ascent) * sy)), bottom)
+                x += (font.pixel_height - y) // 2
+            return min(int(float32(x * sx)), right), min(int(float32((y - font.ascent) * sy)), bottom)
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
@@ -1224,9 +1226,10 @@ class VectorStrike(CodedGlyphs):
             corners = [
                 (u * along[0] + v * up[0], u * along[1] + v * up[1]) for u in (0, width) for v in (-above, below)
             ]
-            # Bold reaches past the cell along the glyph baseline.
-            right = int(max(x for x, _ in corners)) - 16 + 16 * self.bold_offset * (m11 > 0)
-            bottom = int(max(y for _, y in corners)) - 16 + 16 * self.bold_offset * (m12 > 0)
+            # Bold and italic reach past the cell along the glyph baseline.
+            overhang = sum(self._driver_overhang())
+            right = int(max(x for x, _ in corners)) - 16 + overhang * (m11 > 0)
+            bottom = int(max(y for _, y in corners)) - 16 + overhang * (m12 > 0)
 
         # The driver's single-precision matrix, times 16.
         across = self.stroke_scale if self.stroke_scale is not None else float32(self.horizontal)
@@ -1242,7 +1245,7 @@ class VectorStrike(CodedGlyphs):
             dy = int(float32(x * t12)) + int(float32(v * t22))
             if right is None:
                 return dx, dy
-            return (dx if self.italic and self.oriented is None else min(dx, right)), min(dy, bottom)
+            return min(dx, right), min(dy, bottom)
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 

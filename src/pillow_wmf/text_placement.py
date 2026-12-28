@@ -1138,7 +1138,7 @@ class _SlantedRun(_Run):
         # The box bounds the glyphs' cells, each lifted by its rise.
         _, _, (dx, dy), centres = self.paired
         start = floor(x * 16) + dx, floor(y * 16) + dy
-        return self.strike.oriented_box(self.widths, centres, start, self.escapement)
+        return self.strike.oriented_box(self.widths, centres, start, self.escapement, paired=True)
 
     @property
     def rules(self):
