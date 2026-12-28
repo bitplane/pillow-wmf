@@ -29,6 +29,7 @@ _FORMS = {
 _FORMS |= {("\ufb2a", "\u05bc"): "\ufb2c", ("\ufb2b", "\u05bc"): "\ufb2d"}
 # The dagesh and the dots of shin.
 _INSIDE = "\u05bc\u05c1\u05c2"
+_NO_VOWELS = "\u05b9\u05ba\u05bc\u05bf\u05c1\u05c2"
 _RAFE_DAGESH, _DOT_DAGESH = "\u05bf\u05bc", ("\u05c1\u05bc", "\u05c2\u05bc")
 # In bitmap and vector fonts the forms have byte codes from 6 on, but for those of alef, with a vowel and with rafe.
 _UNCODED = "\ufb1d\ufb1f\ufb2e\ufb2f\ufb30\ufb4b\ufb4c\ufb4d\ufb4e"
@@ -121,11 +122,13 @@ def hebrew(strike, shaper, text):
     substitutes and places glyphs all belong to it up to one that it has already, and the others stand on blanks.
     For a face that doesn't place points the engine substitutes nothing, and moves the one that belongs to a letter to
     its middle, where it has no width. Without any layout it takes the presentation forms of letters with points too.
-    In bitmap and vector fonts the point after a dagesh or the dot of a shin is a first one as well.
+    There a dagesh, holam, rafe or dot of a shin that is in one of the font's forms stands beside a letter that has no
+    form with it, and the point after it is a first one as well.
     """
     placed = shaper and shaper.substitutions and shaper.positions
     text, coded = ordered_points(text), not strike.face.outline
     forms = {} if shaper else _forms(strike, text)
+    beside = () if shaper else _INSIDE if coded else _beside(strike)
     shown, letter, points = [], False, ""
     for at, character in enumerate(text):
         joined = letter and is_point(character)
@@ -137,7 +140,7 @@ def hebrew(strike, shaper, text):
             shown.append(Shown(character, at, True))
             continue
         points = ""
-        inside = coded and character in _INSIDE and (joined or text[at - 1 : at + 1] != _RAFE_DAGESH)
+        inside = character in beside and (joined or text[at - 1 : at + 1] != _RAFE_DAGESH)
         letter = at in forms or inside or "\u05d0" <= character <= "\u05ea"
         if coded and at not in forms:
             # The dots of shin turn into a dagesh before one, and holam into the character after it.
@@ -160,12 +163,16 @@ def hebrew(strike, shaper, text):
         width = 0
         for glyph in glyphs:
             point = shown[glyph.cluster]
-            # In a bitmap or vector font a dagesh and the dots of shin stand beside the letter.
-            if point.joined and not (coded and point.character in _INSIDE):
+            if point.joined and point.character not in beside:
                 glyph.advances, glyph.right = False, int((width - strike.width(glyph.glyph)) / 2)
             else:
                 width = strike.width(glyph.glyph)
     return glyphs, starts
+
+
+def _beside(strike):
+    """The points of the font's presentation forms that it doesn't take for vowels, which would go under a letter."""
+    return {point for (_, point), form in _FORMS.items() if point in _NO_VOWELS and strike.cmap.get(ord(form))}
 
 
 def _forms(strike, text):

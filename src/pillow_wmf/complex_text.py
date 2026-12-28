@@ -731,7 +731,7 @@ def _cluster_script(characters, cluster):
         return "arabic-indic" if direction == "AN" else "extended" if traits & Trait.COMPLEX else NUMBER
     if direction not in ("L", "R", "AL"):
         return NEUTRAL
-    marks = [characters[index] for index in cluster.indices if unicodedata.combining(characters[index])]
+    marks = [characters[index] for index in cluster.indices if _is_mark(characters[index])]
     return _script(marks[0]) if marks else NEUTRAL
 
 
