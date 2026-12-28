@@ -320,9 +320,10 @@ def _earliest_ink(letters, lengths):
     position = earliest = 0
     for (own, index), length in zip(letters, lengths, strict=True):
         slanted = own.slanted_ink(index)
-        start, end = slanted or own.ink(index)
+        exact = slanted or own.outline_ink(index)
+        start, end = exact or own.ink(index)
         base_length = own.frame().base_length
-        if not slanted and own.bounds is not None and not (own.turned is not None and own.postscript):
+        if not exact and own.bounds is not None and not (own.turned is not None and own.postscript):
             # Ink that the font-wide bitmap leaves out does not widen the cell. PostScript outlines on their side
             # lie across these bounds.
             low, high = (half_away(float32(units * base_length)) for units in own.bounds[::2])
@@ -367,8 +368,9 @@ def _drawn_reach(font, run, letters, explicit):
     if not explicit and not sampled:
         return 0, right
     left = _earliest_ink(letters, lengths) if starts is None else min(0, *map(add, lengths, starts))
-    if bx and by and not sampled:
-        left &= ~15  # Along neither axis, protruding ink starts at a whole pixel.
+    if bx and by and not sampled and not font.postscript:
+        # Along neither axis, protruding ink starts at a whole pixel, but PostScript ink at its own place.
+        left &= ~15
     return left, right
 
 

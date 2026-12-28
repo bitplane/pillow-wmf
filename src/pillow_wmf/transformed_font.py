@@ -1093,13 +1093,15 @@ class TransformedFont(OutlineFont):
         return self.offset(-units)
 
     def blank_begins_before(self, index: int) -> bool:
-        """Whether a glyph is blank and has its pixel before its start, in a run that goes back over the page.
+        """Whether a blank glyph has its pixel before its start, in a run that goes back over the page's axes.
 
-        PostScript outlines on their side have it at the top of their cell, if the font's box reaches that far.
+        PostScript outlines without ink have the page's first pixel from the origin that lies in the font's box.
         """
-        if not self.postscript or self.bounds is None or index in self.ink_spans or not self._sideways(index):
+        frame = self.frame()
+        if not self.postscript or self.bounds is None or index in self.ink_spans or min(frame.base) >= 0:
             return False
-        return self.bounds[3] > self.turned.ascent and min(self.frame().base) < 0
+        low, high, _ = self.bitmap_box(index)[0 if frame.base[0] else 1]
+        return max(low, min(0, high - 1)) >= 0
 
     def turned_samples(self) -> bool:
         """Whether ClearType samples the glyphs along the run as it would upright.
@@ -1160,7 +1162,7 @@ class TransformedFont(OutlineFont):
     def outline_ink(self, index: int) -> tuple[int, int] | None:
         """Where along a baseline off the axes PostScript outlines start and end, both rounded down in 28.4: with their
         simulated italic, but without the columns that simulated bold adds. None for other glyphs."""
-        if not self.postscript or self.turned is not None or not all(self.frame().base):
+        if not self.postscript or not all(self.frame().base):
             return None
         start, end = self._ink_along(index)
         return floor(16 * start), floor(16 * end)
