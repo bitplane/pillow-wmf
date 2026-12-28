@@ -179,12 +179,16 @@ def test_legacy_top_down_creation_is_null_and_selection_preserves_brush():
 
 
 @pytest.mark.parametrize("style,usage", ((5, 0), (5, 1), (3, 0)))
-def test_core_header_creates_no_dib_pattern_brush(style, usage):
-    # WMF playback creates no brush from it; EMF playback converts the header first.
+def test_a_brush_of_a_bitmap_with_a_core_header(style, usage):
     colors = ((255, 0, 0), (0, 0, 255)) if usage == 0 else (13, 16)
-    bitmap = encode_dib(2, 2, (0, 1, 1, 0), depth=1, colors=colors, header_size=12, color_usage=usage)
-    context = RasterContext(4, 4)
-    assert context.is_null_object(context.create_dib_pattern_brush(style, usage, bitmap))
+    drawn = []
+    for size in 12, 40:
+        bitmap = encode_dib(2, 2, (0, 1, 1, 0), depth=1, colors=colors, header_size=size, color_usage=usage)
+        context = RasterContext(4, 4)
+        context.select_object(context.create_dib_pattern_brush(style, usage, bitmap))
+        context.pat_blt(0, 0, 4, 4, 0xF00021)
+        drawn.append(context.image.tobytes())
+    assert drawn[0] == drawn[1] != RasterContext(4, 4).image.tobytes()
 
 
 def test_mono_brush_uses_live_colours_and_saved_text_state():

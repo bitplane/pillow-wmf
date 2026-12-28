@@ -256,7 +256,7 @@ def masks(d):
         lambda d: d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS),
         dib_pattern,
     )
-    for rop in (0xCCF00021, 0x55C000CA, 0xF0550009):
+    for rop in (0xCCF00021, 0x55C000CA):
         content += [(TILTED, mask_blt(rop, brush=brush)) for brush in brushes]
     content += [(TILTED, mask_blt(rop, mode=HALFTONE)) for rop in (copy, chosen)]
     cells(d, content)

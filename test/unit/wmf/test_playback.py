@@ -1,4 +1,3 @@
-import struct
 from dataclasses import replace
 
 import pytest
@@ -382,8 +381,7 @@ def test_the_sign_of_a_mode_is_extended(record):
 
 def damaged_dibs():
     data = encode_dib24(RGBBitmap(2, 2, bytes(12))).data
-    core = struct.pack("<IHHHH", 12, 2, 2, 1, 24) + bytes(16)
-    return {"core": core, "cut": data[:-2], "header": data[:38], "table": data[:14] + b"\x08\0" + data[16:]}
+    return {"cut": data[:-2], "header": data[:38], "table": data[:14] + b"\x08\0" + data[16:]}
 
 
 @pytest.mark.parametrize("kind", damaged_dibs())

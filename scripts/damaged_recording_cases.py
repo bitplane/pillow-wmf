@@ -233,7 +233,7 @@ def _wmf_legacy():
 SHEETS = (
     *("emf-dib-usages-unit", "emf-malformed-contents", "emf-malformed-sizes-exact"),
     *("bitmap16-malformed-bit_blt", "bitmap16-malformed-pattern", "bitmap16-malformed-stretch_blt"),
-    *("core-dib-pattern-brushes", "core-dib-pattern-brushes-legacy", "damaged-dib-records", "dib-malformed-brush"),
+    *("damaged-dib-records", "dib-malformed-brush"),
     *("dib-malformed-extra-stretch_dib", "dib-malformed-stretch_dib", "emfplus-wmf-conversion-edges"),
     *("emfplus-wmf-damaged-dibs", "emfplus-wmf-record-edges"),
     *("emf-far-frames", "emf-transfer-refused-blends", "emf-transfer-refused-sources", "emf-turned-refused"),
@@ -242,7 +242,7 @@ SHEETS = (
 # Files of the tests in which all is sound.
 SOUND = (
     *("usage-rop2", "usage-background-modes", "usage-records", "usage-extents", "usage-blits", "rare-forms"),
-    *("state-review-unknown-modes", "state-review-lines-after-text", "state-review-null-frame_region-core-dib"),
+    *("state-review-unknown-modes", "state-review-lines-after-text", "state-review-null-frame_region-short-pattern"),
     *("palette-state-1-device", "palette-state-1-brush", "palette-entry-flags-1", "palette-colorref-mutation"),
     *("cp932-pdy", "dbcs-pdy", "text-layout-and-clip", "text-scaled-spacing", "region-clip-restore", "layout-clip-1"),
     *("mirrored-shapes", "poly-polygon-nested-winding-same", "flood-topology-0-diagonal"),

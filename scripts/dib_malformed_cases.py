@@ -216,7 +216,9 @@ def _wmf_grid(draw, cases, *, halftone=False):
 def cases():
     for operation, draw in operations():
         yield f"dib-malformed-{operation}", _wmf_grid(draw, sources(), halftone=operation.endswith("halftone"))
-    yield "dib-malformed-extra-stretch_dib", _wmf_grid(dict(operations())["stretch_dib"], extra_sources())
+    # Without the core headers, which Windows draws in an EMF only, and we draw in both.
+    others = [source for source in extra_sources() if not source[0].startswith("core-")]
+    yield "dib-malformed-extra-stretch_dib", _wmf_grid(dict(operations())["stretch_dib"], others)
 
 
 def _blit(**fields):

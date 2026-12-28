@@ -399,7 +399,7 @@ def drawings():
     yield from page_cases()
     yield from emf_feature_fixtures.cases()
     yield from dib_malformed_cases.emf_cases()
-    yield from core_dib_pattern_cases.emf_cases()
+    yield from core_dib_pattern_cases.cases()
     yield from usage_feature_fixtures.emf_cases()
     yield from rare_form_fixtures.emf_cases()
     yield from combination_fixtures.emf_cases()

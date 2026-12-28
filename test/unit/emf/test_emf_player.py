@@ -357,7 +357,6 @@ def test_extended_pens_translate_with_their_style(pen, call):
 
 @pytest.mark.parametrize("depth,usage", ((1, 0), (1, 1), (4, 0), (4, 1), (8, 0), (8, 1), (24, 0), (24, 1)))
 def test_dib_pattern_pens_convert_a_core_header(depth, usage):
-    # WMF playback creates no brush from a core header; EMF playback converts it for pens as for brushes.
     from pillow_wmf.bitmap import encode_dib
 
     samples = tuple((x + y) % 2 if depth <= 8 else 0xFF << 8 * ((x + y) % 3) for y in range(3) for x in range(3))
@@ -1300,11 +1299,12 @@ def test_short_bitmaps_are_completed_up_to_the_limit_of_the_backend():
             play(Metafile.build([stretched(40, 40, rows)], frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
 
 
-def packed(depth, *samples, usage=0, colors=()):
+def packed(depth, *samples, usage=0, colors=(), header_size=40):
     """The header with its table, and eight rows of these samples, each two pixels wide."""
     row = [sample for sample in samples for _ in range(8 // len(samples))]
-    data = encode_dib(8, 8, row * 8, depth=depth, colors=colors, color_usage=usage).data
-    return data[: -8 * max(4, depth)], data[-8 * max(4, depth) :]
+    data = encode_dib(8, 8, row * 8, depth=depth, colors=colors, color_usage=usage, header_size=header_size).data
+    head = data[: -8 * max(4, depth)]
+    return head + bytes(-len(head) % 4), data[-8 * max(4, depth) :]
 
 
 def patterned(usage, info, bits):
@@ -1331,6 +1331,8 @@ CONVERTED = [
     # The first white, or else the nearest to it.
     (0, packed(1, 0, 1, 1, 0, colors=(WHITE, RED)), [1, 0, 0, 1]),
     (0, packed(4, 0, 1, 2, 3, colors=(RED, WHITE, WHITE, RED)), [0, 1, 0, 0]),
+    # A core header, of which Windows makes nothing here.
+    (0, packed(1, 0, 1, 1, 0, colors=(WHITE, RED), header_size=12), [1, 0, 0, 1]),
     # Palette indexes by their colours in the default palette, even where a table has two that are light.
     (1, packed(1, 0, 1, 1, 0, usage=1, colors=(19, 0)), [1, 0, 0, 1]),
     (1, packed(8, 0, 1, 2, 3, usage=1, colors=(0, 19, 12, 16)), [0, 1, 1, 0]),
@@ -1383,11 +1385,9 @@ def masked_record(cls, usage, info, bits, *, scale=(1.0, 1.0), padding=0):
 
 def test_bitmaps_that_become_no_monochrome_one():
     info, bits = packed(1, 0, 1, 1, 0, colors=(WHITE, RED))
-    core = struct.pack("<IHHHH", 12, 8, 8, 1, 1) + bytes((255, 255, 255, 0, 0, 255, 0, 0))
     top_down = info[:8] + struct.pack("<i", -8) + info[12:]
     marked = struct.pack("<I", 0x20000000) + info[4:]
     for usage, header, data in (
-        (0, core, bits),
         (0, top_down, bits),
         (0, marked, bits),
         (0, info[:40], bits),  # The table is missing.
@@ -1395,7 +1395,6 @@ def test_bitmaps_that_become_no_monochrome_one():
         (0, info, bits[:-4]),
     ):
         assert list(patterned(usage, header, data)) == [None, None]
-    assert [masked(cls, 0, core, bits) for cls in (bitmaps.MaskBlt, bitmaps.PlgBlt)] == [[0] * 4] * 2
 
 
 def compressed(*samples, colors):

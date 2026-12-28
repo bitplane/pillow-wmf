@@ -155,9 +155,9 @@ def pairs(images):
 
 
 def formats():
-    """CMYK comes first, as nothing shows of it but that the others follow."""
+    """CMYK comes first, as nothing shows of it but that the others follow. We draw 16-bit greys, unlike GDI+."""
     for pixel_format in sorted(PixelFormat, key=lambda value: value != PixelFormat.CMYK_32BPP):
-        if pixel_format != PixelFormat.UNDEFINED:
+        if pixel_format not in (PixelFormat.UNDEFINED, PixelFormat.GRAYSCALE_16BPP):
             yield packed(5, 4, pixel_format), (5, 4)
 
 

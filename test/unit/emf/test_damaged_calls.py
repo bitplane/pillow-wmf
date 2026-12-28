@@ -27,11 +27,13 @@ SCRIPT = runpy.run_path(str(Path(__file__).parents[3] / "scripts/damaged_recordi
 PLAYED = dict(SCRIPT["played"]())
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("damaged_calls.json.gz").read_bytes()))
 RECORDERS = {"emf": lambda: Recorder(fonts=FONTS), "wmf": lambda: WmfRecorder()}
-# Bitmaps that are no valid DIBs, of which some calls are recorded otherwise than by Windows, and on purpose.
+# Bitmaps that are no valid DIBs or have a core header, of which some calls are recorded otherwise than by Windows, and
+# on purpose.
 UNSOUND = {
     *("header-0", "header-8", "header-16", "header-41", "header-249", "header-truncated"),
     *("table-truncated", "bits-truncated", "width-negative", "planes-2", "planes-3", "compression-7"),
-    *("depth-2", "depth-3", "depth-5", "depth-48", "rgb-depth0", "core-depth16", "rle8-depth4", "rle4-depth8"),
+    *("depth-2", "depth-3", "depth-5", "depth-48", "rgb-depth0", "rle8-depth4", "rle4-depth8"),
+    *("core-depth4", "core-depth8", "core-depth16"),
     *("bitfields-24", "bitfields-44", "alphabitfields-40", "alphabitfields-56"),
 }
 DIB = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, 3, 1, 24, *[0] * 6) + bytes(36))

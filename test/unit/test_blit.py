@@ -300,14 +300,13 @@ def test_a_mask_that_chooses_between_equal_operations_is_ignored(world):
     assert _masked_brush(world, checks, rop=0xF0F00021) == _masked_brush(world, None)
 
 
-def test_a_clip_moves_the_mask_of_a_brush_a_second_time():
-    """What the clip takes off the left and the top is left out of the mask twice, and the mask starts again."""
-    bits = [x in (3, 6) for _, x in product(range(12), range(16))]
-    world = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-    assert {x for x, _ in _masked_brush(world, bits)} == {3, 6}
-    assert {x for x, _ in _masked_brush(world, bits, clip=(2, 0, 16, 12))} == {4}
-    assert {x for x, _ in _masked_brush(world, bits, clip=(12, 0, 16, 12))} == set()
-    assert {x for x, _ in _masked_brush(world, bits, clip=(8, 0, 16, 12))} == {11, 14}
+@pytest.mark.parametrize("world", ((1.0, 0.0, 0.0, 1.0, 0.0, 0.0), (0.96, 0.28, -0.28, 0.96, 6.0, 4.0)))
+def test_a_clip_leaves_the_mask_of_a_brush_in_place(world):
+    """Windows moves it by what the clip takes off the left and the top."""
+    bits = [(x * y + x) % 3 == 0 for y, x in product(range(12), range(16))]
+    whole, clipped = _masked_brush(world, bits), _masked_brush(world, bits, clip=(5, 3, 16, 12))
+    inside = _masked_brush(world, [1] * 192, clip=(5, 3, 16, 12))
+    assert clipped == whole & inside
 
 
 def test_a_null_brush_draws_through_a_mask_where_no_operation_reads_it():

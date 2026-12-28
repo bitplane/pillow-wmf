@@ -306,7 +306,7 @@ def test_gdi_plus_takes_only_palettes_for_opaque():
 
 @pytest.mark.usefixtures("refusing")
 def test_textures_that_cannot_be_read():
-    nothing = Bitmap.create(1, 1, PixelFormat.GRAYSCALE_16BPP, bytes(4))
+    nothing = Bitmap.create(1, 1, PixelFormat.CMYK_32BPP, bytes(4))
     assert set(picture(everything(), brushes=[TextureBrush(0, nothing)]).get_flattened_data()) == {(255, 255, 255)}
     unknown = Bitmap.from_file(b"BM" + bytes(66))
     _, omissions = drawn(everything(), brushes=[TextureBrush(0, unknown)])

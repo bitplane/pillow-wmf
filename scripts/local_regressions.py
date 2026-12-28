@@ -304,7 +304,7 @@ region-frame-native-small-mirror
 state-review-delete-brush-saved1
 state-review-delete-palette-saved1
 state-review-delete-pen-saved1
-state-review-null-frame_region-core-dib
+state-review-null-frame_region-short-pattern
 state-review-layout-turns
 state-review-lines-after-text
 state-review-unknown-modes
@@ -377,8 +377,6 @@ dib-malformed-set_dib_to_device
 dib-malformed-stretch_dib-halftone
 dib-malformed-brush
 dib-malformed-extra-stretch_dib
-core-dib-pattern-brushes
-core-dib-pattern-brushes-legacy
 bitmap16-malformed-bit_blt
 bitmap16-malformed-stretch_blt
 bitmap16-malformed-pattern

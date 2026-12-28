@@ -35,7 +35,16 @@ from ..dib_header import INFO_SIZE, Compression, DIBHeader, dib_header, row_byte
 from ..emf import bitmaps, variable
 from ..emf import fixed as gdi
 from ..emf.constants import CREATION_TYPES, CommentIdentifier, PublicComment, RecordType
-from ..emf.dib import DIB_PAL_COLORS, DIB_RGB_COLORS, Fails, info_header, pen_dib, record_dib, source_dib
+from ..emf.dib import (
+    DIB_PAL_COLORS,
+    DIB_RGB_COLORS,
+    Fails,
+    info_header,
+    pen_dib,
+    record_dib,
+    source_dib,
+    with_info_header,
+)
 from ..emf.player import MAX_EMBEDDED_BYTES, SLOT_BYTES, VERSION, Playback, embedded_metafile
 from ..emf.records import record_type
 from ..emf.transform import PlaybackTransform, natural_size
@@ -732,7 +741,7 @@ class _Metafiles:
         bitmap, blit = getattr(record, name), isinstance(record, wmf_bitmaps.Blit)
         if bitmap is None or bitmap.format != "dib" or not uses_source(rop):
             return record  # GDI draws nothing with a bitmap of a device.
-        data = bitmap.data
+        data = with_info_header(bitmap, usage).data
         if usage == DIB_PAL_COLORS and len(data) >= INFO_SIZE:
             found, native = read_wmf_dib(data, usage)
             if name == "source" and found is not None and found.fields.depth <= 8:
@@ -886,7 +895,9 @@ def _default_color(value: int) -> tuple[int, int, int]:
 
 
 def _takes_text_colors(record: wmf_bitmaps.Blit) -> bool:
-    data = record.source.data if record.source is not None and record.source.format == "dib" else b""
+    if record.source is None or record.source.format != "dib":
+        return False
+    data = with_info_header(record.source, DIB_RGB_COLORS).data
     dib = read_wmf_dib(data, DIB_RGB_COLORS)[0] if len(data) >= INFO_SIZE else None
     return dib is not None and dib.fields.depth == 1 and dib.table[:8] == MONOCHROME_TABLE
 

@@ -5,7 +5,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
 from fontTools.ttLib.tables.ttProgram import Program
 
@@ -182,6 +182,28 @@ def test_a_letter_whose_instructions_fail_keeps_its_outline(text):
     for letter, moved in ("H", 0), ("W", -1):
         realized.glyph(letter, 10000)
         assert realized.font.glyph.outline.points[2][0] == CORNERS[2][0] + moved
+
+
+@pytest.mark.parametrize(
+    "room, needed, text",
+    [
+        ("maxStackElements", 8, f"PUSHB[] {'0 ' * 8} {'POP[] ' * 8}"),
+        ("maxFunctionDefs", 21, "PUSHB[] 20 FDEF[] ENDF[]"),
+        ("maxInstructionDefs", 2, "PUSHB[] 170 IDEF[] ENDF[] PUSHB[] 171 IDEF[] ENDF[] PUSHB[] 171 IDEF[] ENDF[]"),
+    ],
+)
+def test_programs_have_only_the_room_that_the_font_asks_for(room, needed, text):
+    def moved(size):
+        font = font_with(ROUNDS)
+        font["fpgm"], font["prep"] = newTable("fpgm"), newTable("prep")
+        font["fpgm"].program, font["prep"].program = assembled(text), assembled("PUSHB[] 0 POP[]")
+        for name in ("maxStackElements", "maxFunctionDefs", "maxInstructionDefs"):
+            setattr(font["maxp"], name, 64)
+        setattr(font["maxp"], room, size)
+        return any(sides(font))
+
+    assert moved(needed)
+    assert not moved(needed - 1)
 
 
 def bare_run(points):

@@ -29,7 +29,7 @@ _LARGEST_FITTED = 2000
 
 
 class UnrealizedFont(UnsupportedOperation):
-    """A font GDI selects but cannot realize, or a glyph whose outline it cannot read; text in it draws nothing."""
+    """A font GDI selects but cannot realize; text in it draws nothing."""
 
 
 class _SizeRequest(Structure):
@@ -46,6 +46,19 @@ class Face(ft.Face):
     def __del__(self):
         with FREETYPE:
             super().__del__()
+
+    def load_glyph(self, index, flags=ft.FT_LOAD_DEFAULT) -> None:
+        """Load a glyph, without an outline where FreeType cannot read it.
+
+        GDI+ leaves out such a glyph and keeps its advance. GDI draws nothing at all of a text with one. We leave out
+        only the glyph there too, on purpose.
+        """
+        try:
+            super().load_glyph(index, flags)
+        except ft.FT_Exception:
+            slot, units = self._FT_Face.contents.glyph.contents, flags & ft.FT_LOAD_NO_SCALE
+            slot.format, slot.outline.n_points, slot.outline.n_contours = ft.FT_GLYPH_FORMAT_OUTLINE, 0, 0
+            slot.advance.x = self.get_advance(index, flags | ft.FT_LOAD_NO_HINTING) >> (0 if units else 10)
 
     def scale_across(self, scale) -> None:
         """Set the 16.16 scale of design units to 26.6 pixels across, which a size in 26.6 pixels per em rounds."""
@@ -169,7 +182,7 @@ def load_placed(face, index, flags, composites, grids) -> None:
     shifts = composites.contour_shifts(index, sized_offsets(*scales, grids=grids))
     if shifts is not None:
         shift_outline(face.glyph.outline, shifts)
-    if parts:
+    if parts and face.glyph.outline.n_contours:
         _scale_once(face.glyph.outline, parts, *scales)
 
 

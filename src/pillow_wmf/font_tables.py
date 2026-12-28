@@ -340,8 +340,6 @@ class StandardStems:
     # The width that GDI+ goes by, by dictionary: that of upright stems, whatever the level ones have, or else theirs,
     # or else None.
     upright: tuple[int | None, ...] = (None,)
-    # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
-    overlapping: bool = False
     # Whether its small letters are to be bold; see ``FontFace.forces_bold``.
     bold: bool = False
 
@@ -369,14 +367,14 @@ class StandardStems:
             with reading_font():
                 top = _outline_table(font, tag).cff.topDictIndex[0]
                 if not hasattr(top, "FDArray"):
-                    return cls._stated([top.Private], (), tag == "CFF2")
+                    return cls._stated([top.Private])
                 chosen = tuple(top.FDSelect.gidArray) if getattr(top, "FDSelect", None) is not None else ()
-                return cls._stated([member.Private for member in top.FDArray], chosen, tag == "CFF2")
+                return cls._stated([member.Private for member in top.FDArray], chosen)
         except FormatError:
-            return cls(overlapping=tag == "CFF2")
+            return cls()
 
     @classmethod
-    def _stated(cls, dictionaries, chosen=(), overlapping=False):
+    def _stated(cls, dictionaries, chosen=()):
         dictionaries = list(dictionaries)
         stated = [[*filter(None, _stems(private, "Std{}W"))] for private in dictionaries]
         given, given_plus = [], []
@@ -387,7 +385,7 @@ class StandardStems:
         bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
         upright = tuple(widths[0] if widths else None for widths in stated)
         widths = tuple(min(max(widths), 2 * min(widths)) if widths else STANDARD_STEM for widths in stated)
-        return cls(widths, chosen, tuple(given), tuple(given_plus), upright, overlapping, bold)
+        return cls(widths, chosen, tuple(given), tuple(given_plus), upright, bold)
 
 
 def _number(private, name):
@@ -566,20 +564,6 @@ class TrueTypeBoxes(_Boxes):
         """Whether any glyph has instructions."""
         return any(_instructions(self._glyph(index)) for index in range(len(self._starts) - 1))
 
-    def exceeding(self, points: int, contours: int) -> frozenset[int]:
-        """The glyphs with more contours, or more points, than ``points`` and ``contours`` allow; composite glyphs
-        are not counted."""
-        found = set()
-        for index in range(len(self._starts) - 1):
-            data = self._glyph(index)
-            count = GLYPH_HEADER.unpack_from(data)[0] if len(data) >= GLYPH_HEADER.size else 0
-            if count > 0:
-                # The last contour's last point; the glyph is sound, so it lies within the data.
-                last = int.from_bytes(data[GLYPH_HEADER.size + 2 * count - 2 : GLYPH_HEADER.size + 2 * count])
-                if count > contours or last >= points:
-                    found.add(index)
-        return frozenset(found)
-
     def composites(self):
         """The font's composite glyphs and their components; None for a font without any."""
         count = len(self._starts) - 1
@@ -593,6 +577,7 @@ class TrueTypeBoxes(_Boxes):
         """The font's instructions; ``coordinates`` are the place of its style on the axes of a variable font."""
         controls = font.reader["cvt "] if "cvt " in font else b""
         codes = [font[tag].program.getBytecode() if tag in font else b"" for tag in ("fpgm", "prep")]
+        room = font["maxp"]
         return FontPrograms(
             self._glyph,
             len(self._starts) - 1,
@@ -601,8 +586,11 @@ class TrueTypeBoxes(_Boxes):
             font_program=codes[0],
             control_program=codes[1],
             controls=[value for (value,) in struct.iter_unpack(">h", controls[: len(controls) & ~1])],
-            storage=getattr(font["maxp"], "maxStorage", 0),
-            twilight=getattr(font["maxp"], "maxTwilightPoints", 0),
+            storage=getattr(room, "maxStorage", 0),
+            twilight=getattr(room, "maxTwilightPoints", 0),
+            stack=getattr(room, "maxStackElements", 0),
+            functions=getattr(room, "maxFunctionDefs", 0),
+            definitions=getattr(room, "maxInstructionDefs", 0),
             coordinates=coordinates or (0,) * (len(font["fvar"].axes) if "fvar" in font else 0),
         )
 

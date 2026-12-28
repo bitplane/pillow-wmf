@@ -24,7 +24,7 @@ from ..embolden import SMEARED_EM, SMEARED_ROWS, bold_box, bold_repeats, is_repe
 from ..font import FontFace
 from ..font_scaler import LEAST_LINES, OBLIQUE, em_scaler, em_sides, fix, fix_div, fix_mul, hypotenuse, lines_per_em
 from ..font_tables import StandardStems
-from ..freetype_face import UnrealizedFont, load_fitted, load_placed
+from ..freetype_face import load_fitted, load_placed
 from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..instructions import Fitted, FontPrograms, Kind
@@ -395,25 +395,14 @@ class GlyphSource(OutlineFont):
                 self._masks.store(key, mask)
         return mask
 
-    def _device_contours(self, index, *, arcs=False, bold=None):
-        try:
-            return super()._device_contours(index, arcs=arcs, bold=bold)
-        except UnrealizedFont:
-            return index, []  # GDI+ leaves out a glyph whose outline it cannot read.
-
     def _load(self, index: int, *, bold: bool = False):
-        """The advance and the outline of a glyph as its instructions fitted them, in 26.6 pixels, or None without them.
-
-        GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
-        """
+        """The advance and the outline of a glyph as its instructions fitted them, in 26.6 pixels, or None without
+        them."""
         scale = self._scaler()
         if scale is None:
             return None
         width, height = self._em_size()
-        try:
-            advance, outline = self._hinted_outline(index, width, height, scale.turn)
-        except ft.FT_Exception:
-            return None
+        advance, outline = self._hinted_outline(index, width, height, scale.turn)
         if bold:
             _redraw(outline, self._bolder(_contours(outline)))
         _transform(outline, scale.turn)
@@ -450,10 +439,8 @@ class GlyphSource(OutlineFont):
     def _sample_matrix(self):
         """That from font units to samples, as in ``OutlineFont``."""
         (xx, xy, yx, yy), (across, down) = self._leaned(), self.smoothing.samples
-        unit = self.units_per_em << 16
-        return tuple(
-            Fraction(*part) for part in ((xx * across, unit), (yx * across, unit), (xy * down, unit), (yy * down, unit))
-        )
+        parts = xx * across, yx * across, xy * down, yy * down
+        return tuple(Fraction(self._per_unit(part), 0x10000) for part in parts)
 
     def _lines_per_em(self) -> Fraction:
         return lines_per_em(self._sample_matrix(), self.units_per_em, plus=True)
@@ -465,12 +452,9 @@ class GlyphSource(OutlineFont):
             return None
         width, height = self._em_size() if self.fitted else (0x10000, 0x10000)
         turn = scale.turn if self.fitted else self._leaned()
-        try:
-            with self._lock:
-                index, _ = self._loaded_outline(index)
-                plain = PlainOutline.load(self._ft_face(), index)
-        except UnrealizedFont:
-            return None
+        with self._lock:
+            index, _ = self._loaded_outline(index)
+            plain = PlainOutline.load(self._ft_face(), index)
         if self._stems_move():
             plain = self._with_stems(index, plain, width, height)
         return plain._replace(points=self._placed(plain.points, width, height, turn))
@@ -498,8 +482,12 @@ class GlyphSource(OutlineFont):
 
     def _sample_scales(self, width: int, height: int) -> tuple[Fraction, Fraction]:
         """The samples along the em and the pixels up it that a font unit takes, by the em's pixels in 16.16."""
-        units, (across, up) = self.units_per_em, self._em_samples()
-        return Fraction(_entry(width * across, units), 0x10000), Fraction(_entry(height * up, units), up << 16)
+        across, up = self._em_samples()
+        return Fraction(self._per_unit(width * across), 0x10000), Fraction(self._per_unit(height * up), up << 16)
+
+    def _per_unit(self, em: int) -> int:
+        """What a font unit takes of an em, by the unit's own part of the em, which is rounded to 30 bits first."""
+        return _entry(em * _entry(1 << 30, self.units_per_em), 1 << 30)
 
     def _stems_move(self) -> bool:
         """Whether the font's hints move the stems of PostScript letters, which are level or on their side."""
@@ -515,10 +503,9 @@ class GlyphSource(OutlineFont):
         em's in pixels, in 16.16 too.
         """
         xx, xy, yx, yy = turn
-        units = self.units_per_em << 16
 
         def entry(part: int, em: int, samples: int) -> int:
-            return _entry(part * em * samples, units)
+            return self._per_unit(_entry(part * em, 0x10000) * samples)
 
         ways = zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True)
         entries = [(entry(along, width, n), entry(up, height, n), n << 10) for (along, up), n in ways]
@@ -556,7 +543,6 @@ class GlyphSource(OutlineFont):
             self.units_per_em,
             stems.stated(index, plus=True),
             plus=True,
-            holes=not stems.overlapping,
             fitted=self.hinted and self.fitted,
         )
 

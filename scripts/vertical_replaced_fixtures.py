@@ -1,4 +1,4 @@
-"""Vertical text in fonts with PostScript outlines that replace letters: by a glyph before them, or after, or listed."""
+"""Vertical text in fonts with PostScript outlines that replace letters: by a glyph after them, or listed."""
 
 import sys
 from pathlib import Path
@@ -9,7 +9,7 @@ if str(Path(__file__).parent) not in sys.path:
 
 from composite_fixtures import SQUARE, ink
 from moves_fixtures import BLACK, GRAY, Sheet
-from vertical_font import BACK, CODED, LISTED
+from vertical_font import CODED, LISTED
 
 from pillow_wmf.emf import Metafile
 
@@ -27,5 +27,5 @@ def replaced(face):
 
 
 def cases():
-    for face in (BACK, LISTED, CODED):
+    for face in (LISTED, CODED):
         yield f"emf-text-vertical-{face.split()[-1].lower()}", replaced(face)
