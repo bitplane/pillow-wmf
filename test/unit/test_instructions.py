@@ -11,6 +11,7 @@ from fontTools.ttLib.tables.ttProgram import Program
 
 from pillow_wmf import FontFace
 from pillow_wmf.components import METRICS
+from pillow_wmf.instructions import ONE, Kind, Zone, _Run
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -181,3 +182,31 @@ def test_a_letter_whose_instructions_fail_keeps_its_outline(text):
     for letter, moved in ("H", 0), ("W", -1):
         realized.glyph(letter, 10000)
         assert realized.font.glyph.outline.points[2][0] == CORNERS[2][0] + moved
+
+
+def bare_run(points):
+    """The state of a program that has only these points."""
+    run = object.__new__(_Run)
+    places = [list(axis) for axis in zip(*points, strict=True)] or [[], []]
+    run.glyph = Zone(places, places)
+    run.zones, run.links = [run.glyph] * 3, None
+    return run
+
+
+def test_a_crossing_is_rounded_along_its_first_line():
+    crossings = []
+    for lines in ((1, 2, 3, 4), (3, 4, 1, 2)):
+        run = bare_run([(0, 0), (0, 0), (77, 54), (23, 91), (54, 18)])
+        run.stack = [0, *lines]
+        run.intersect(None)
+        crossings.append((run.glyph.x[0], run.glyph.y[0]))
+    assert crossings == [(48, 33), (47, 33)]
+
+
+def test_moving_along_a_diagonal_as_it_is_measured_changes_no_distance():
+    run = bare_run([])
+    run.kind, run.fits = Kind(cleartype=True), True
+    for vector in ((11585, 11585), (5243, 15522), (15522, -5243), (-9830, 13107)):
+        run.projection, run.freedom = vector, (ONE, 0)
+        run.freedom_to_projection(None)
+        assert run.dot == ONE

@@ -593,7 +593,7 @@ class GlyphSource(OutlineFont):
         arcs = [contour for contour in map(turning_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        # Two of GDI+'s own pictures have wide arcs whose crossings are not those that halving finds.
+        # A letter pressed flat in one of GDI+'s own pictures has arcs whose crossings are not those that halving finds.
         return scan_outline(
             arcs,
             closed=self._closed(),
