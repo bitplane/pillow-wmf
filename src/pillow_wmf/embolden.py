@@ -15,12 +15,14 @@ three points stay as they are, and consecutive coincident points move
 together. All arithmetic is the rasterizer's integer arithmetic.
 """
 
-from fractions import Fraction
-
 from PIL import Image, ImageChops
 
+from .font_scaler import fix_mul
 from .numeric import trunc_div
-from .outline_scan import flatten, sign
+from .outline_scan import flatten
+
+HUNDREDTH = 0x28F  # In 16.16.
+REPEATED = 50  # The most pixels of an em whose bold PostScript letters are copies of samples next to each other.
 
 
 def _div(divisor: int, value: int) -> int:
@@ -178,76 +180,95 @@ def turned_contours(contours) -> list[bool]:
     return turned
 
 
-def postscript_turned(contours) -> list[bool]:
-    """``turned_contours`` as GDI+ takes them in PostScript outlines, whose contours are anticlockwise outside.
+def bold_box(sides, samples: tuple[int, int], *, whole: bool) -> tuple[int, int, int, int]:
+    """How far GDI+ moves the edges of bold PostScript letters to the left, right, down and up, in 16.16 samples.
 
-    One answer holds for the whole glyph, and contours that disagree with it get thinner. A glyph is clockwise if the
-    contour of its lowest point and that of its highest are, of equal ones the furthest to the left and to the right.
-    Of the simple rules that were tried only this one fits the 44 letters that Windows drew of ``direction.otf`` and
-    ``direction-curves.otf``.
+    ``sides`` are those of the em, see ``em_sides``, and ``samples`` are a pixel's across and down. It is a hundredth
+    of the em each way, in ``whole`` samples for letters that are fitted to the pixels and that don't turn.
     """
-    outlines = [contour for contour in contours if contour]
-    clockwise = bool(outlines) and all(
-        _area(extreme(outlines, key=lambda contour: extreme((y, x) for x, y, _ in contour))) < 0
-        for extreme in (min, max)
-    )
-    return [not clockwise] * len(contours)
+    if not whole:
+        across, up = (fix_mul(side, HUNDREDTH) for side in sides)
+        return across, across, up, up
+    if samples[0] > 1 and is_repeated(sides[0], samples[0]):
+        # Tall narrow letters get as much wider as copies of their samples would make them.
+        return 0, bold_repeats(sides[0], samples[0]) << 16, 0, 0
+    across, up = (fix_mul(side + 0x8000 & -0x10000, HUNDREDTH) for side in sides)
+    return across + 0x8000 & -0x10000, (across & -0x10000) + 0x10000, up & -0x10000, up + 0x8000 & -0x10000
 
 
-def turned_clockwise(contours) -> bool:
-    """Whether GDI+ takes a PostScript glyph for clockwise, y up, by its outline as it is turned on the device.
+def is_repeated(side: int, samples: int) -> bool:
+    """Whether an em is so short along its line, in 16.16 samples of so many a pixel, that copies make letters bold."""
+    return side + 0x8000 >> 16 <= REPEATED * samples
 
-    It is if three or all of the contours of its lowest, highest, leftmost and rightmost points are. ``postscript_turned``
-    says the same of all the letters it was found with. Windows' choice for one letter changes with the angle.
+
+def bold_repeats(side: int, across: int, down: int = 1) -> int:
+    """How many samples wider all ``down`` rows of a pixel get together, by the em along its line in 16.16 samples."""
+    half = across * down // 2
+    return min(max((fix_mul(side - (8 * across << 16), 0x10000 * down // 24) + 0x8000 >> 16) + half, half), 2 * half)
+
+
+def _corners(contour) -> list[int]:
+    """Where the points of a contour are that don't repeat the one before."""
+    return [at for at, point in enumerate(contour) if point[:2] != contour[at - 1][:2]]
+
+
+def is_clockwise(contours) -> bool:
+    """Whether GDI+ takes a PostScript glyph for clockwise, y up, by its contours of (x, y, on) points.
+
+    It does if fewer than two of the edges that end furthest to the right, left, top and bottom are followed by a turn
+    to the left. The control points of curves count as any others.
     """
-    outlines = [contour for contour in contours if contour]
-    ends = (
-        extreme(outlines, key=lambda contour: extreme((point[axis], point[1 - axis]) for point in contour))
-        for axis in (0, 1)
-        for extreme in (min, max)
-    )
-    return bool(outlines) and sum(_area(contour) < 0 for contour in ends) > 2
+    edges = []
+    for contour in contours:
+        points = [contour[at][:2] for at in _corners(contour)]
+        edges += zip(points, points[1:] + points[:1], points[2:] + points[:2], strict=True)
+    if not edges:
+        return False
+    ends = (extreme(edges, key=lambda edge: edge[1][axis]) for axis in (0, 1) for extreme in (max, min))
+    turns = ((x - ax) * (by - y) - (y - ay) * (bx - x) for (ax, ay), (x, y), (bx, by) in ends)
+    return sum(turn > 0 for turn in turns) < 2
 
 
-def thicken(contours, right: int, up: int, *, clockwise: bool):
-    """Make contours of (x, y, on) points, y up, so much wider to the right and higher, as GDI+ does ClearType's.
+def thicken(contours, box):
+    """Contours of (x, y, on) points in 16.16 samples, y up, in bold as GDI+ makes PostScript letters.
 
-    Each edge moves to where a box of that size reaches whose centre runs along it, and each point to where its two
-    edges meet, but no further than the box reaches. The control points of curves count as any others.
+    Each edge moves to where a ``bold_box`` reaches that runs along it, and each point to where its two edges meet,
+    but no further than the box reaches. The control points of curves count as any others. The letter then moves by
+    the left and lower parts of the box.
     """
-    wide, high = Fraction(right, 2), Fraction(up, 2)
+    left, right, down, up = box
+    way = -1 if is_clockwise(contours) else 1
+
+    def moved(start, end):
+        dx, dy = way * (end[0] - start[0]), way * (end[1] - start[1])
+        x, y = right if dy > 0 else -left if dy < 0 else 0, up if dx < 0 else -down if dx > 0 else 0
+        return (start[0] + x, start[1] + y), (end[0] + x, end[1] + y)
+
     result = []
     for contour in contours:
-        # A point and its repeats move together.
-        corners = [at for at, point in enumerate(contour) if point[:2] != contour[at - 1][:2]]
-        if len(corners) < 3:
-            result.append(list(contour))
-            continue
-        moved = []
-        for before, at, after in zip(corners[-1:] + corners, corners, corners[1:] + corners[:1], strict=False):
-            (ax, ay, *_), (x, y, *_), (bx, by, *_) = contour[before], contour[at], contour[after]
-            first, second = (y - ay, ax - x), (by - y, x - bx)
-            if clockwise:
-                first, second = ((-nx, -ny) for nx, ny in (first, second))
-            dx, dy = _box_corner(first, second, wide, high)
-            place = round(x + dx + wide), round(y + dy + high)
-            count = (after - at) % len(contour)
-            moved += ((*place, contour[(at + k) % len(contour)][2]) for k in range(count))
-        # Start where the contour did.
-        start = -corners[0] % len(contour)
-        result.append(moved[start:] + moved[:start])
+        places, thick = _corners(contour), list(contour)
+        for before, at, after in zip(places[-1:] + places, places, places[1:] + places[:1], strict=False):
+            x, y, _ = contour[at]
+            meeting = _meeting(moved(contour[before], contour[at]), moved(contour[at], contour[after]))
+            point = [
+                max(old - least, min(old + most, new)) + least
+                for old, new, least, most in zip((x, y), meeting, (left, down), (right, up), strict=True)
+            ]
+            # A point and its repeats move together.
+            for place in range(at, after if after > at else after + len(contour)):
+                thick[place % len(contour)] = *point, contour[place % len(contour)][2]
+        result.append(thick)
     return result
 
 
-def _box_corner(first, second, wide: Fraction, high: Fraction) -> tuple[Fraction, Fraction]:
-    """How far a point moves between two edges with these outward normals."""
-    (ax, ay), (bx, by) = first, second
-    cross = ax * by - ay * bx
-    if not cross:
-        return sign(ax) * wide, sign(ay) * high
-    a, b = (abs(nx) * wide + abs(ny) * high for nx, ny in (first, second))
-    x, y = (a * by - b * ay) / cross, (ax * b - bx * a) / cross
-    return max(-wide, min(wide, x)), max(-high, min(high, y))
+def _meeting(first, second) -> tuple[int, int]:
+    """Where the lines through two edges meet, or the start of the second if they don't."""
+    ((ax, ay), (bx, by)), ((cx, cy), (dx, dy)) = first, second
+    cross = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx)
+    if (bx, by) == (cx, cy) or not cross:
+        return cx, cy
+    along = ((ay - cy) * (dx - cx) - (ax - cx) * (dy - cy)) / cross
+    return int((bx - ax) * along + ax), int((by - ay) * along + ay)
 
 
 def postscript_repeats(em: int) -> int:
