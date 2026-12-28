@@ -9,7 +9,6 @@ from pillow_wmf import Font, FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import OPAQUE, TA_CENTER, TA_UPDATECP, TRANSPARENT
 from pillow_wmf.language_pack_text import script_runs
 from pillow_wmf.objects import EncodedText, UnicodeText
-from pillow_wmf.text_encoding import mixes_pages
 
 FONTS = Path(__file__).parents[1] / "fonts"
 
@@ -99,19 +98,12 @@ def test_paper_goes_by_whole_pixels_with_a_font_that_does(fonts, text, quality, 
         ("AB", (150, 80), 52),
         ("\u0413\u0414", (150, 80), 52),
         ("A\u2000B", (60, 90), 107),
-        ("A\u0414", (60, 90), 102),
+        ("A\u0414", (60, 90), 103),
     ],
 )
-def test_only_a_mix_of_alphabets_shortens_the_paper(fonts, text, window, end):
+def test_letters_of_two_alphabets_are_measured_apart(fonts, text, window, end):
+    """In a font that isn't western, whose texts the language pack draws; ``A`` and its superscript are, too."""
     assert _paper(fonts, b"Pillow WMF Spaces", window, UnicodeText(text))[1] == end
-
-
-@pytest.mark.parametrize(
-    ("text", "mixed"),
-    [("AB", False), ("\u0413\u2000\u0414", False), ("A\u2000B", False), ("A\u0414", True), ("", False)],
-)
-def test_spaces_that_a_code_page_lacks_do_not_mix_it_with_others(text, mixed):
-    assert mixes_pages(text, 1252) == mixed
 
 
 @pytest.mark.parametrize(("mode", "lines"), [(TRANSPARENT, 3), (OPAQUE, 4)])
