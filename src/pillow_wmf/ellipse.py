@@ -19,7 +19,7 @@ from .gdi_math import (
     sincos_degrees,
 )
 from .geometry import DevicePath, Point
-from .mapping import IDENTITY_TRANSFORM, Mapping
+from .mapping import Mapping
 from .numeric import int32, round_away
 
 if TYPE_CHECKING:
@@ -556,10 +556,7 @@ class BoxFigures:
         if not advanced:
             inset, box = box, self.compatible_box(name, a)
             box = replace(box, corners=inset.corners) if inset else box
-        # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
-        # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
-        far = self.state.pen.geometric or (name == "ellipse" and self.state.pen.cosmetic)
-        if advanced or (far and name in ("rectangle", "ellipse") and not self.state.recording_path):
+        if advanced:
             box = replace(box, right=box.right + 1, bottom=box.bottom + 1)
         if box.empty or covered and name in {"arc", "chord", "pie"}:
             return None
@@ -581,7 +578,7 @@ class BoxFigures:
     @property
     def _world_box(self) -> bool:
         """Whether shapes are drawn as in GM_ADVANCED, as they still are with a world transform it left behind."""
-        return self.mapping.graphics_mode == GM_ADVANCED or self.mapping.world != IDENTITY_TRANSFORM
+        return self.mapping.graphics_mode == GM_ADVANCED or self.mapping.transformed
 
     def _advanced_box(self, name, a, inside_frame, pen) -> ShapeBox:
         """The box of a GM_ADVANCED call.

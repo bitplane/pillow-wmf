@@ -313,13 +313,19 @@ def test_glyph_indices_step_alike_in_either_graphics_mode(fonts, turn, settings)
 
 
 @pytest.mark.parametrize(
-    "turn,point,advances,axis,span",
-    ((OVER, (114, 87), (3, 13), "x", (89, 114)), (BACK, (87, 78), (11, 20), "y", (76, 103))),
+    "turn,height,point,advances,axis,spans",
+    (
+        (OVER, -6, (114, 87), (3, 13), "x", [(89, 114)]),
+        (BACK, -17, (87, 78), (11, 20), "y", [(76, 103)]),
+        (BACK, -6, (87, 78), (11, 20), "y", []),
+    ),
 )
-def test_the_rule_of_a_turned_vector_run_covers_the_pixels_that_windows_drew(fonts, turn, point, advances, axis, span):
-    # The run is 25.6 pixels long to the left, or 26.4 down.
+def test_the_rule_of_a_turned_vector_run_covers_the_pixels_that_windows_drew(
+    fonts, turn, height, point, advances, axis, spans
+):
+    # The run is 25.6 pixels long to the left, or 26.4 down. An upright rule thinner than half a pixel isn't drawn.
     settings = {"mode": GM_ADVANCED, "advances": advances, "font": {"underline": 1}}
-    assert _spans(_drawn(fonts, VECTOR, -6, turn, ACROSS, point, (0, -2), "A ", **settings), axis) == [span]
+    assert _spans(_drawn(fonts, VECTOR, height, turn, ACROSS, point, (0, -2), "  ", **settings), axis) == spans
 
 
 def test_the_paper_of_slanted_glyph_indices_ends_where_windows_ended_it(fonts):

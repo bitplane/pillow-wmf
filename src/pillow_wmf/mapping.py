@@ -182,6 +182,9 @@ class Mapping:
     # Float32 world transform applied before the page mapping; GM_ADVANCED
     # is required. A rotating or shearing transform needs an identity page.
     world: tuple[float, float, float, float, float, float] = IDENTITY_TRANSFORM
+    # Whether the DC has a world transform that is worked into the page here, as where a metafile plays another.
+    # It changes how pens and boxes are drawn.
+    world_in_page: bool = False
     # Whether MM_ISOTROPIC extents were set since the page was last used,
     # which is when GDI makes its units square.
     unsquared: bool = False
@@ -208,6 +211,11 @@ class Mapping:
     @property
     def rtl(self):
         return bool(self.layout & LAYOUT_RTL)
+
+    @property
+    def transformed(self) -> bool:
+        """Whether GDI takes the DC to have a world transform."""
+        return self.world_in_page or self.world != IDENTITY_TRANSFORM
 
     @cached_property
     def rotated(self) -> bool:
