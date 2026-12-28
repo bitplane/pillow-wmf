@@ -98,6 +98,7 @@ def placement_cases():
         ("baseline", {}, 25, 1),
         ("right", {}, 27, 1),
         ("center", {}, 30, 1),
+        ("center-moving", {}, 31, 1),
         ("opaque", {}, 25, 2),
         ("quarter", {"escapement": 900}, 25, 1),
         ("angle", {"escapement": 300}, 25, 1),

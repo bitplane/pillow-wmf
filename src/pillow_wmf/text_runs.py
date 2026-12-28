@@ -308,7 +308,7 @@ class TextRuns(TextRealization):
             pens = [(rounded(u * along * 16), rounded(-v * across_run * 16)) for u, v in zip(across, down, strict=True)]
             opaque = self.state.opaque_background
             layout, end = paired_turn(font.primary, glyphs, pens, turns, fixed_origin, alignment, opaque)
-            if not alignment.moves:
+            if not alignment.updates:
                 return layout
             position = (Fraction(sum(steps), 16) for steps in zip(fixed_origin, alignment.onward(end), strict=True))
             return replace(layout, position=tuple(position))
@@ -413,7 +413,7 @@ class TextRuns(TextRealization):
             for (rx, ry), along, across in rules[index] if rules else ():
                 decorations.append(parallelogram(left * 16 + rx, top * 16 + ry, along, across))
         decorations = tuple(decorations)
-        if not alignment.moves:
+        if not alignment.updates:
             return TextLayout(tuple(placed), background, decorations=decorations, extents=extents, size=size)
         end = x + advance[0], y + advance[1]
         position = self.mapping.text_end(end)
@@ -502,7 +502,7 @@ class TextRuns(TextRealization):
             paired=letters if run.vertical_advances or font.advance_matrix is not None else (),
         )
         position = fixed_position = None
-        if alignment.moves:
+        if alignment.updates:
             fixed_position = tuple(map(add, run.fixed_origin, alignment.onward(placed.advance)))
             position = self.mapping.text_end(fixed_position)
 

@@ -532,8 +532,8 @@ class _Run:
 
     @property
     def position(self):
-        """The current position that TA_UPDATECP leaves; a centred run leaves it as it was."""
-        if not self.alignment.moves:
+        """The current position that TA_UPDATECP leaves."""
+        if not self.alignment.updates:
             return None
         if (end := self.advance_vector) is not None:
             steps = self.alignment.onward(end)
