@@ -20,8 +20,6 @@ from parts_font import BORROWED, FAMILY, HINTED_FAMILY, SCALES
 from pillow_wmf.emf import Metafile
 
 SCALED = "".join(("A", *SCALES))
-# Windows has one of J's bars a 64th further right in gray than its other bars and letters tell.
-GRAY = SCALED[:-1]
 LENDING = "".join(letter + "|" for letter in BORROWED)
 OTHERS = (
     *((CLEARTYPE, ppem, SCALED, {}) for ppem in (19, 11)),
@@ -37,7 +35,7 @@ def parts(family):
         (quality, ppem, run, {})
         # Windows draws text of 16 pixels to the em in gray only where a font asks for it.
         for quality, ppem in ((NONANTIALIASED, 16), (ANTIALIASED, 20), (CLEARTYPE, 16))
-        for run in (GRAY if quality == ANTIALIASED else SCALED, LENDING[: 160 // ppem])
+        for run in (SCALED, LENDING[: 160 // ppem])
     ]
     for quality, ppem, run, style in (*rows, *OTHERS):
         sheet.cell(0, y, quality, face=family, height=ppem, run=run, **style)
@@ -49,6 +47,24 @@ def parts(family):
     return ink(*sheet.records)
 
 
+def turned():
+    """The scaled parts of both fonts off the level. The larger and the slanted rows leave letters out."""
+    sheet, x = Sheet(), 10
+    for quality, ppem, turn in ((ANTIALIASED, 20, 900), (NONANTIALIASED, 16, 900), (ANTIALIASED, 28, 2700)):
+        for family in (FAMILY, HINTED_FAMILY):
+            run = SCALED if ppem < 28 else SCALED[2:]
+            sheet.cell(x - 8 if turn == 2700 else x, 0 if turn == 2700 else 127, quality, turn, face=family,
+                       height=ppem, run=run)  # fmt: skip
+            x += ppem * 5 // 8
+    y = 40
+    for quality, ppem in ((NONANTIALIASED, 16), (NONANTIALIASED, 20), (ANTIALIASED, 20)):
+        for family in (FAMILY, HINTED_FAMILY):
+            sheet.cell(x - 3, y, quality, 300, face=family, height=ppem, run=SCALED[-4:])
+            y += ppem - 1
+    return ink(*sheet.records)
+
+
 def cases():
     for name, family in (("parts", FAMILY), ("parts-hinted", HINTED_FAMILY)):
         yield f"emf-text-{name}", Metafile.build(parts(family), frame=(0, 0, 3200, 3200), device=SQUARE)
+    yield "emf-text-parts-turned", Metafile.build(turned(), frame=(0, 0, 3200, 3200), device=SQUARE)

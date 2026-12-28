@@ -84,6 +84,7 @@ import rare_form_fixtures
 import samples_fixtures
 import saved_image_fixtures
 import scaled_em_fixtures
+import scan_fixtures
 import shaped_text_cases
 import stock_font_cases
 import stretched_text_cases
@@ -487,6 +488,7 @@ def drawings():
     yield from text_path_fixtures.cases()
     yield from axis_cases.cases()
     yield from page_font_fixtures.cases()
+    yield from scan_fixtures.cases()
 
 
 def main(argv=None):
