@@ -204,7 +204,7 @@ def test_hangul_keeps_the_spaces_beside_it_and_leaves_signs_to_items_of_their_ow
         ("\uff0c\u4e00", [0, 1]),
         ("\u4e00\uff0c", [0, 1]),
         ("\uff0c\u3001", [0]),
-        # The sign of the euro is as Latin as the letter, and that of the sheqel is of no script.
+        # The sign of the euro is as Latin as the letter, and that of the sheqel is apart from all others.
         ("A\u20ac", [0]),
         ("\u20ac\u4e00", [0, 1]),
         ("\u20aa\u4e00", [0, 1]),
