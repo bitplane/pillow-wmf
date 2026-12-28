@@ -55,6 +55,8 @@ class Axis:
     def __init__(self, scale: int, samples: int = 1, emf_plus=False, smoothed=False, large_bold=False):
         self.scale, self.samples, self.pixel, self.emf_plus = scale, samples, samples * ONE, emf_plus
         self.smoothed, self.large_bold = smoothed, large_bold
+        # In GDI+'s smoothed text, what is nearly a pixel is measured by four samples either way.
+        self.reach = 4 * ONE if emf_plus and smoothed else self.pixel
         # Whether stems go to a pixel by the shortest way, each on its own whatever a counter mask says.
         self.shortest = emf_plus and (smoothed or large_bold)
         self._inverse = over(ONE, scale)
@@ -71,7 +73,7 @@ class UsualWidths:
 
     def __init__(self, listed, standard: int, axis: Axis):
         self._least, self._whole = 0xBFFF if axis.emf_plus else 1, axis.large_bold
-        whole = 3 * (4 * ONE if axis.emf_plus and axis.smoothed else axis.pixel) // 2
+        whole = 3 * axis.reach // 2
         self._widths = []  # Of each: the units, the places, and what a hidden one stands for and how near it is.
         listed = sorted({width for width in listed if width > 0})
         if not listed or axis.emf_plus and len(listed) > 1 and standard not in listed:
@@ -198,16 +200,21 @@ class Zones:
             self._raise_tops(stem)
         if stem < 2 * axis.pixel or not axis.emf_plus:
             self._lower_bottoms()
-        most = max((high - low for low, high, _ in rules.zones), default=0)
         self._scale = rules.scale
-        if times(max(most, 0), rules.scale) >= ONE:
-            self._scale = over(ONE, most) - 1
+        most = max((high - low for low, high, _ in rules.zones), default=0)
+        if most > 0:
+            # At that scale the tallest zone is at most a pixel high, and in GDI+ at least half of one.
+            filled = times(most, rules.scale)
+            if filled >= ONE:
+                self._scale = over(ONE, most) - 1
+            elif filled < HALF and axis.emf_plus:
+                self._scale = over(HALF, most) - 1
 
     def _follow_family(self):
-        """A line goes where that of the family is that is nearest, if it is less than a pixel away in GDI+, and in GDI
-        less than a sample."""
+        """A line goes where that of the family is that is nearest, if that is near enough, which in GDI is less than a
+        sample away."""
         axis = self._axis
-        near_enough = axis.pixel if axis.emf_plus else ONE
+        near_enough = axis.reach if axis.emf_plus else ONE
         for zone in self._zones:
             family = [(low, high) for low, high, bottom in self._rules.family if bottom == zone.bottom]
             for line, name in enumerate(("low_place", "high_place")):
