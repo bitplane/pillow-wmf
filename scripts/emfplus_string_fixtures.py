@@ -823,10 +823,10 @@ def upright_cff(sheet):
     and unfitted, then in the TrueType font; across the bottom in bold italic and bold fitted, the font unstyled, and
     ``DrawDriverString`` in italic last.
 
-    A simulated italic fitted to the grid slants these glyphs about the left of their ink, and they lose their hints.
-    The cells leave out what Windows' rasterizer for PostScript outlines draws by its own rules: glyphs thinner than a
-    pixel at 8 pixels per em, edges on the middle of a pixel, and simulated bold without italic below 12 pixels per
-    em, unfitted, and on Latin letters turned sideways.
+    Windows measures these glyphs as the simulated styles draw them if they are fitted to the grid, and they lose
+    their hints. The cells leave out what Windows' rasterizer for PostScript outlines draws by its own rules: glyphs
+    thinner than a pixel at 8 pixels per em, edges on the middle of a pixel, and simulated bold without italic below
+    12 pixels per em, unfitted, and on Latin letters turned sideways.
     """
     text = "\u4e00\u3042\u30fc\uac00"
     flags = VERTICAL | Flag.NO_FONT_FALLBACK
@@ -914,7 +914,7 @@ def upright_cff_origins(sheet):
     """Single upright glyphs fitted to the grid, at sizes that put their origins across the column at 0.49, 0.5,
     0.505, 0.512, 0.52, 0.53, 0.55 and 0.6 of a pixel: in the font with PostScript outlines a Hangul syllable, an
     ideograph and kana in bold italic, the syllable in italic and in bold, then the ideograph and kana in the TrueType
-    font in bold italic. In bold italic the glyphs of PostScript outlines stand a 64th of a pixel further back.
+    font in bold italic.
 
     The cells leave out the syllable at 13 pixels per em, whose corner Windows' rasterizer for PostScript outlines
     keeps by its own rules, and the syllable in the TrueType font in bold italic, which Windows rounds further back.

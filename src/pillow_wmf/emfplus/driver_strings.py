@@ -69,11 +69,11 @@ class _DriverText(Text):
         if not self.upright:
             return places
         cells = self.cells(compatible=realization.compatible)
-        ways = {"from_ink": self.slants_from_ink(realization), "in_units": self.hangs_in_units(realization)}
+        in_cell = realization.compatible and self.measured()
         hung = {}
         for index in set(self.glyphs) - {NO_GLYPH}:
             width, height, top = cells(index)
-            hung[index] = self.hung(index, (self.alone(index, width, realization), height, top), **ways)
+            hung[index] = self.hung(index, (self.alone(index, width, realization), height, top), in_cell=in_cell)
         return [
             (add(x, across), add(y, down))
             for (x, y), (across, down) in zip(

@@ -12,7 +12,7 @@ from enum import Enum
 from fractions import Fraction
 from functools import cached_property
 from itertools import chain, pairwise
-from math import floor, isfinite
+from math import ceil, floor, isfinite
 
 import freetype as ft
 from PIL import Image
@@ -792,6 +792,27 @@ def upright_cell(face: FontFace, index: int, *, embolden: bool = False) -> tuple
         wider = bold_width(face)
         height, top = height + wider, top + wider
     return height, top
+
+
+def drawn_cells(face: FontFace, *, embolden: bool, oblique: bool):
+    """The function from an upright PostScript glyph to its width, and the height and top of its cell, in font units.
+
+    DirectWrite measures the glyph as it draws it at a pixel for each unit, with simulated styles. The height is the
+    font's own, and so is a top that is not given from the glyph's ink.
+    """
+    em = face.units_per_em << 16
+    source = GlyphSource.create(face, (em, 0, 0, em), embolden=embolden, oblique=oblique, upright=True)
+    left, right, _, _ = source._box() if embolden else (0,) * 4
+    metrics = face.upright_metrics
+
+    def cell(index: int) -> tuple[int, int, int]:
+        contours, width = source._arcs(index, bold=embolden), face.design_advances.get(index, 0)
+        if not contours:
+            return width, *upright_cell(face, index)
+        top = -min(y for contour in contours for (_, y), _ in contour)
+        return width + (left + right + 0x8000 >> 16), *metrics.cell(index, ceil(top / 64))
+
+    return cell
 
 
 def sideways(linear: Linear) -> Linear:
