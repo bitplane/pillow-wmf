@@ -471,36 +471,6 @@ def _stepped_crossing(line, axis, unit, centre):
     return start[1 - axis] + sign(run) * (steps // (2 * abs(rise)))
 
 
-def _coarse_crossings(arc, axis, unit, lines, grain):
-    """``_arc_crossings`` where Windows rounds the arc and the pixel centres to the nearest ``grain`` from the arc's
-    start, a half away from it. A centre that is then on the arc is on its outer side, as without."""
-    other = 1 - axis
-    start, control, end = arc
-    signs = [1 if end[k] >= start[k] else -1 for k in (0, 1)]
-
-    def rounded(value, k):
-        return (2 * signs[k] * (value - start[k]) + grain) // (2 * grain)
-
-    first, along = rounded(control[axis], axis), rounded(control[other], other)
-    rise, run = rounded(end[axis], axis), rounded(end[other], other)
-    twice = along * rise - run * first
-    bulges = twice > 0
-    for line in lines:
-        centre = 64 * unit * line + 32 * unit
-        if centre in (start[axis], end[axis]):
-            yield start[other] if centre == start[axis] else end[other]
-            continue
-        height = rounded(centre, axis)
-        bend = rise - 2 * first
-        t = height / (first + sqrt(first * first + bend * height)) if height else 0
-        near = round(t * (2 * along + (run - 2 * along) * t))
-        # The arc's points have middle**2 == 4 * before * after, as weights of its start, control and end.
-        middle, after = near * rise - run * height, along * height - near * first
-        outside = middle * middle >= 4 * (twice - middle - after) * after
-        reached = near + (outside != bulges)
-        yield start[other] + signs[other] * (reached * grain - (grain + unit) // 2)
-
-
 def _crossings_by_line(segments, axis, unit, *, below=False):
     """Where segments of ``_integral`` points cross the centre lines of ``axis``, with their winding directions:
     lists of them by the line's pixel index. A segment has its lower end and not its upper one, or with ``below``
