@@ -644,7 +644,7 @@ class TransformedFont(OutlineFont):
         _, top = self.turned.cell(index)
         top *= self._room()
         descent = self.turned.descent
-        return tuple(half_away(along * top) - half_away(up * descent) for along, up in ((a, b), (c, d)))
+        return tuple(rounded(along * top) - rounded(up * descent) for along, up in ((a, b), (c, d)))
 
     def _room(self) -> Fraction:
         """The share of its em that a glyph on its side is drawn at, which leaves room for simulated bold."""

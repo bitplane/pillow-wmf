@@ -322,6 +322,8 @@ def _script_by_name(character, code, category):
         return RAISED
     if code < 0xC0 or 0x2B0 <= code < 0x370 and not raised:
         return WESTERN
+    if 0x2800 <= code < 0x2900:
+        return "BRAILLE"
     if 0x2010 <= code < 0x2B5A or 0x1F000 <= code < 0x1FB00:
         # The hyphen that doesn't break, small letters, currencies and fractions are Latin.
         western = code == 0x2011 or 0x2090 <= code < 0x20AA or 0x20AC <= code < 0x20D0 or 0x2150 <= code < 0x2190
