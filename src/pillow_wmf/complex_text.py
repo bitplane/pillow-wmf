@@ -412,7 +412,9 @@ def _is_eastern_sign(code, category):
     """Whether a character is a sign, or a Latin letter, as wide as an ideograph and of no script of East Asia."""
     if not 0x2FF0 <= code < 0x10000 or 0x3300 <= code < 0x3358 or 0xA000 <= code < 0xA4D0:
         return False
-    if category in ("Lo", "Nd", "Nl") or unicodedata.east_asian_width(chr(code)) not in "FHW":
+    # The hexagrams are wide since Unicode 16, and not yet in the tables of Python 3.12 and 3.13.
+    wide = 0x4DC0 <= code < 0x4E00 or unicodedata.east_asian_width(chr(code)) in "FHW"
+    if category in ("Lo", "Nd", "Nl") or not wide:
         return False
     name = unicodedata.name(chr(code), "")
     return (

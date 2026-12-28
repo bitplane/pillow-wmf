@@ -1294,15 +1294,14 @@ SIGNS_GLYPHS = {
     "star": (0x2605, 780, (-80, 60, 870, 640)),
     "euro": (0x20AC, 560, (-40, 60, 640, 560)),
 }
+# Each kind of pair has a lookup of its own, since versions of fontTools share out the pairs of one differently.
 SIGNS_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
-feature kern {
-    pos [A b] [dash quote dots star raised wide] 210;
-    pos [dash quote dots star raised wide] [A b] 210;
-    pos [dash quote dots star] [dash quote dots star] 120;
-    pos one [dash quote dots star raised] -130;
-} kern;
+lookup letters { pos [A b] [dash quote dots star raised wide] 210; } letters;
+lookup signs { pos [dash quote dots star raised wide] [A b] 210; } signs;
+lookup digits { pos one [dash quote dots star raised] -130; } digits;
+feature kern { lookup letters; lookup signs; lookup digits; } kern;
 """
 
 
