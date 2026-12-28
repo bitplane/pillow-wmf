@@ -328,7 +328,7 @@ class _GlyphAxes:
 
     def __init__(self, strike):
         across, up = float(strike.horizontal * 16), float(strike.vertical * 16)
-        m11, m12, m21, m22 = (float(value) for value in strike.matrix)
+        m11, m12, m21, m22 = (float(value) for value in strike.matrix or (1, 0, 0, 1))
         # The 28.4 images of a design unit along the baseline and up the glyphs, and their lengths.
         self.along = float32(across * m11), float32(across * m12)
         self.up = float32(-up * m21), float32(-up * m22)
@@ -1176,17 +1176,17 @@ class VectorStrike(CodedGlyphs):
     def strokes(self, source):
         """The glyph's strokes in 28.4 device units from its cell origin on the baseline.
 
-        Points are held within the cell: no further right than the start of
-        its last pixel column, nor lower than a pixel above its bottom; the
-        cell reflects with the glyph. Italic moves a point right by half its
-        height above the bottom of the cell, in whole design units, and lets
-        it leave the cell on the right.
+        Points are held within the cell and its bold and italic overhang: no
+        further right than the start of the last pixel column, nor lower
+        than a pixel above the bottom; the cell reflects with the glyph.
+        Italic moves a point right by half its height above the bottom of
+        the cell, in whole design units.
         """
         font = self.font
         if self.matrix is not None:
             return self._turned_strokes(source)
         across, down = self.reflection or (1, 1)
-        right = (self.advance(source.width) - 1 + self.bold_offset) * 16 if across > 0 else -16
+        right = (self.advance(source.width) - 1) * 16 + sum(self._driver_overhang()) if across > 0 else -16
         below = font.pixel_height - font.ascent if down > 0 else font.ascent
         bottom = int(below * self.vertical * 16) - 16
 
@@ -1196,10 +1196,8 @@ class VectorStrike(CodedGlyphs):
             scale = self.stroke_scale if self.stroke_scale is not None else float32(self.horizontal)
             sx, sy = float32(scale * 16) * across, float32(float32(self.vertical) * 16) * down
             if self.italic:
-                horizontal = int(float32((x + (font.pixel_height - y) // 2) * sx))
-            else:
-                horizontal = min(int(float32(x * sx)), right)
-            return horizontal, min(int(float32((y - font.ascent) * sy)), bottom)
+                x += (font.pixel_height - y) // 2
+            return min(int(float32(x * sx)), right), min(int(float32((y - font.ascent) * sy)), bottom)
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
@@ -1228,9 +1226,10 @@ class VectorStrike(CodedGlyphs):
             corners = [
                 (u * along[0] + v * up[0], u * along[1] + v * up[1]) for u in (0, width) for v in (-above, below)
             ]
-            # Bold reaches past the cell along the glyph baseline.
-            right = int(max(x for x, _ in corners)) - 16 + 16 * self.bold_offset * (m11 > 0)
-            bottom = int(max(y for _, y in corners)) - 16 + 16 * self.bold_offset * (m12 > 0)
+            # Bold and italic reach past the cell along the glyph baseline.
+            overhang = sum(self._driver_overhang())
+            right = int(max(x for x, _ in corners)) - 16 + overhang * (m11 > 0)
+            bottom = int(max(y for _, y in corners)) - 16 + overhang * (m12 > 0)
 
         # The driver's single-precision matrix, times 16.
         across = self.stroke_scale if self.stroke_scale is not None else float32(self.horizontal)
@@ -1246,7 +1245,7 @@ class VectorStrike(CodedGlyphs):
             dy = int(float32(x * t12)) + int(float32(v * t22))
             if right is None:
                 return dx, dy
-            return (dx if self.italic and self.oriented is None else min(dx, right)), min(dy, bottom)
+            return min(dx, right), min(dy, bottom)
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
