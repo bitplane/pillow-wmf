@@ -5,6 +5,7 @@ that turn them.
 """
 
 from dataclasses import replace
+from itertools import product
 
 from vertical_text_cases import (
     BASELINE,
@@ -17,6 +18,7 @@ from vertical_text_cases import (
     RIGHT,
     SIDE,
     STROKED,
+    TURNS,
     UP,
     UPDATE,
     VECTOR,
@@ -24,6 +26,8 @@ from vertical_text_cases import (
     emf,
     wmf,
 )
+
+from pillow_wmf.constants import ETO_IGNORELANGUAGE
 
 BIDI_RASTER = "Pillow WMF Bidi Raster"
 HEBREW = {"charset": 177}
@@ -130,6 +134,30 @@ def _centred():
             yield replace(base, family=family, mode=mode, **page)
 
 
+def _thin():
+    """The paper of unsmoothed letters, on pages turned by a right angle, that are thinner than a pixel."""
+    letters = ("Pillow WMF Digits", "1"), ("Pillow WMF Turned Curves", "i")
+    for row, ((family, text), turn) in enumerate(product(letters, TURNS)):
+        base = Run(text=text, family=family, advances=(2,), rises=(-1,), window=WHOLE, mode=2, opaque=True)
+        for column in range(8):
+            at = (16 * column + (11 if turn == UP else 3), 24 * row + (16 if turn == UP else 6))
+            yield replace(base, world=WORLDS[turn], size=3 + column, at=at)
+
+
+def _unread():
+    """Runs with Hebrew letters that skip the language pack, level and upright, on a page stretched across."""
+    base = Run(
+        text="A\u05d0\u05d1", family=BIDI, window=(80, 150), options=ETO_IGNORELANGUAGE, opaque=True, font=HEBREW
+    )
+    for column, size in enumerate((9, 10, 11, 12)):
+        yield replace(
+            base,
+            size=size,
+            turn=UP if column % 2 else 0,
+            at=(3 + 32 * column + 10 * (column % 2), 124 if column % 2 else 112),
+        )
+
+
 def cases():
     lines = [replace(run, at=(4 + 64 * (n % 2), 70 + 11 * (n // 2))) for n, run in enumerate(_parts())]
     yield "text-spacing", wmf((*_slanted(), *lines))
@@ -137,3 +165,4 @@ def cases():
 
 def emf_cases():
     yield "emf-text-spacing", emf((*_boxed(), *_turned_parts(), *_centred()))
+    yield "emf-text-thin", emf((*_thin(), *_unread()))
