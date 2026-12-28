@@ -315,7 +315,9 @@ def _placed(path, ways, shifts, font, bounds, level, upright):
         if isinstance(part, Line):
             parts.append(Line(*((_fixed(x) - across, _fixed(y) - along) for x, y in part)))
         else:
-            stems = _hints(part.level, along) if level else (), _hints(part.upright, across) if upright else ()
+            # Windows forgets the stems that counter masks name when it moves the glyph to where it starts.
+            right, up = (0, 0) if isinstance(part, Counters) else shifts
+            stems = _hints(part.level, up) if level else (), _hints(part.upright, right) if upright else ()
             parts.append(type(part)(*stems))
     return placed(parts, ways, font.spare, tuple(zip(*bounds, strict=True)))
 
@@ -413,9 +415,9 @@ class StemHints:
             (across_way, *_), (along_way, *_) = ways
             lean = _fixed(slope) * samples
             # Of the box of a font that leans Windows takes two corners, so that it is narrow in letters that lean left.
+            # It doesn't move the box with a glyph on its side, whose stems can lose a pixel at an end by that.
             bounds = tuple(
-                (across_way.place(x - shifts[0]) + times(y - shifts[1], lean), along_way.place(y - shifts[1]))
-                for x, y in font.bounds(self._units_per_em)
+                (across_way.place(x) + times(y, lean), along_way.place(y)) for x, y in font.bounds(self._units_per_em)
             )
             together = _placed(pen.path, ways, shifts, font, bounds, level, upright)
         if leaning:
