@@ -1136,7 +1136,8 @@ class StyledFace:
 
     def __init__(self, font: FontFace, style: NamedStyle):
         self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
-        self.full_name, self.pitch_and_family = f"{font.family} {style.name}", font.pitch_and_family
+        self.full_name, self.family_alias = f"{font.family} {style.name}", ""
+        self.pitch_and_family = font.pitch_and_family
         self.truetype, self.member = font.truetype, style.member(font.names)
         self.bold_from = style.bold_from(font.truetype)
         self._font, self._number, self.style = font, style.number, style

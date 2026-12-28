@@ -2,7 +2,7 @@
 
 ``choices.json`` has for each request of ``named_fonts.requests()`` the name of the family that GDI selected, the width
 of its A at an em of 1000 pixels, which tells the font, and its weight and slant as GDI gives them. ``families.json`` has
-for each name the family that GDI+ finds by it, or null.
+for each name the family that GDI+ finds by it, or null, without the variable fonts.
 """
 
 import argparse
@@ -14,8 +14,8 @@ from ctypes import wintypes
 from pathlib import Path
 
 from emfplus_fonts import installed_fonts
-from named_fonts import EM, fonts, names, requests
-from windows_wmf_render import GdiplusError, bind, check, gdiplus_session, reference_surface
+from named_fonts import EM, FONTS, fonts, names, requests
+from windows_wmf_render import GdiplusError, bind, check, gdiplus_session, private_fonts, reference_surface
 
 
 def choices(gdi, dc):
@@ -65,10 +65,10 @@ def main():
         for number, data in enumerate(fonts()):
             files.append(Path(folder) / f"{number}.ttf")
             files[-1].write_bytes(data)
-        with installed_fonts(files), reference_surface(16, 16) as (gdi, dc, _):
+        with private_fonts(files), reference_surface(16, 16) as (gdi, dc, _):
             (output / "choices.json").write_text(json.dumps(choices(gdi, dc), separators=(",", ":")))
-            with gdiplus_session() as gdiplus:
-                (output / "families.json").write_text(json.dumps(families(gdiplus)))
+        with installed_fonts(files[: len(FONTS)]), gdiplus_session() as gdiplus:
+            (output / "families.json").write_text(json.dumps(families(gdiplus)))
 
 
 if __name__ == "__main__":
