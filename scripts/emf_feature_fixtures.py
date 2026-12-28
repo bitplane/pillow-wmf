@@ -1922,11 +1922,11 @@ def postscript_columns(d):
     italic = {"italic": 1}
     cells = (
         (0, 0, 12, 3, "abcdeg", level, {}, columns),
-        (72, 0, 13, 4, "acdh", level, {}, columns),
-        (0, 14, 14, 3, "abcd", across, {}, columns),
-        (62, 14, 15, 4, "acdh", back, {}, columns),
+        (72, 0, 13, 4, "acbh", level, {}, columns),
+        (0, 14, 14, 3, "abce", across, {}, columns),
+        (62, 14, 15, 4, "aceh", back, {}, columns),
         (0, 46, 16, 3, "bcg", falling, {}, columns),
-        (40, 44, 17, 4, "adh", rising, {}, columns),
+        (40, 44, 17, 4, "abh", rising, {}, columns),
         (78, 50, 18, 3, "g", rising, italic, columns),
         (104, 38, 19, 4, "c", level, italic, columns),
         (0, 126, 20, 3, "ab", up, {}, columns),
