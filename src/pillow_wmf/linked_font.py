@@ -24,12 +24,10 @@ def linked_height(cell, em):
 def link_request(request, face, link, cell, em, *, named=True):
     """The request that realizes ``link`` for text in ``face``, whose cell and em are so high in logical units.
 
-    One that isn't ``named`` stands in for the font that Windows links. The cell of that is about as high as its em,
-    which a stand-in's need not be, so its em gets the height.
+    One that isn't ``named`` stands in for the font that Windows links. The cell of that is about as high as its em, so
+    its letters are about as large as those of ``face``. A stand-in's cell can be much higher, so it gets the em itself.
     """
-    height, width = linked_height(cell, em), 0
-    if not named:
-        height = -max(1, height)
+    height, width = linked_height(cell, em) if named else -em, 0
     if not link.outline:
         return replace(request, height=height, width=0)
     if link.average_width > 0 and face.average_width > 0:
