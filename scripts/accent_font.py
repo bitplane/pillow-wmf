@@ -9,7 +9,8 @@ down: the pixels that they cover tell where the comb is.
 
 The fonts turn their instructions off at 18 pixels to the em. ``accent-whole``
 asks for whole pixels to the em in ``head``, ``accent-native`` to have its
-instructions move points across in ClearType too, as newer fonts do. The
+instructions move points across in ClearType too, as newer fonts do. In
+``accent-loose`` no outline begins at its side bearing, and small ones ask not to be fitted in ClearType. The
 geometry and programs are original and dedicated to the public domain under
 CC0 1.0.
 """
@@ -18,10 +19,12 @@ from io import BytesIO
 from pathlib import Path
 
 FAMILY = "Pillow WMF Accent"
-WHOLE_FAMILY, NATIVE_FAMILY = f"{FAMILY} Whole", f"{FAMILY} Native"
+WHOLE_FAMILY, NATIVE_FAMILY, LOOSE_FAMILY = (f"{FAMILY} {name}" for name in ("Whole", "Native", "Loose"))
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/accent.ttf"
-WHOLE_PATH, NATIVE_PATH = (FONT_PATH.with_name(f"accent-{name}.ttf") for name in ("whole", "native"))
-FONTS = {FONT_PATH: FAMILY, WHOLE_PATH: WHOLE_FAMILY, NATIVE_PATH: NATIVE_FAMILY}
+WHOLE_PATH, NATIVE_PATH, LOOSE_PATH = (
+    FONT_PATH.with_name(f"accent-{name}.ttf") for name in ("whole", "native", "loose")
+)
+FONTS = {FONT_PATH: FAMILY, WHOLE_PATH: WHOLE_FAMILY, NATIVE_PATH: NATIVE_FAMILY, LOOSE_PATH: LOOSE_FAMILY}
 # Component flags.
 ROUND, METRICS, SCALED, UNSCALED = 0x4, 0x200, 0x800, 0x1000
 # Left, right, bottom and top in units. The first corner of the comb, its left bottom, is its origin.
@@ -34,6 +37,8 @@ FAR = 850
 # The size of a smaller comb, whose edges are not between two samples of smoothed text.
 SMALL = 0.81
 OFF = 18
+# Up to this size the loose font asks not to be fitted in ClearType.
+UNFITTED = 16
 # A program that does nothing: a font program makes it one with instructions.
 FONT_PROGRAM = "PUSH[] 0 FDEF[] ENDF[]"
 PRE_PROGRAM = f"SVTCA[0] MPPEM[] PUSH[] {OFF} EQ[] IF[] PUSH[] 1 1 INSTCTRL[] EIF[]"
@@ -124,6 +129,8 @@ KINDS = {
 }
 FIRST = 0x21
 LETTERS = {kind: "".join(chr(FIRST + 4 * row + number) for number in range(4)) for row, kind in enumerate(KINDS)}
+# The bar and the comb by themselves, in the loose font.
+SIMPLE = {"}": "bar", "~": "comb"}
 ADVANCE = 500
 # An average character 8 or 9 pixels wide makes an em of 17.4 or 19.6 pixels.
 AVERAGE = 460
@@ -198,13 +205,20 @@ def font_bytes(family=FAMILY):
     names = [*simple, *INNER, *letters]
     builder = FontBuilder(1000, isTTF=True)
     builder.setupGlyphOrder(names)
-    characters = zip("".join(LETTERS.values()), letters, strict=True)
-    builder.setupCharacterMap({32: "space"} | {ord(character): name for character, name in characters})
+    characters = dict(zip("".join(LETTERS.values()), letters, strict=True))
+    if family == LOOSE_FAMILY:
+        characters |= SIMPLE
+    builder.setupCharacterMap({32: "space"} | {ord(character): name for character, name in characters.items()})
     builder.setupGlyf(simple | {name: _composite(*parts) for name, parts in (INNER | letters).items()})
     # The left bearing is the ink's start, so that no phantom point moves a glyph. That of a letter with the metrics of
-    # its bar is another, by 0.3 pixels, which would move the letter if it did not take the bar's.
+    # its bar is another, by 0.3 pixels, which would move the letter if it did not take the bar's. In the loose font all
+    # are others.
     metrics = {
-        name: (ADVANCE, getattr(builder.font["glyf"][name], "xMin", 0) + 15 * name.startswith("metrics"))
+        name: (
+            ADVANCE,
+            getattr(builder.font["glyf"][name], "xMin", 0)
+            + 15 * (name.startswith("metrics") or family == LOOSE_FAMILY),
+        )
         for name in names
     }
     builder.setupHorizontalMetrics(metrics)
@@ -239,6 +253,9 @@ def font_bytes(family=FAMILY):
     for tag, text in (("fpgm", FONT_PROGRAM), ("prep", NATIVE_PROGRAM if family == NATIVE_FAMILY else PRE_PROGRAM)):
         font[tag] = newTable(tag)
         font[tag].program = _assembled(text)
+    if family == LOOSE_FAMILY:
+        font["gasp"] = newTable("gasp")
+        font["gasp"].version, font["gasp"].gaspRange = 1, {UNFITTED: 0x0A, 0xFFFF: 0x0F}
     maxp = font["maxp"]
     maxp.maxFunctionDefs, maxp.maxStackElements, maxp.maxZones = 1, 16, 2
     maxp.maxStorage = maxp.maxTwilightPoints = maxp.maxInstructionDefs = 0

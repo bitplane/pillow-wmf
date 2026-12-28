@@ -9,7 +9,6 @@ from fontTools.ttLib import TTFont
 
 from pillow_wmf import BitmapFontFace, FontCollection, FontFace, RasterContext
 from pillow_wmf.binary import FormatError
-from pillow_wmf.font_queries import answering
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.system_fonts import SystemFontCollection
@@ -102,15 +101,11 @@ def test_vector_fonts_without_a_size_are_refused(damage):
         BitmapFontFace.from_bytes(VECTOR.replace(resource, damaged))
 
 
-def test_instructions_that_ask_for_the_rasterizer_beside_a_short_maxp():
+def test_instructions_run_beside_a_short_maxp():
     """FreeType draws the glyphs of a TrueType font whose maxp has no limits for instructions."""
-    data = next(
-        path.read_bytes()
-        for path in sorted(FONTS.glob("*.ttf"))
-        if FontFace.from_path(path).hinted and answering(path.read_bytes(), stretched=False)
-    )
+    data = next(path.read_bytes() for path in sorted(FONTS.glob("*.ttf")) if FontFace.from_path(path).hinted)
     face = FontFace(patched(shortened(data, b"maxp", 6), b"maxp", 0, b"\0\0\x50\0"))
-    assert face.answered(stretched=False) is None
+    assert face.instructions is not None
     draw(FontCollection([face]), face.family)
 
 

@@ -9,7 +9,7 @@ from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.face_metrics import ScaledWidths
-from pillow_wmf.font_queries import GETINFO, REPLACEMENT, answering, replaced
+from pillow_wmf.font_queries import DECISION, SCANCTRL, replaced
 from pillow_wmf.glyph import cleartype_end, cleartype_start
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.outline_scan import scan_outline
@@ -188,14 +188,13 @@ def test_fonts_turn_their_instructions_off_when_stretched():
             assert [font.glyph(character, 1 << 16).advance for character in "Hmu"] == widths
 
 
-def test_numbers_like_getinfo_stay_in_programs():
-    # PUSHB[2], NPUSHB, PUSHW[1] and NPUSHW with 0x88 as data, and one GETINFO after each.
-    parts = b"\xb1\x88\x88", b"\x40\x03\x88\x88\x88", b"\xb8\x88\x88", b"\x41\x01\x88\x88"
-    program = b"".join(part + b"\x88" for part in parts)
-    others = {GETINFO: REPLACEMENT}
-    assert replaced(program, others) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
+def test_numbers_like_opcodes_stay_in_programs():
+    # PUSHB[2], NPUSHB, PUSHW[1] and NPUSHW with 0x85 as data, and one SCANCTRL after each.
+    parts = b"\xb1\x85\x85", b"\x40\x03\x85\x85\x85", b"\xb8\x85\x85", b"\x41\x01\x85\x85"
+    program = b"".join(part + b"\x85" for part in parts)
+    others = {SCANCTRL: DECISION}
+    assert replaced(program, others) == b"".join(part + bytes([DECISION]) for part in parts)
     assert replaced(b"\x40", others) == b"\x40"
-    assert answering((ROOT / "test/fonts/layout.ttf").read_bytes(), stretched=True) is None
 
 
 @pytest.mark.parametrize("em", [11, 13, 16])
