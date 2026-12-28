@@ -1,6 +1,6 @@
 """Print spool files of Windows 95 and 98, which name an EMF file for each page.
 
-They are made here as the format was described, for want of a real one.
+They are made here, in the bytes that Windows 95 and 98 were seen to write.
 """
 
 import os
@@ -21,7 +21,7 @@ from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.plugin import EmfImageFile, WmfImageFile
 from pillow_wmf.signatures import SPOOL_LIST_KINDS, is_spool_list, is_wrapper
 
-HEADER = bytes(range(0xA0, 0xA8))
+HEADER = b"\x1a\x1b\x1bSpool"
 TEMP = "C:\\WINDOWS\\TEMP\\"
 NAMES = "~EMF0A31.TMP", "~EMF0A32.TMP", "~EMF1105.TMP"
 
@@ -32,14 +32,16 @@ def record(kind, data=b"", reserved=2):
 
 def page(number, *paths):
     files = [record(b"FTM", path if isinstance(path, bytes) else path.encode("cp1252") + b"\0") for path in paths]
-    return record(b"STP", pack("<H", number)) + b"".join(files) + record(b"ENP")
+    return record(b"STP", pack("<HHI", number, 2, 0)) + b"".join(files) + record(b"ENP")
 
 
 LAST = record(b"END")
 
 
 def listed(*pages, header=HEADER, end=LAST):
-    start = record(b"\5\0\0", bytes(148)) + record(b"STD", b"A document\0")
+    # Of the document, two offsets from the start of the record: of its name and of what follows that, here the end.
+    title = b"A document\0"
+    start = record(b"\5\0\0", bytes(212)) + record(b"STD", pack("<II", 16, 16 + len(title)) + title)
     return header + start + b"".join(pages) + end
 
 
