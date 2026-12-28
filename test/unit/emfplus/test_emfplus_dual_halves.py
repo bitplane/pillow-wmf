@@ -37,7 +37,7 @@ from pillow_wmf.emfplus.constants import (
     UnitType,
     WrapMode,
 )
-from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.dual import Fallback
 from pillow_wmf.emfplus.dual_metafiles import DualMetafile
 from pillow_wmf.emfplus.encodings import ClipRects
@@ -297,6 +297,23 @@ def test_a_damaged_metafile_is_an_omission(at):
     made = dual(emf.Metafile.from_bytes(bytes(data)), omissions=omissions)
     assert len(omissions) == 1
     assert any(comment_data(record) is None for record in made.records[1:-1])
+
+
+@pytest.mark.parametrize(
+    "empty",
+    (
+        DrawString(RED, 0xFFFFFFFF, (0, 0, 90, 90), "", font=0, color_brush=True),
+        FillRects(RED, (), color_brush=True),
+    ),
+    ids=lambda record: record.kind.name,
+)
+def test_a_drawing_of_nothing_is_no_omission(empty):
+    writer = Writer()
+    writer.add(empty, FillRects(RED, ((0, 0, 20, 20),), color_brush=True))
+    file = writer.metafile(bounds=(0, 0, 159, 159), frame=WHOLE["frame"], device=WHOLE["device"])
+    omissions = []
+    assert dual(file, omissions=omissions) == dual(file)
+    assert not omissions
 
 
 def test_a_metafile_without_equal_records_is_the_only_one_with_pixels(monkeypatch):
