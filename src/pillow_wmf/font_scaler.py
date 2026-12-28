@@ -73,11 +73,16 @@ def _length(x, y) -> int:
     return max(x, y) + (min(x, y) * SMALLER_PART + 0x8000 >> 16)
 
 
-def lines_per_em(matrix, units_per_em, samples=1, *, plus=False) -> float:
-    """The samples that an em takes by a ``matrix`` as in ``OutlineFont``, so many a pixel, as Windows measures them:
-    along its longer side, or in GDI+ (``plus``) its shorter one."""
+def em_sides(matrix, units_per_em, samples=1) -> tuple[int, int]:
+    """The samples that an em takes along its line and up by a ``matrix`` as in ``OutlineFont``, so many a pixel, in
+    16.16 as Windows measures them."""
     a, b, c, d = (samples * fix(value) * units_per_em for value in matrix)
-    return (min if plus else max)(_length(a, c), _length(b, d)) / 0x10000
+    return _length(a, c), _length(b, d)
+
+
+def lines_per_em(matrix, units_per_em, samples=1, *, plus=False) -> float:
+    """The samples of the longer of ``em_sides``, or in GDI+ (``plus``) of the shorter."""
+    return (min if plus else max)(em_sides(matrix, units_per_em, samples)) / 0x10000
 
 
 def stem_scales(matrix, units_per_em, *, plus=False, fitted=True) -> tuple[float, float]:

@@ -376,6 +376,7 @@ class StemHints:
         slope=0,
         emf_plus=False,
         large_bold=False,
+        on_side=False,
     ) -> PlainOutline:
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
         pixels a unit. One without hints, or with ones that cannot be read, is as it was.
@@ -384,8 +385,8 @@ class StemHints:
         ``corner`` is the point of a glyph on its side that lies where the glyph starts. Without ``level`` or
         ``upright`` stems, those stay. Points of ``leaning`` letters go to whole 16.16 units, before the slant, which is
         ``slope`` pixels across for each unit up. In GDI+'s
-        text, a unit takes ``across`` samples, and ``large_bold`` letters are
-        those that it emboldens by a way of their own.
+        text, ``across`` and ``down`` are samples, ``large_bold`` letters are those that it emboldens by a way of their
+        own, and those ``on_side`` have their level stems across the pixels.
         """
         try:
             with reading_font():
@@ -393,24 +394,24 @@ class StemHints:
         except FormatError:
             return outline
         samples = GRAY_SAMPLES if smoothed else 1
-        sideways = 1 if emf_plus else samples
-        # GDI+ rounds the size of a sample, and GDI that of a pixel.
-        scales = (
-            (_fixed(across), _fixed(down * samples))
-            if emf_plus
-            else (_fixed(across) * sideways, _fixed(down) * samples)
-        )
+        # GDI+ rounds the size of a sample, and GDI that of a pixel. GDI+ doesn't count the samples across.
+        counts = (1, samples) if emf_plus else (samples, samples)
+        scales = tuple(_fixed(scale) * (1 if emf_plus else samples) for scale in (across, down))
         if not all(scales):
             return outline
         if lines < LEAST_LINES:
             return outline
         spread = SPREAD_LINES[0] < lines <= SPREAD_LINES[1] and not pen.masked
-        ways = _ways(font, *scales, tuple((count, emf_plus, smoothed, large_bold) for count in (sideways, samples)))
+        ways = _ways(
+            font,
+            *scales,
+            tuple((count, emf_plus, smoothed, large_bold) for count in (counts[::-1] if on_side else counts)),
+        )
         shifts = tuple(map(_fixed, corner))
         together = None
         if font.together:
             (across_way, *_), (along_way, *_) = ways
-            lean = _fixed(slope) * sideways
+            lean = _fixed(slope) * samples
             # Of the box of a font that leans Windows takes two corners, so that it is narrow in letters that lean left.
             bounds = tuple(
                 (across_way.place(x - shifts[0]) + times(y - shifts[1], lean), along_way.place(y - shifts[1]))
