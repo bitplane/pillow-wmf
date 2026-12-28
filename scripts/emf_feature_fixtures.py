@@ -1912,6 +1912,54 @@ def postscript_sideways(d):
         _hinted_cells(d, family, [(x, y, em, quality, letters, *style)])
 
 
+def postscript_columns(d):
+    """Letters on their side whose stems are placed together or one by one, in sheared text: across the line, along it,
+    turned, mirrored and slanted, smoothed or not; and upright ones that are slanted along a rising line."""
+    across, back = (1.0, 0.0, 0.3, 1.0), (1.0, 0.0, -0.3, 1.0)
+    rising, falling = (1.0, -0.25, 0.0, 1.0), (1.0, 0.25, 0.0, 1.0)
+    level, up, down = (1.0, 0.0, 0.0, 1.0), (0.0, -1.0, 1.0, 0.3), (0.0, 1.0, -1.0, 0.3)
+    columns, sideways, upright = "@Pillow WMF Columns", "@Pillow WMF Sideways", "Pillow WMF Columns"
+    italic = {"italic": 1}
+    cells = (
+        (0, 0, 12, 3, "abcdeg", level, {}, columns),
+        (72, 0, 13, 4, "acdh", level, {}, columns),
+        (0, 14, 14, 3, "abcd", across, {}, columns),
+        (62, 14, 15, 4, "acdh", back, {}, columns),
+        (0, 46, 16, 3, "bcg", falling, {}, columns),
+        (40, 44, 17, 4, "adh", rising, {}, columns),
+        (78, 50, 18, 3, "g", rising, italic, columns),
+        (104, 38, 19, 4, "c", level, italic, columns),
+        (0, 126, 20, 3, "ab", up, {}, columns),
+        (126, 62, 21, 3, "cg", down, {}, columns),
+        (30, 76, 11, 3, "abcg", (1.0, 0.0, 0.2, 1.3), {}, columns),
+        (30, 92, 14, 3, "DHLR", across, {}, sideways),
+        (30, 108, 17, 4, "DHR", back, {}, sideways),
+        (74, 110, 15, 3, "HLd", rising, {}, sideways),
+        (82, 76, 10, 3, "bc", falling, italic, upright),
+    )
+    for *cell, family in cells:
+        if family[0] == "@":
+            cell[4] = "".join(chr(ord(letter) + 0x4E00) for letter in cell[4])
+        _hinted_cells(d, family, [cell])
+
+
+def postscript_overshoots(d):
+    """Round letters at the sizes from which their overshoots show, where the zones are no pixel high, smoothed or not;
+    and slanted ones along a rising line."""
+    level, rising, falling = (1.0, 0.0, 0.0, 1.0), (1.0, -0.25, 0.0, 1.0), (1.0, 0.25, 0.0, 1.0)
+    cells = (
+        (0, -9, 37, 3, "ot", level, {}),
+        (44, -10, 40, 3, "o", level, {}),
+        (80, -8, 39, 4, "d", level, {}),
+        (0, 20, 42, 4, "od", level, {}),
+        (50, 14, 69, 4, "o", level, {}),
+        (0, 70, 41, 3, "gz", level, {}),
+        (50, 80, 17, 3, "mI", falling, {"italic": 1}),
+        (88, 96, 18, 4, "mI", rising, {"italic": 1}),
+    )
+    _hinted_cells(d, "Pillow WMF Hinted", cells)
+
+
 def postscript_paper(d):
     """The paper behind PostScript letters in slanted lines, which ends where their ink does, upright letters in
     simulated italic that are cut at the font's box, and smoothed ones too small to cover a pixel."""
@@ -4857,6 +4905,8 @@ FEATURES = (
     ("postscript-cells", postscript_cells, (128,)),
     ("postscript-hints", postscript_hints, (128,)),
     ("postscript-strokes", postscript_strokes, (128,)),
+    ("postscript-columns", postscript_columns, (128,)),
+    ("postscript-overshoots", postscript_overshoots, (128,)),
     ("postscript-counters", postscript_counters, (128,)),
     ("postscript-flex", postscript_flex, (128,)),
     ("postscript-forced-bold", postscript_forced_bold, (128,)),
