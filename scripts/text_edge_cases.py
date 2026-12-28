@@ -73,6 +73,25 @@ HYPHENS = (
         for em in (8, 9, 11, 12, 13, 14, 15, 16)
     ),
 )
+# Given advances that lay letters elsewhere than their widths do, with ink that starts before the letter.
+ADVANCES = (
+    (16, 12, "Device Metrics", 15, 750, "AB", 3, 400, 1, (0, 0), (0, -3)),
+    (16, 18, "Samples", 16, 3300, "ST", 3, 400, 0, (0, 0), (-1, -3)),
+    (12, 12, "Device Metrics", 14, 750, "AB", 3, 700, 1, (0, 0), (0, 7)),
+    (16, 12, "Samples", 15, 1950, "ST", 4, 400, 0, (0, 0), (-1, -3)),
+    (12, 16, "Legacy", 12, 1950, "ABA", 3, 400, 1, (0, 0), (0, 3, 1)),
+    (16, 16, "Encoding", 16, 450, "AB", 3, 400, 1, (0, 0), (-1, 16)),
+    (12, 18, "Samples Moved", 12, 2100, "QR", 3, 400, 0, (0, 0), (-3, -3)),
+    (16, 12, "Signs", 14, 450, "1\u2013", 3, 700, 1, (0, 0), (-1, 2)),
+    (16, 16, "Samples", 10, 750, "QR", 3, 400, 0, (0, 0), (1, -3)),
+    (16, 12, "Samples", 9, 150, "QR", 3, 400, 0, (0, 0), (9, -1)),
+    (12, 16, "Signs", 15, 150, "1\u2013", 3, 400, 1, (0, 0), (-1, 18)),
+    (16, 18, "Samples Moved", 9, 3300, "QR", 4, 400, 0, (0, 0), (4, -3)),
+    (14, 12, "Encoding", 13, 300, "ABA", 3, 700, 1, (0, 0), (0, -1, 6)),
+    (14, 16, "Encoding", 15, 300, "AB", 3, 400, 1, (0, 0), (1, 1)),
+    (16, 12, "Samples Moved", 17, 1950, "ST", 3, 400, 0, (0, 0), (-1, 1)),
+    (14, 12, "Samples Moved", 14, 1500, "ABA", 4, 400, 1, (0, 0), (0, -3, -3)),
+)
 
 
 def emf_cases():
@@ -82,3 +101,4 @@ def emf_cases():
     yield "emf-text-sideways-starts", sign_item_cases.sheet(SIDEWAYS)
     yield "emf-text-marks-on-spaces", sign_item_cases.sheet(MARKS)
     yield "emf-text-soft-hyphens", sign_item_cases.sheet(HYPHENS)
+    yield "emf-text-ink-before-advances", sign_item_cases.sheet(ADVANCES)

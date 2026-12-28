@@ -380,7 +380,7 @@ def _drawn_reach(font, run, letters, explicit):
                 (own, i, own.slanted_ink(i) or own.ink(i), own.outline_ink(i)) for own, i in letters
             )
         ]
-    right = max(_run_reach(run), *map(add, lengths, ends))
+    right = max(0, _run_reach(run), *map(add, lengths, ends))
     if not explicit and not sampled:
         return 0, right
     left = _earliest_ink(letters, lengths) if starts is None else min(0, *map(add, lengths, starts))
