@@ -20,7 +20,7 @@ from PIL import Image
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids
-from ..embolden import bold_box, bold_repeats, is_repeated, repeated, thicken
+from ..embolden import bold_box, bold_repeats, is_repeated, repeated, smeared, thicken
 from ..font import FontFace
 from ..font_scaler import LEAST_LINES, OBLIQUE, em_scaler, em_sides, fix, fix_div, fix_mul, hypotenuse, lines_per_em
 from ..font_tables import StandardStems
@@ -213,6 +213,8 @@ class GlyphSource(OutlineFont):
     whole: bool = False
     # Whether the glyphs stand upright in vertical text. A simulated italic slants them along it then.
     upright: bool = False
+    # Whether ClearType's glyphs are stretched to their widths without smoothing.
+    compatible: bool = False
     # The widths of a PostScript font's upright stems, by glyph.
     standard_stems: StandardStems | None = None
     stem_hints: StemHints | None = None
@@ -260,8 +262,13 @@ class GlyphSource(OutlineFont):
         """
         xx, xy, _, yy = self.em
         smoothed = self.smoothing is not Smoothing.NONE
-        kind = Kind(cleartype=smoothed, rotated=bool(xx and xy), vertical=smoothed and not (xx or yy))
-        return self.instructions.fitted(index, (max(1, width), max(1, height)), kind, grids)
+        kind = Kind(
+            cleartype=smoothed,
+            compatible=self.compatible,
+            rotated=bool(xx and xy),
+            vertical=smoothed and not (xx or yy),
+        )
+        return self.instructions.fitted(index, (max(1, width), max(1, height)), kind, grids, bold=self.embolden)
 
     def _offset_grids(self, turn) -> tuple[int, int]:
         # However the letters are turned, their parts go where they do in level text.
@@ -281,21 +288,23 @@ class GlyphSource(OutlineFont):
         return em_scaler(self._leaned(), self.units_per_em, fitted=self.fitted, whole=self.whole)
 
     def _smeared(self) -> bool:
-        """Up to 50 pixels per em, bold repeats the bitmap, but not in the gray text of TrueType outlines."""
+        """Whether bold widens the bitmap and not the outline, as it does up to 50 pixels per em.
+
+        That of TrueType outlines has to be unsmoothed, or level and in ClearType.
+        """
         if self.postscript:
             along, up = self._sides
             return self.embolden and is_repeated(along, self.smoothing.across) and max(along, up) < LARGE << 16
-        return self.embolden and 0 < self.pixels <= 50 and self.smoothing is not Smoothing.GRAY
-
-    def _widens(self) -> bool:
-        """Whether letters are made bolder to their right on the device, by parts of a pixel, however they are turned."""
-        return self.postscript and self.smoothing is not Smoothing.NONE
+        level = self.smoothing is Smoothing.CLEAR_TYPE and _level(self.em)
+        return self.embolden and 0 < self.pixels <= 50 and (level or self.smoothing is Smoothing.NONE)
 
     def _widening(self, index: int) -> int:
-        """How many samples in all the rows of a pixel are added to the right edges of a glyph."""
-        if not self._widens():
-            return 0
+        """How many samples in all the rows of a pixel are added to the right edges of a glyph on the device."""
         smoothing, pixels = self.smoothing, self._pixels_up()
+        if smoothing is Smoothing.NONE:
+            return 0
+        if not self.postscript:
+            return smoothing.across if self._smeared() else 0
         samples = smoothing.across * smoothing.down
         if self._smeared():
             return bold_repeats(self._sides[0], smoothing.across, smoothing.down)
@@ -356,8 +365,8 @@ class GlyphSource(OutlineFont):
         """
         # A simulated italic counts as turned too, but not that of ordinary letters.
         em = self._leaned() if self.upright else self.em
-        smeared = self._smeared() and _level(em)
-        contours = self._sample_contours(index, SIXTHS, 1, bold=self.embolden and not smeared)
+        copied = self._smeared() and _level(em)
+        contours = self._sample_contours(index, SIXTHS, 1, bold=self.embolden and not copied)
         if not contours:
             return []
         (left, right), (top, bottom) = _extent(contours)
@@ -369,7 +378,7 @@ class GlyphSource(OutlineFont):
             for column, row in self._covered(index, contours):
                 rows[row].append(column)
             return [(min(columns), max(columns), -row - 1, -row) for row, columns in sorted(rows.items())]
-        return [(left, max(right, left + 1) + SIXTHS * smeared, bottom, max(top, bottom + 1))]
+        return [(left, max(right, left + 1) + SIXTHS * copied, bottom, max(top, bottom + 1))]
 
     def mask(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
         """A glyph at a position within its pixel, counted in the steps of the smoothing."""
@@ -578,7 +587,11 @@ class GlyphSource(OutlineFont):
                 covered = self._covered(index, contours)
             mask = pixel_mask(covered, index, max_pixels)
             if mask.pixels and (widening := self._widening(index)):
-                mask = _widened(mask, self.smoothing.down, widening)
+                if not self.postscript and self.pixels < 25 and mask.size[1] < 49:
+                    samples = smeared(Image.frombytes("L", mask.size, mask.pixels))
+                    mask = replace(mask, size=samples.size, pixels=samples.tobytes())
+                else:
+                    mask = _widened(mask, self.smoothing.down, widening)
             self._samples.store(index, mask)
         return mask
 
@@ -589,10 +602,10 @@ class GlyphSource(OutlineFont):
             return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         (left, top), samples = mask.bearing, Image.frombytes("L", mask.size, mask.pixels)
         left, top = left + across, top + down
-        if self._smeared() and not self._widens():
+        if smoothing is Smoothing.NONE and self._smeared():
             # It does so for a pixel along the baseline, or to the right if the outline is PostScript.
             xx, xy, _, _ = (1, 0, 0, 0) if self.postscript else self.em
-            reach = sign(xx) * smoothing.across, -sign(xy) * smoothing.down
+            reach = sign(xx), -sign(xy)
             samples, left, top = repeated(samples, *reach), left + min(0, reach[0]), top + min(0, reach[1])
         if smoothing is not Smoothing.NONE:
             return _reduced(samples, left, top, smoothing, index)
@@ -664,8 +677,8 @@ class CompatibleMeasures:
 
     face: FontFace
     source: GlyphSource
-    # The same glyphs with the slant of a simulated italic, which changes their ink alone.
-    slanted: GlyphSource
+    # The glyphs whose ink counts: always those of ClearType, with the slant of a simulated italic.
+    drawn: GlyphSource
     # Whole pixels per em where the font's tables can have advances for them, else 0.
     tabled: int
     # How much of the em, along the baseline, lies between pixels side by side and above each other.
@@ -692,11 +705,17 @@ class CompatibleMeasures:
         if all(em):
             return None
         smoothing = Smoothing.CLEAR_TYPE if natural else Smoothing.NONE
-        source = slanted = GlyphSource.create(face, em, whole, smoothing=smoothing, embolden=embolden)
-        if oblique:
-            slanted = GlyphSource.create(
-                face, em, whole, smoothing=smoothing, embolden=embolden, oblique=True, upright=upright
-            )
+        source = GlyphSource.create(face, em, whole, smoothing=smoothing, embolden=embolden)
+        inked = GlyphSource.create(
+            face,
+            em,
+            whole,
+            smoothing=Smoothing.CLEAR_TYPE,
+            embolden=embolden,
+            oblique=oblique,
+            upright=oblique and upright,
+            compatible=not natural,
+        )
         xx, xy, yx, yy = (float32(value / 65536) for value in em)
         determinant = float32(float32(yy * xx) - float32(xy * yx))
         across = up = 0.0
@@ -707,7 +726,7 @@ class CompatibleMeasures:
         if face.variable and (drawn or face.truetype and not embolden):
             # Exact halves are rounded up in a varied glyph's width.
             tabled = False
-        return cls(face, source, slanted, whole if tabled else 0, across, up)
+        return cls(face, source, inked, whole if tabled else 0, across, up)
 
     def advance(self, index: int) -> int:
         source = self.source
@@ -752,7 +771,7 @@ class CompatibleMeasures:
             return 0, 0
         ends = [
             float32(float32(up * y) + float32(float32(x * float32(1 / SIXTHS)) * across))
-            for left, right, bottom, top in self.slanted.extents(index)
+            for left, right, bottom, top in self.drawn.extents(index)
             for x in (left, right)
             for y in (bottom, top)
         ]
