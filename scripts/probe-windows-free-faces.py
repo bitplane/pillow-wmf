@@ -21,7 +21,7 @@ from windows_wmf_render import bind, private_fonts, reference_surface
 ERROR = 0xFFFFFFFF
 
 
-def draw(module, native, output):
+def draw(module, native, output, sums):
     gdi, dc, bits = native
     integer, pointer, dword, uint = ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, wintypes.UINT
     create = bind(gdi, "CreateFontW", pointer, *(integer,) * 5, *(dword,) * 8, ctypes.c_wchar_p)
@@ -35,7 +35,7 @@ def draw(module, native, output):
     bind(gdi, "SetTextAlign", uint, pointer, uint)(dc, 24)
     bind(gdi, "SetBkMode", integer, pointer, integer)(dc, 1)
     width, height = module.SIZE
-    faces = []
+    faces, others = [], set()
     with zipfile.ZipFile(output / "cells.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for number, (name, em, quality, *kind) in enumerate(module.cells()):
             ctypes.memset(bits, 255, width * height * 4)
@@ -49,6 +49,8 @@ def draw(module, native, output):
                 data = ctypes.create_string_buffer(size)
                 font_data(dc, 0, 0, data, size)
                 digest = hashlib.sha256(data.raw).hexdigest()
+            if digest != sums[name]:
+                others.add(name)
             letters = module.LETTERS[kind[0]] if kind else module.LETTERS
             widths = (integer * len(letters))()
             advance(dc, ord(letters[0]), ord(letters[-1]), widths)
@@ -63,6 +65,8 @@ def draw(module, native, output):
             Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX").save(stream, "PNG")
             archive.writestr(f"{number}.png", stream.getvalue())
     (output / "faces.json").write_text(json.dumps(faces))
+    if others:
+        raise RuntimeError(f"Windows chose other files for {sorted(others)}")
 
 
 def main():
@@ -80,7 +84,7 @@ def main():
             sums[name] = hashlib.sha256(data).hexdigest()
         (output / "fonts.json").write_text(json.dumps(sums))
         with private_fonts((), refusable=files), reference_surface(*module.SIZE) as native:
-            draw(module, native, output)
+            draw(module, native, output, sums)
 
 
 if __name__ == "__main__":
