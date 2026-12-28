@@ -199,7 +199,7 @@ class TransformedFont(OutlineFont):
     whole_pixels: bool = False
     # Whether text along the rows has the widths of text without smoothing.
     compatible_widths: bool = False
-    # What fits the glyphs, for a face with instructions.
+    # What fits the glyphs, for a TrueType face.
     instructions: FontPrograms | None = field(default=None, repr=False, compare=False)
     _frame: object = field(default=None, repr=False)
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)

@@ -22,15 +22,6 @@ from .outline_scan import (
 from .postscript_scan import ScanRules
 
 
-def _mirror(stage, parts, scale, offsets) -> None:
-    """Put the points of mirrored parts where ``mirrored_place`` has them."""
-    for number, (part, points) in parts.items():
-        if part.mirrored:
-            left = offsets[number][2]
-            places = (part.mirrored_place(*scale.scale(*point)) + left for point in points)
-            stage[number] = [(x, y, on) for x, (_, y, on) in zip(places, stage[number], strict=True)]
-
-
 @dataclass
 class OutlineFont:
     """A face's outlines through a matrix from notional units to the device, and the scan of them.
@@ -194,10 +185,8 @@ class OutlineFont:
             if scale is None or not outline.n_contours:
                 return index, []
             offsets = self._component_offsets(index, scale)
-            raw, parts = design_contours(self._ft_face(), index, self.composites, offsets, 64 if arcs else self.pieces)
+            raw = design_contours(self._ft_face(), index, self.composites, offsets, 64 if arcs else self.pieces)
         stage = offset_contours(raw, scale, offsets)
-        if scale.fitted and not arcs:
-            _mirror(stage, parts, scale, offsets)
         if not arcs:
             stage = self._instructed(index, scale, stage)
         if bold is None:

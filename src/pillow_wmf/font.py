@@ -222,14 +222,13 @@ class FontFace:
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
             self.composites = self.standard_stems = self.stem_hints = None
-            # The instructions of TrueType outlines; None without any.
+            # What scales TrueType outlines and runs their instructions, if they have any.
             self.instructions = None
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
                 self.hinted = "fpgm" in font or boxes.instructed()
                 self.composites = boxes.composites()
-                if self.hinted:
-                    self.instructions = boxes.programs(font, style.coordinates if style is not None else ())
+                self.instructions = boxes.programs(font, style.coordinates if style is not None else ())
                 maxp = font["maxp"]
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
@@ -675,13 +674,10 @@ class FontFace:
     def _outlines(self, size, *, forced=False):
         """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None.
 
-        Turned text comes from it too, as bitmaps, and so does upright smoothed text in simulated bold and italic: the
-        driver slants the outline through its matrix, as it turns one, and smears the samples as upright (see
-        ``sampled_bold``).
+        Turned text comes from it too, as bitmaps.
         """
         outlined = forced or self.fills_outlines(size.matrix, size.smoothing)
-        styled = size.bold and size.italic and size.smoothing and not self.hinted
-        if not (outlined or size.escapement or styled):
+        if not (outlined or size.escapement):
             return None
         return self._scanned(size, outlined=outlined)
 
@@ -977,7 +973,7 @@ class FontFace:
         scan_masks = turned_masks = strike = None
         if not size.escapement:
             if not size.smoothing and not self.hinted:
-                scan_masks = self._transformed(size, fitted)
+                scan_masks = self._transformed(size, fitted, instructions=self.instructions)
             if outlines is None:
                 strike = self.strike(size.matrix, smoothing=size.smoothing, italic=size.italic, bold=size.bold)
                 if self.turned is not None:

@@ -813,14 +813,6 @@ def offset_contours(contours, scale, offsets):
     ]
 
 
-def scaled_contours(raw, scale, offsets=None, *, rows=None, gray=False):
-    """Contours in font units, y up, through the driver's ``scale`` as 26.6 contours, y down: see ``offset_contours``
-    and ``scan_contours``."""
-    stage = offset_contours(raw, scale, offsets)
-    raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
-    return scan_contours(raw, rows, gray=gray)
-
-
 def device_contours(outline, slant=0, *, rows=None, gray=False):
     """A FreeType outline of 26.6 points, y up, as contours, y down: see ``scan_contours``.
 

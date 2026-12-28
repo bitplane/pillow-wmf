@@ -10,7 +10,7 @@ from threading import Lock
 import freetype as ft
 
 from .binary import ResourceLimitError
-from .components import offset_grids, scaled_offsets
+from .components import offset_grids
 from .embolden import postscript_repeats
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, lines_per_em, scaler
@@ -18,11 +18,9 @@ from .freetype_face import (
     FREETYPE,
     Face,
     UnrealizedFont,
-    design_contours,
     dropout_control,
     hinting_target,
     load_fitted,
-    load_glyph,
     load_placed,
     unpack_bitmap,
 )
@@ -35,7 +33,6 @@ from .outline_scan import (
     bold_strength,
     device_contours,
     sampled_bold,
-    scaled_contours,
     scan_outline,
     sign,
     smoothed_mask,
@@ -164,7 +161,7 @@ class RasterFont(RealizedFont):
     overflowing: frozenset = frozenset()
     # Where the components of composite glyphs go, for a TrueType face that has any.
     composites: object = None
-    # What fits the glyphs, for a TrueType face with instructions.
+    # What fits the glyphs, for a TrueType face.
     instructions: FontPrograms | None = None
     # The strike whose bitmaps the glyphs are drawn from, where it has them; see ``Strike``.
     strike: Strike | None = None
@@ -254,8 +251,8 @@ class RasterFont(RealizedFont):
         ``em_scaler``."""
         units = self.font.units_per_EM
         across, down = Fraction(self.advance_fixed), Fraction(self.pixels_per_em, units)
-        if self.square_em and (self.hinted or self.smoothing == "cleartype"):
-            # Letters keep their proportions where the em was rounded. No picture tells for plain ones in gray.
+        if self.square_em:
+            # Letters keep their proportions where the em was rounded.
             across = down
         return scaler(
             (across, 0, 0, -down),
@@ -272,26 +269,6 @@ class RasterFont(RealizedFont):
             return self.slant
         return floor(self.slant * Fraction(self.advance_fixed) * self.font.units_per_EM / self.pixels_per_em)
 
-    def _driver_samples(self, index):
-        """The contours that the driver smooths an unhinted glyph from, and how far simulated bold smears its samples.
-
-        Smoothing samples the driver's own 26.6 points, not FreeType's, which can lie a unit away; simulated
-        italic is the driver's shear. Simulated bold smears the samples, not the outline (see
-        ``smoothing``), and scales the outline as for any bold: above 50 pixels per em, a little smaller.
-        """
-        scale = self._driver_scaler()
-        if scale is None:
-            return None
-        load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-        offsets = None
-        if self.composites is not None:
-            grids = offset_grids(scale.turn, cleartype=self.smoothing == "cleartype")
-            offsets = self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
-        rows = self.cleartype_rows if self.smoothing == "cleartype" else None
-        raw, _ = design_contours(self.font, index, self.composites, offsets)
-        contours = scaled_contours(raw, scale, offsets, rows=rows, gray=rows is None)
-        return contours, sampled_bold(bold_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
-
     def _hinted_glyph(self, index, advance, max_pixels):
         """A glyph from its outline, honouring its instructions without inventing hints for a glyph that has none.
 
@@ -302,11 +279,9 @@ class RasterFont(RealizedFont):
         sampled_end = samples = None
         if cleartype and not bold:
             sampled_end = self._sampled_end(index)
-        if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
-            samples = self._driver_samples(index)
         plain = PlainOutline.load(self.font, index) if self.postscript else None
         slot, slant, scale = self.font.glyph, self._stretched_slant, None
-        if bold and self.hinted and not self.postscript and self.pixels_per_em:
+        if italic and not self.postscript and self.pixels_per_em:
             scale = self._driver_scaler(whole=self.scaled_widths is not None and self.scaled_widths.whole_pixels)
         if scale is not None:
             # The driver's shear, which follows what each axis lost.

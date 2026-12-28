@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import islice
-from math import floor, isqrt
+from math import isqrt
 
 from .font_scaler import fix_mul
 
@@ -34,6 +34,8 @@ INSTRUCTIONS, METRICS = 0x100, 0x200
 SCALED_OFFSET = 0x800
 # Deeper composites than FreeType loads.
 DEPTH = 32
+# More contours than an outline has numbers for.
+MOST_CONTOURS = 0x8000
 
 type Shift = tuple[int, int]
 # Where FreeType put something and where GDI puts it instead: (across, down) each.
@@ -84,17 +86,6 @@ class _Part:
         for xx, yx, xy, yy in self.transforms:
             x, y = Fraction(xx * x + xy * y) / 0x10000, Fraction(yx * x + yy * y) / 0x10000
         return x, y
-
-    @property
-    def mirrored(self) -> bool:
-        """Whether a part's scale mirrors it across."""
-        return self.exact(1, 0)[0] < 0
-
-    def mirrored_place(self, x: int, y: int) -> int:
-        """Where GDI has a point of a mirrored part across text that is turned or not smoothed, from where the size
-        alone puts it: it rounds that first, and then down after the part's scale. Windows was asked at 16, 20 and
-        27 pixels per em. Text of other sizes that is upright and smoothed is rounded once there, too."""
-        return floor(self.exact(x, y)[0])
 
     def rounded(self, x: int, y: int) -> tuple[int, int]:
         """Where FreeType puts a point, which it rounds after each scale."""
@@ -298,6 +289,8 @@ class Composites:
                     return None
                 moved = tuple(mine - its for mine, its in zip(parent, own, strict=True))
             segments += [part.moved(moved, not component.flags & ARGS_ARE_XY) for part in child]
+            if len(segments) >= MOST_CONTOURS:
+                return None
         return segments
 
 
