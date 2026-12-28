@@ -26,6 +26,7 @@ from pillow_wmf.postscript_outline import (
     stem_width,
     whole_advance,
 )
+from pillow_wmf.postscript_scan import scan
 from pillow_wmf.smoothing import gray_levels, smeared_samples
 from pillow_wmf.wmf.objects import Font
 
@@ -127,6 +128,15 @@ def test_slanted_edges_lose_more():
     )
     assert [min(x for x, y in upright if y == row) for row in range(-7, 0)] == [1] * 7
     assert [min(x for x, y in slanted if y == row) for row in range(-7, 0)] == [3, 3, 2, 2, 2, 2, 1]
+
+
+def test_an_edge_that_leans_by_just_52_and_a_half_degrees_loses_as_much_as_a_flatter_one():
+    def rows(lean):
+        left, right = [8995 + lean * row for row in (0, 4)], [140067 + lean * row for row in (0, 4)]
+        corners = [(left[0], 0x4000), (right[0], 0x4000), (right[1], 0x44000), (left[1], 0x44000)]
+        return scan([corners], shift=0xB800)
+
+    assert rows(85408) == rows(85409) != rows(85407)
 
 
 def test_what_edges_take_leaves_no_gaps():
