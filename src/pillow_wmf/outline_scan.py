@@ -37,8 +37,7 @@ def spread(pixels, direction, distance):
 # The horizontal emboldening strength, per mille of the em: a whole pixel
 # up to 50 pixels per em.
 EMBOLDEN_PER_MILLE = 20
-# The most 64ths of a sample from one end of an arc to the other, along an axis, that ClearType's scan takes at once.
-# Windows' pictures allow 3190 to 3250.
+# The most 64ths of a pixel or a sample from one end of an arc to the other, along an axis, that a scan takes at once.
 LONG_ARC = 3200
 
 
@@ -180,15 +179,13 @@ def _half_right(value):
     return (value + 1) // 2
 
 
-def turning_arcs(raw, *, sampled=False):
+def turning_arcs(raw):
     """A contour of 64ths of a pixel or of a sample, as (point, on-curve) pairs, y down, for ``scan_outline``: its
     corners as (x, y), and between two of them the control point (x, y, 0) of an arc. Arcs are cut where they turn along
-    an axis.
-
-    Another number than 0 is the grain of an arc that is scanned coarsely; see ``_coarse_crossings``.
+    an axis, and halved if they are longer than ``LONG_ARC``.
 
     The points it adds are whole 64ths too: the midpoints between two points off the curve, a half to the right and up,
-    and the points where it cuts an arc, to the nearest. ``sampled`` is for ``sampled_arcs``.
+    and the points where it cuts an arc, to the nearest.
     """
     expanded = from_on_curve(raw, _half_right, _half_up)
     if expanded is None:
@@ -201,44 +198,33 @@ def turning_arcs(raw, *, sampled=False):
         arcs = [(expanded[i - 1][0], point, expanded[(i + 1) % len(expanded)][0])]
         for axis in (1, 0):
             arcs = [piece for arc in arcs for piece in _cut_at_turn(arc, axis)]
-        if sampled:
-            arcs = [piece for arc in arcs for piece in _halved(arc)]
+        arcs = [piece for arc in arcs for piece in _halved(arc)]
         for j, arc in enumerate(arcs):
             start, control, _ = arc
             if j:
                 contour.append(start)
-            if area := _area(arc):
-                contour.append((*control, _grain(area, _length(arc)) if sampled else 0))
+            if _bulge(arc):
+                contour.append((*control, 0))
     return contour
 
 
 def sampled_arcs(raw, columns, rows):
-    """``turning_arcs`` in 64ths of a sample, of which a pixel has ``columns`` by ``rows``, from and to 64ths of a pixel.
-
-    Windows keeps the numbers in its scan of these small: it halves arcs longer than ``LONG_ARC``, and scans coarsely
-    those that are still large.
-    """
-    contour = turning_arcs([((x * columns, y * rows), on) for (x, y), on in raw], sampled=True)
+    """``turning_arcs`` in 64ths of a sample, of which a pixel has ``columns`` by ``rows``, from and to 64ths of a pixel."""
+    contour = turning_arcs([((x * columns, y * rows), on) for (x, y), on in raw])
     return contour and [(Fraction(x, columns), Fraction(y, rows), *arc) for x, y, *arc in contour]
 
 
-def _area(arc):
-    """Twice the area of the triangle of an arc's points."""
+def _bulge(arc):
+    """Twice the area of the triangle of an arc's points: 0 if they are on a line."""
     start, control, end = arc
     return abs((control[0] - start[0]) * (end[1] - start[1]) - (end[0] - start[0]) * (control[1] - start[1]))
 
 
-def _length(arc):
-    """How far apart an arc's ends are along the axis along which they are further apart."""
-    start, _, end = arc
-    return max(abs(end[0] - start[0]), abs(end[1] - start[1]))
-
-
 def _halved(arc):
     """An arc of whole points, y down, as the arcs no longer than ``LONG_ARC`` that Windows scans for it."""
-    if _length(arc) <= LONG_ARC:
-        return [arc]
     start, control, end = arc
+    if max(abs(end[0] - start[0]), abs(end[1] - start[1])) <= LONG_ARC:
+        return [arc]
     before, after = _halfway(start, control), _halfway(control, end)
     middle = _halfway(before, after)
     return _halved((start, before, middle)) + _halved((middle, after, end))
@@ -247,15 +233,6 @@ def _halved(arc):
 def _halfway(first, last):
     # Windows, whose y is up, rounds both down.
     return (first[0] + last[0]) // 2, (first[1] + last[1] + 1) // 2
-
-
-def _grain(area, length):
-    """The 64ths of a sample to which an arc is rounded for its scan, or 0 for one that is scanned as it is.
-
-    Twice the grain makes the product of the two an eighth. Windows doubles it until their bits are 28 at most.
-    """
-    excess = area.bit_length() + length.bit_length() - 28
-    return 1 << -(-excess // 3) if excess > 0 else 0
 
 
 def _cut_at_turn(arc, axis):
@@ -377,29 +354,83 @@ def _segments(contours):
 def _arc_crossings(arc, axis, unit, lines):
     """Where an arc of ``_integral`` points crosses centre ``lines`` of ``axis``, as ``_crossings_by_line`` has them.
 
-    An arc's own end is where it is. In between, a crossing on a pixel centre goes just past it to the hollow side,
-    as on Windows: the centre is outside a bowl and inside a notch.
+    An arc's own end is where it is. In between, ``_walk`` says which two pixel centres it passes between.
     """
     other = 1 - axis
     start, control, end = arc
     origin, position = start[axis], start[other]
     first, along = control[axis] - origin, control[other] - position
     bend, sweep = end[axis] - control[axis] - first, end[other] - control[other] - along
-    rises = end[axis] > origin
-    bulges = along * (end[axis] - origin) > (end[other] - position) * first
-    if control[2]:
-        yield from _coarse_crossings(arc, axis, unit, lines, control[2] * unit)
-        return
-    # Far more than the error of the square root, and far less than any sample shows.
-    aside = max(1, unit >> 20) * (-1 if bulges == rises else 1)
+    signs = [1 if end[k] > start[k] else -1 for k in (0, 1)]
+    points = (tuple(sign * point[k] // unit for k, sign in enumerate(signs)) for point in arc)
+    passed = _walk(*points, signs[0] == signs[1])[axis]
     for line in lines:
         centre = 64 * unit * line + 32 * unit
         if centre in (origin, end[axis]):
             yield position if centre == origin else end[other]
             continue
-        root = sqrt(first * first + bend * (centre - origin))
-        t = (centre - origin) / (first + (root if rises else -root))
-        yield position + round(t * (2 * along + sweep * t)) + aside | 1
+        t = (centre - origin) / (first + signs[axis] * sqrt(first * first + bend * (centre - origin)))
+        near = position + round(t * (2 * along + sweep * t)) | 1
+        between = signs[other] * 64 * unit * passed[line if signs[axis] > 0 else -line - 1]
+        yield min(max(near, between - 32 * unit + 1), between + 32 * unit - 1)
+
+
+@lru_cache(maxsize=1024)
+def _walk(start, control, end, slack):
+    """Beside which pixels an arc of whole points passes the pixel centres, mirrored to run right and down: for the
+    columns' centres by column the first row below the arc, and for the rows' by row the first column past it.
+
+    Windows goes from centre to centre along the arc, and takes its next step by the side of the arc that a centre is
+    on. It has 32 bits for that, so it rounds the points of a large arc, and drops the last bits of what it starts with.
+    ``slack`` is one such bit that it adds.
+    """
+    (column, row), (last_column, last_row) = (
+        [(value + add) // 64 for value in p] for p, add in ((start, 32), (end, 31))
+    )
+    # The distances from the start: of the first centre, of the control point and of the end.
+    x, y = 64 * column + 32 - start[0], 64 * row + 32 - start[1]
+    across, down = control[0] - start[0], control[1] - start[1]
+    width, height = end[0] - start[0], end[1] - start[1]
+    bulge = 2 * (height * across - width * down)
+    size = max(width, height).bit_length()
+    grain = max(0, -((29 - size - bulge.bit_length()) // 3))
+    if grain:
+        half = 1 << grain - 1
+        x, y, across, down, width, height = (value + half >> grain for value in (x, y, across, down, width, height))
+        bulge = 2 * (height * across - width * down)
+    # The side is the sign of (tall x - wide y)**2 + 2 bulge (down x - across y), here over two pixels.
+    wide, tall = width - 2 * across, height - 2 * down
+    shift = 6 - grain
+    half = 1 << shift - 1
+    right = (x + half) * tall * tall - wide * tall * y + bulge * down
+    below = (y + half) * wide * wide - wide * tall * x - bulge * across
+    if size < 8:
+        side = (tall * x - wide * y) ** 2 + 2 * bulge * (down * x - across * y)
+        right, below = right << shift + 1, below << shift + 1
+        shift *= 2
+    else:
+        side = (tall * tall // 2 * x - wide * tall * y + bulge * down >> shift) * x
+        side += (wide * wide // 2 * y - bulge * across >> shift) * y
+        shift -= 1
+    bend, both, sag = tall * tall << shift, -2 * wide * tall << shift, wide * wide << shift
+    side += slack
+    by_column, by_row = {}, {}
+    while column < last_column or row < last_row:
+        if column == last_column or row == last_row:
+            goes_down = row < last_row
+        elif bulge > 0:
+            goes_down = side >= 0 and below <= sag
+        else:
+            goes_down = side < 0 or right > bend
+        if goes_down:
+            by_row[row] = column
+            row += 1
+            side, right, below = side + below, right + both, below + 2 * sag
+        else:
+            by_column[column] = row
+            column += 1
+            side, right, below = side + right, right + 2 * bend, below + both
+    return by_column, by_row
 
 
 def _halved_crossing(arc, axis, unit, line):
@@ -438,36 +469,6 @@ def _stepped_crossing(line, axis, unit, centre):
         return start[1 - axis]
     steps = 2 * abs(run * (64 * centre + 32 - start[axis])) + abs(rise)
     return start[1 - axis] + sign(run) * (steps // (2 * abs(rise)))
-
-
-def _coarse_crossings(arc, axis, unit, lines, grain):
-    """``_arc_crossings`` where Windows rounds the arc and the pixel centres to the nearest ``grain`` from the arc's
-    start, a half away from it. A centre that is then on the arc is on its outer side, as without."""
-    other = 1 - axis
-    start, control, end = arc
-    signs = [1 if end[k] >= start[k] else -1 for k in (0, 1)]
-
-    def rounded(value, k):
-        return (2 * signs[k] * (value - start[k]) + grain) // (2 * grain)
-
-    first, along = rounded(control[axis], axis), rounded(control[other], other)
-    rise, run = rounded(end[axis], axis), rounded(end[other], other)
-    twice = along * rise - run * first
-    bulges = twice > 0
-    for line in lines:
-        centre = 64 * unit * line + 32 * unit
-        if centre in (start[axis], end[axis]):
-            yield start[other] if centre == start[axis] else end[other]
-            continue
-        height = rounded(centre, axis)
-        bend = rise - 2 * first
-        t = height / (first + sqrt(first * first + bend * height)) if height else 0
-        near = round(t * (2 * along + (run - 2 * along) * t))
-        # The arc's points have middle**2 == 4 * before * after, as weights of its start, control and end.
-        middle, after = near * rise - run * height, along * height - near * first
-        outside = middle * middle >= 4 * (twice - middle - after) * after
-        reached = near + (outside != bulges)
-        yield start[other] + signs[other] * (reached * grain - (grain + unit) // 2)
 
 
 def _crossings_by_line(segments, axis, unit, *, below=False):
@@ -649,7 +650,6 @@ def scan_rows(
     touched=False,
     scale=(1, 1),
     points=(),
-    halved=True,
     room=(0, 0),
 ):
     """The columns of the pixels in each row that a TrueType outline of 26.6 device points covers, y down.
@@ -669,13 +669,11 @@ def scan_rows(
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
-    pixel is the one whose centre is nearer to the middle of the stretch; "rows"
-    leaves the columns' stretches as they are without it. PostScript outlines have none of this: with the rules in
-    ``postscript`` they are scanned by ``scan_letters``.
+    pixel is the one whose centre is nearer to the middle of the stretch.
+    PostScript outlines have none of this: with the rules in ``postscript`` they are scanned by ``scan_letters``.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
-    ``halved`` is whether ``smart`` finds the ends of stretches as ``_halved_crossing`` and ``_stepped_crossing`` do.
     ``room`` is which way along each axis simulated bold widens the finished glyph, as signs: its bitmap has room there,
     but a pixel that dropout control puts in it is lost.
     """
@@ -778,11 +776,8 @@ def scan_rows(
         for segment in segments:
             for line, crossings in _crossings_by_line([segment], axis, unit).items():
                 for position, _ in crossings:
-                    if halved:
-                        crossing = _halved_crossing if len(segment) == 3 else _stepped_crossing
-                        found[line, position] = crossing(segment, axis, unit, line)
-                    else:
-                        found[line, position] = (position + (unit // 2 if len(segment) == 2 else 0)) // unit
+                    crossing = _halved_crossing if len(segment) == 3 else _stepped_crossing
+                    found[line, position] = crossing(segment, axis, unit, line)
         return found
 
     def beyond(axis, line, start, end, pixel):
@@ -810,7 +805,7 @@ def scan_rows(
             if first is None or not stubs and stub(0, column, first):
                 continue
             if column not in covered[first - 1] and column not in covered[first]:
-                chosen = first - 1 if smart is True and beyond(0, column, start, end, first) < 0 else first
+                chosen = first - 1 if smart and beyond(0, column, start, end, first) < 0 else first
                 if chosen < top:
                     chosen = first if room[1] >= 0 else None
                 elif chosen > bottom:
@@ -838,8 +833,6 @@ def smoothed_mask(
     ``bold`` (see ``sampled_bold``), that of PostScript outlines by ``repeats`` pixels to the right, and it is cut to
     a ``window`` of columns (see ``cleartype_levels``). ``covering`` is for ``gray_levels``."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if smoothing == "gray" else (CLEARTYPE_SAMPLES, rows)
-    if smoothing == "cleartype" and control.get("smart"):
-        control["smart"] = "rows"  # As the small ClearType text of real files has it.
     runs = covered_runs(contours, closed=closed, scale=(across, down), **control)
     if repeats:
         runs = smeared_samples(runs, repeats)
