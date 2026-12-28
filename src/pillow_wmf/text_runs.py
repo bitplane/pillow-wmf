@@ -23,7 +23,7 @@ from .constants import (
 from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, without_traces
 from .freetype_face import UnrealizedFont
-from .linked_font import tops_aligned
+from .linked_font import paper_of_links, tops_aligned
 from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
@@ -515,6 +515,8 @@ class TextRuns(TextRealization):
                 cell = recorded_area(font, placed, letters, explicit=explicit and direct, **logical)
             elif not (explicit or extra or self._covers_ink(run, letters)):
                 cell = drawn_area(font, placed, letters, explicit=False)
+            if linked:
+                cell = paper_of_links(cell, letters, font, level=baseline_axis is not None)
             background = pixels(cell)
         rules = (face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout)
         decorations = decoration_areas(

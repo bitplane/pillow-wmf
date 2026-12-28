@@ -1,4 +1,4 @@
-"""The size that GDI gives the letters it takes from a font linked to an outline one."""
+"""The size and place that GDI gives the letters it takes from a font linked to an outline one, and their paper."""
 
 from dataclasses import replace
 from fractions import Fraction
@@ -57,3 +57,33 @@ def tops_aligned(glyphs, letters, font):
             x, y = x + across, y + down
         placed.append((x, y, glyph))
     return tuple(placed)
+
+
+def cell_growth(own, link):
+    """How far a link's cell, its ascent and descent, reaches past the font's ``own`` both ways: the paper has both."""
+    above, below = (theirs - ours for theirs, ours in zip(link, own, strict=True))
+    # GDI adds nothing for one that is just as high, whose letters it moves instead.
+    return (max(above, 0), max(below, 0)) if above + below else (0, 0)
+
+
+def paper_of_links(corners, letters, font, *, level):
+    """The 28.4 ``corners`` of a run's cell, widened for the cells of links; on an axis they are of whole pixels."""
+    frame = font.frame()
+    grown = [(0, (0, 0)), (0, (0, 0))]
+    for drawn in {id(drawn): drawn for drawn, _ in letters if drawn is not font}.values():
+        own = drawn.frame()
+        growth = cell_growth((frame.ascent, frame.descent), (own.ascent, own.descent))
+        for side, name in enumerate(("ascent_vector", "descent_vector")):
+            if growth[side] > grown[side][0]:
+                moved = tuple(b - a for a, b in zip(getattr(frame, name), getattr(own, name), strict=True))
+                grown[side] = growth[side], moved
+    if not any(reach for reach, _ in grown):
+        return corners
+    (_, up), (_, down) = grown
+    if not level:
+        return tuple((x + dx, y + dy) for (x, y), (dx, dy) in zip(corners, (up, up, down, down), strict=True))
+    (x0, y0), _, (x1, y1), _ = corners
+    across, down = zip((0, 0), up, down, strict=True)
+    x0, y0 = x0 + (min(across) >> 4 << 4), y0 + (min(down) >> 4 << 4)
+    x1, y1 = x1 + (max(across) + 15 >> 4 << 4), y1 + (max(down) + 15 >> 4 << 4)
+    return (x0, y0), (x1, y0), (x1, y1), (x0, y1)

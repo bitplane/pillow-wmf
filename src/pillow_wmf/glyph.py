@@ -68,6 +68,8 @@ class Glyph:
     smoothing: str | None = None
     # The pixels that a linked font's glyph was moved down by, to where the font's cell begins.
     dropped: int = 0
+    # The pixels that a linked font's cell reaches above and below the font's own.
+    growth: tuple[int, int] = (0, 0)
 
     @classmethod
     def pending(cls, mask: PendingMask, **fields):

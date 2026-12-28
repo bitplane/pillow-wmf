@@ -37,7 +37,7 @@ from .font_requests import (
 )
 from .font_weight import mapper_class_cost, mapper_slant_cost, mapper_weight_cost, usual_place
 from .glyph import Glyph
-from .linked_font import link_request
+from .linked_font import cell_growth, link_request
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
 from .numeric import Linear, Number, Scale
@@ -1243,13 +1243,12 @@ class FontRun:
         """The glyph of a link moved to where the font's cell begins, as GDI draws it if both cells are as high."""
         if not (isinstance(self.primary, RasterFont) and isinstance(link, RasterFont)):
             return glyph
-        (above, below), (link_above, link_below) = (
-            font.alignment_cell or (font.ascent, font.descent) for font in (self.primary, link)
-        )
-        down = link_above - above
-        if not down or down != below - link_below:
-            return glyph
-        return glyph.lowered(int(down))
+        own, other = (font.alignment_cell or (font.ascent, font.descent) for font in (self.primary, link))
+        growth = cell_growth(own, other)
+        if any(growth):
+            return replace(glyph, growth=growth)
+        # The two cells are as high, or the link's is within the font's and stays on the baseline.
+        return glyph.lowered(int(other[0] - own[0])) if sum(own) == sum(other) else glyph
 
 
 def _text_run_kind(character):

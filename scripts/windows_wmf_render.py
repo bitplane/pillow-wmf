@@ -99,11 +99,12 @@ def gdi_links(links, paths):
     linked = []
     try:
         for family, targets in links.items():
-            for number, (name, _) in enumerate(targets):
+            for name, _ in targets:
                 copy = folder / f"pillow-wmf-{name}"
                 if not copy.exists():
                     shutil.copy(files[name], copy)
-                check(link(family, copy.name, number, 0), f"EudcLoadLinkW({family}, {name})")
+                # Below 0 the link goes after the others, else before them.
+                check(link(family, copy.name, -1, 0), f"EudcLoadLinkW({family}, {name})")
                 linked.append((family, copy))
         yield
     finally:

@@ -52,6 +52,17 @@ def _face(name):
     return FontFace(_font(name))
 
 
+def _celled(ascent, descent):
+    """The base face with another cell."""
+    data = BytesIO()
+    with TTFont(BytesIO(_font("fallback.ttf")), recalcBBoxes=False) as font:
+        font["hhea"].ascent, font["hhea"].descent = ascent, -descent
+        font["head"].yMin, font["head"].yMax = -descent, ascent
+        font["OS/2"].usWinAscent, font["OS/2"].usWinDescent = ascent, descent
+        font.save(data)
+    return FontFace(data.getvalue())
+
+
 @pytest.fixture
 def installed(tmp_path):
     paths = [tmp_path / name for name in ("fallback.ttf", "fallback-link.ttf")]
@@ -257,15 +268,34 @@ def test_a_link_of_a_monospaced_font_is_as_wide_and_a_bold_one_is_emboldened():
 def test_a_link_hangs_from_the_top_of_a_cell_as_high_as_its_own(transform):
     """Its ascent is 6 pixels more than the font's, by which its letters lie lower than on the baseline."""
     base, link = _face("fallback.ttf"), _face("fallback-link.ttf")
-    data = BytesIO()
-    with TTFont(BytesIO(_font("fallback.ttf")), recalcBBoxes=False) as font:
-        font["hhea"].ascent, font["hhea"].descent = 600, -400
-        font["head"].yMin, font["head"].yMax = -400, 600
-        font["OS/2"].usWinAscent, font["OS/2"].usWinDescent = 600, 400
-        font.save(data)
-    low = FontCollection([FontFace(data.getvalue()), link], fallbacks={BASE: (LINK,)})
+    low = FontCollection([_celled(600, 400), link], fallbacks={BASE: (LINK,)})
     even = FontCollection([base, link], fallbacks={BASE: (LINK,)})
     assert _same(_picture(low, KANA, transform), _picture(even, KANA, transform, at=(0, 6)))
+
+
+@pytest.mark.parametrize(
+    ("transform", "moved"),
+    [
+        ((1, 0, 0, 1), (0, -9, 0, 0)),
+        (TRANSFORMS["quarter"], (0, 0, 9, 0)),
+        (TRANSFORMS["half"], (0, 0, 0, 9)),
+        # Up the letters, which lean by 0.6 and 0.8.
+        (TRANSFORMS["turned"], (0, -7, 5, 0)),
+    ],
+)
+def test_the_paper_covers_what_a_links_cell_has_above_the_fonts(transform, moved):
+    """The font's cell is 15 pixels above the baseline and 21 below, that of the link 24 and 6."""
+
+    def setup(context):
+        context.set_background_mode(OPAQUE)
+        context.set_background_color(0x80FF80)
+
+    fonts = FontCollection([_celled(500, 700), _face("fallback-link.ttf")], fallbacks={BASE: (LINK,)})
+    plain, linked = (
+        ImageChops.invert(_picture(fonts, text, transform, setup=setup, advances=(30, 30))).getbbox()
+        for text in ("  ", f" {KANA}")
+    )
+    assert tuple(b - a for a, b in zip(plain, linked, strict=True)) == moved
 
 
 def test_text_in_a_path_takes_the_outlines_of_another_face():
