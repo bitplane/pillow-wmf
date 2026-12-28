@@ -66,14 +66,16 @@ class Kind:
     vertical: bool = False
     # Whether it is smoothed along them and across them.
     symmetric: bool = False
+    # Whether it is smoothed in levels of gray.
+    gray: bool = False
     rotated: bool = False
     stretched: bool = False
-    # What the offsets of parts are rounded to, across and up.
-    grids: tuple[int, int] = (SIXTEENTHS, WHOLE)
+    # Whether the glyph is upright and smoothed, whose scaled parts Windows rounds once.
+    level: bool = False
 
     @property
     def unsmoothed(self) -> "Kind":
-        return Kind(cleartype=False, rotated=self.rotated, stretched=self.stretched, grids=(WHOLE, WHOLE))
+        return Kind(cleartype=False, rotated=self.rotated, stretched=self.stretched)
 
     def step(self) -> int:
         """What a glyph's origin and its width are rounded to."""
@@ -280,19 +282,30 @@ class _Size:
             run = _Run(self, self.twilight, state, self.storage, self.controls)
             run.start(code)
         self.state = GraphicsState() if self.anew else state
+        # The last glyph, which text asks for again for its width and its end.
+        self._last = None, None
 
-    def glyph(self, index: int, ratio: int = 0x10000) -> Fitted:
-        """A glyph, fitted to a ``ratio`` in 16.16 between two widths."""
+    def glyph(self, index: int, grids: tuple[int, int], ratio: int = 0x10000) -> Fitted:
+        """A glyph, fitted to a ``ratio`` in 16.16 between two widths, with the offsets of its parts rounded to
+        ``grids`` across and up."""
+        if not component_places(self.font.glyph(index))[0]:
+            grids = None  # It has no parts.
+        key = index, grids, ratio
+        if self._last[0] != key:
+            self._last = key, self._fitted(*key)
+        return self._last[1]
+
+    def _fitted(self, index, grids, ratio) -> Fitted:
         # The programs of its parts share what they store, and other glyphs don't see it.
         shared = self.twilight.copy(), list(self.storage), list(self.controls)
-        part = self._part(index, ratio, shared, 0)
+        part = self._part(index, ratio, grids, shared, 0)
         zone, (origin, end) = part.zone, part.metrics
         across = -to_grid(origin, SIXTEENTHS if self.kind.cleartype else WHOLE)
         count = len(zone.on)
         points = [(x + across, y) for x, y in zip(zone.x[:count], zone.y, strict=False)]
         return Fitted(points, zone.on, zone.ends, end - origin)
 
-    def _part(self, index, ratio, shared, depth, matrix=None) -> "_Part":
+    def _part(self, index, ratio, grids, shared, depth, matrix=None) -> "_Part":
         """A glyph as itself or as a part of another, whose ``matrix`` is its own scale with those of the glyphs that
         it is a part of."""
         if depth > DEPTH:
@@ -308,7 +321,7 @@ class _Size:
                 raise ProgramError("A part without a size")
             scales = [axis_scale(em, self.font.units_per_em) for em in ems]
         if components:
-            outline, scaled, lent = self._assembled(components, ems, scales, ratio, shared, depth, matrix)
+            outline, scaled, lent = self._assembled(components, ems, scales, ratio, grids, shared, depth, matrix)
         else:
             outline, lent = simple_outline(data), None
             scaled = [list(map(scale, axis)) for scale, axis in zip(scales, (outline.x, outline.y), strict=True)]
@@ -338,7 +351,7 @@ class _Size:
         metrics = (zone.x[count], zone.x[count + 1]) if lent is None else lent
         return _Part(zone, metrics, ems)
 
-    def _assembled(self, components, ems, scales, ratio, shared, depth, matrix):
+    def _assembled(self, components, ems, scales, ratio, grids, shared, depth, matrix):
         """The parts of a glyph put together: their outline in font units, its scaled points, and the origin and the end
         of the width that one of them lends the glyph."""
         whole, x, y, lent = Outline([], [], [], []), [], [], None
@@ -346,7 +359,7 @@ class _Size:
             own, combined = component.transform, matrix
             if own is not None and (own[1] or own[2] or not abs(own[0]) == abs(own[3]) == 0x10000):
                 combined = own if matrix is None else _product(own, matrix)
-            part = self._part(component.glyph, ratio, shared, depth + 1, combined)
+            part = self._part(component.glyph, ratio, grids, shared, depth + 1, combined)
             zone, count = part.zone, len(part.zone.on)
             xs, ys, metrics = zone.x[:count], zone.y[:count], part.metrics
             if own is not None:
@@ -362,7 +375,7 @@ class _Size:
                         for value, axis in zip(offset, ((xx, yx), (xy, yy)), strict=True)
                     ]
                 if component.flags & ROUND_XY:
-                    offset = map(to_grid, offset, self.kind.grids)
+                    offset = map(to_grid, offset, grids)
                 dx, dy = offset
             else:
                 ours, theirs = component.arguments
@@ -382,7 +395,8 @@ class _Size:
         through it in 64ths of font units."""
         xx, yx, xy, yy = matrix
         if sizes is not None:
-            own, wanted = ([fine_scales(em, self.font.units_per_em) for em in ems] for ems in sizes)
+            nearest = self.kind.level
+            own, wanted = ([fine_scales(em, self.font.units_per_em, nearest=nearest) for em in ems] for ems in sizes)
             xs, ys = (list(map(back, axis)) for (back, _), axis in zip(own, (xs, ys), strict=True))
         points = list(zip(xs, ys, strict=True))
         moved = (
@@ -1151,12 +1165,13 @@ class _Run:
     @_handles(0x88)
     def info(self, _):
         asked, kind = self.stack.pop(), self.kind
-        # Gray and the shares of ClearType besides these are never said of text.
+        # The shares of ClearType besides these are never said of text.
         given = {
             1: kind.rotated,
             2: kind.stretched,
             3: True,
             4: True,
+            5: kind.gray,
             6: kind.cleartype,
             7: kind.cleartype and kind.compatible,
             8: kind.cleartype and kind.vertical,
@@ -1597,26 +1612,28 @@ class FontPrograms:
         self._sizes.move_to_end(key)
         return self._sizes[key]
 
-    def fitted(self, index: int, ems: tuple[int, int], kind: Kind, *, bold: bool = False) -> Fitted | None:
+    def fitted(self, index: int, ems: tuple[int, int], kind: Kind, grids, *, bold: bool = False) -> Fitted | None:
         """A glyph at a size in 16.16 pixels per em across and up, or None where programs fail.
 
-        ``bold`` letters are made so after their instructions.
+        ``grids`` are what ``offset_grids`` gives. ``bold`` letters are made so after their instructions.
         """
         with self._lock:
             size = self._size(ems, kind)
             if size is None:
                 return None
             try:
-                return size.glyph(index, self._fit(index, ems, kind, bold) if kind.compatible else 0x10000)
+                return size.glyph(
+                    index, grids, self._fit(index, ems, kind, grids, bold) if kind.compatible else 0x10000
+                )
             except FAILURES:
                 return None
 
-    def _fit(self, index, ems, kind, bold) -> int:
+    def _fit(self, index, ems, kind, grids, bold) -> int:
         """The width of a glyph without smoothing, as a share in 16.16 of its width in the font."""
         unsmoothed = self._size(ems, kind.unsmoothed)
         if unsmoothed is None:
             return 0x10000
-        advance, width = unsmoothed.glyph(index).advance, self.advance(index)
+        advance, width = unsmoothed.glyph(index, grids).advance, self.advance(index)
         if bold:
             advance += 64 * bool(advance)
             width += (2 * self.units_per_em - 1) // 100

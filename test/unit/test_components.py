@@ -21,8 +21,6 @@ from pillow_wmf.components import (
 ROOT = Path(__file__).resolve().parents[2]
 # 16.16 pixels per unit at 20 pixels to an em of 1000.
 SCALE = 83886
-# What FreeType rounds offsets to without instructions, and with them.
-PLAIN, HINTED = (UNROUNDED, UNROUNDED), (UNROUNDED, WHOLE)
 
 
 @pytest.fixture(scope="module")
@@ -30,8 +28,8 @@ def face():
     return FontFace.from_path(ROOT / "test/fonts/composite.ttf")
 
 
-def shifts(face, character, applied=PLAIN):
-    return face.composites.contour_shifts(face.cmap[ord(character)], sized_offsets(SCALE, SCALE, applied=applied))
+def shifts(face, character, **options):
+    return face.composites.contour_shifts(face.cmap[ord(character)], sized_offsets(SCALE, SCALE, **options))
 
 
 def test_halves_round_up():
@@ -48,16 +46,11 @@ def test_offsets_round_to_whole_pixels_only_where_the_component_asks(face):
     assert shifts(face, "f") is None
     # P places it 5.5 pixels left and 0.5 down: halves go up.
     assert shifts(face, "P") == ((32, 32),) * 3
-    # Hinted, FreeType has already rounded down the em, or both ways.
-    assert shifts(face, "F", HINTED) == ((32, 0),) * 3
-    assert shifts(face, "F", (WHOLE, WHOLE)) is None
     # ClearType rounds to sixteenths across: 10.5 pixels are some, and 10.1 (646 sixty-fourths) are not.
-    offsets = sized_offsets(SCALE, SCALE, applied=HINTED, grids=offset_grids(cleartype=True))
-    assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) is None
-    assert face.composites.contour_shifts(face.cmap[ord("B")], offsets) == ((2, 0),) * 3
-    # Slanted, it does so down the em as well. FreeType rounded 0.5 pixels to one.
-    offsets = sized_offsets(SCALE, SCALE, applied=HINTED, grids=offset_grids((1, 0, 0.34, 1), cleartype=True))
-    assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) == ((0, -32),) * 3
+    assert shifts(face, "F", grids=offset_grids(cleartype=True)) == ((0, 32),) * 3
+    assert shifts(face, "B", grids=offset_grids(cleartype=True)) == ((2, -6),) * 3
+    # Slanted, it does so down the em as well.
+    assert shifts(face, "F", grids=offset_grids((1, 0, 0.34, 1), cleartype=True)) is None
     assert offset_grids((0, 1, -1, 0), cleartype=True) == (WHOLE, SIXTEENTHS)
 
 
@@ -72,7 +65,7 @@ def test_a_matched_point_moves_its_component_with_the_point(face):
     composites = face.composites
     index = face.cmap[ord("Z")]
     assert composites.size(index) == (4, 16)
-    assert composites.contour_shifts(index, sized_offsets(SCALE, SCALE, applied=PLAIN)) is None
+    assert composites.contour_shifts(index, sized_offsets(SCALE, SCALE)) is None
 
     def offset(component: Component):
         return (0, 0, 64, 0) if component.glyph == composites.components(index)[0].glyph else (0, 0, 0, 0)
@@ -107,21 +100,17 @@ def test_the_fonts_of_scaled_parts_are_reproducible(load_script):
     assert all(script["font_bytes"](family) == path.read_bytes() for family, path in script["FACES"].items())
 
 
-@pytest.mark.parametrize(
-    ("name", "instructed"), [("parts", ""), ("parts-hinted", "KLOP")], ids=["plain", "with instructions"]
-)
-def test_a_glyphs_origin_is_its_own_or_that_of_the_part_that_lends_its_metrics(name, instructed):
+@pytest.mark.parametrize("name", ["parts", "parts-hinted"])
+def test_a_glyphs_origin_is_its_own_or_that_of_the_part_that_lends_its_metrics(name):
     """The post begins 192 units past its side bearing. In M and P the origin is at the outline's bearing."""
     face = FontFace.from_path(ROOT / f"test/fonts/{name}.ttf")
     origins = {letter: face.composites.origin(face.cmap[ord(letter)]) for letter in "KLMNOP"}
     assert origins == {"K": 192, "L": 192, "M": 0, "N": 192, "O": 192, "P": 0}
-    run = [letter for letter in origins if face.composites.instructed_origin(face.cmap[ord(letter)])]
-    assert run == list(instructed)
 
 
 def test_the_origin_of_each_part_is_rounded_by_itself(parts):
     """At a pixel to 128 units the post's origin is at one and a half, and both it and its letter's go to two."""
-    offsets = sized_offsets(0x8000, 0x8000, applied=PLAIN)
+    offsets = sized_offsets(0x8000, 0x8000)
     assert parts.composites.contour_offsets(parts.cmap[ord("K")], offsets) == ((-96, 0, -96, 0), (224, 0, 192, 0))
     assert parts.composites.contour_offsets(parts.cmap[ord("K")], offsets, origins=False) == (
         (0, 0, 0, 0),

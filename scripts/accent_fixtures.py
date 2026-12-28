@@ -16,7 +16,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
-from accent_font import ADVANCE, AVERAGE, FAMILY, FAR, LETTERS, NATIVE_FAMILY, WHOLE_FAMILY
+from accent_font import ADVANCE, AVERAGE, FAMILY, FAR, LETTERS, LOOSE_FAMILY, NATIVE_FAMILY, SIMPLE, WHOLE_FAMILY
 from composite_fixtures import ANTIALIASED, CLEARTYPE, EQUAL, NONANTIALIASED, SQUARE, ink
 from emf_feature_fixtures import ext_text_w
 from emfplus_fixtures import picture
@@ -39,7 +39,7 @@ OFFS = ["none", "whole", "quarter", "nested", "metrics"]
 
 
 def run(kinds):
-    return "".join(LETTERS[kind] for kind in kinds)
+    return "".join("".join(SIMPLE) if kind == "simple" else LETTERS[kind] for kind in kinds)
 
 
 def rows(em, kinds, *, top, width=None, left=1):
@@ -105,6 +105,37 @@ def cleartype():
     some = [kind for kind in kinds if kind.startswith(("scaled", "metrics"))]
     plan = [(family, em, 0, (sets,)) for em, sets in ((20, kinds), (16, some)) for family in (FAMILY, NATIVE_FAMILY)]
     return ink(*gdi_text(CLEARTYPE, plan)[0])
+
+
+def loose():
+    """Letters that move to their side bearings: by the exact distance at 18 pixels, where nothing fits them."""
+    plan = [(LOOSE_FAMILY, em, wide, (["none", "nested", "simple"],)) for em in (18, 20) for wide in (0, 9, 8)]
+    records, y = [], 1
+    for quality in (NONANTIALIASED, ANTIALIASED, CLEARTYPE):
+        more, y = gdi_text(quality, plan, y)
+        records += more
+    return ink(*records)
+
+
+def unfitted():
+    """ClearType letters at sizes up to where the font asks not to be fitted, and past it, level and turned."""
+    kinds = ["none", "still", "whole", "raised", "metrics", "simple"]
+    plan = [(LOOSE_FAMILY, em, wide, (kinds,)) for em, wide in ((12, 0), (14, 8), (16, 0), (17, 0))]
+    records, y = gdi_text(CLEARTYPE, plan)
+    for slot, (em, turn, italic) in enumerate(((15, 300, 0), (13, 900, 0), (16, 0, 1), (17, 300, 0)), 1):
+        logfont = LogFont(
+            height=-em,
+            weight=400,
+            escapement=turn,
+            orientation=turn,
+            italic=italic,
+            quality=CLEARTYPE,
+            face_name=LOOSE_FAMILY.encode("utf-16-le").ljust(64, b"\0"),
+        )
+        extension = bytes(256) + struct.pack("<II", 0x08007664, 0)
+        records += variable.ExtCreateFontIndirectW(slot, logfont, extension), fixed.SelectObject(slot)
+        records.append(ext_text_w(None, 30 * slot - 26, 120, "%-uy", mode=1, scales=EQUAL))
+    return ink(*records)
 
 
 def emfplus_text(sheet, plan, y=1):
@@ -206,6 +237,8 @@ def cases():
         ("smoothed", smoothed()),
         ("native", native()),
         ("cleartype", cleartype()),
+        ("loose", loose()),
+        ("unfitted", unfitted()),
         ("letters", letters()),
     ):
         yield f"emf-accents-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)

@@ -159,6 +159,10 @@ class OutlineFont:
         """An outline as the font's instructions fit it, between the two steps of its scaling."""
         return contours
 
+    def _turned_origin(self, index, scale) -> int:
+        """Where a glyph's origin is across its scaled outline, if they are turned before the glyph moves there."""
+        return 0
+
     # Outlines
 
     def _ft_face(self):
@@ -201,7 +205,12 @@ class OutlineFont:
             bold = self.embolden and (arcs or not self._smeared())
         if bold:
             stage = self._bolder(stage)
-        mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
+        if origin := self._turned_origin(index, scale):
+            left, top = scale.place(origin, 0)
+            mapped = [[scale.place(x + origin, y) + (on,) for x, y, on in contour] for contour in stage]
+            mapped = [[((x - left, y - top), on) for x, y, on in contour] for contour in mapped]
+        else:
+            mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
         if self._sideways(index):
             right, down = (half_away(64 * Fraction(pixels)) for pixels in self._shift(index))
             mapped = [[((x + right, y + down), on) for (x, y), on in contour] for contour in mapped]

@@ -261,8 +261,8 @@ class GlyphSource(OutlineFont):
         """
         xx, xy, _, yy = self.em
         smoothed = self.smoothing is not Smoothing.NONE
-        kind = Kind(cleartype=smoothed, rotated=bool(xx and xy), vertical=smoothed and not (xx or yy), grids=grids)
-        return self.instructions.fitted(index, (max(1, width), max(1, height)), kind)
+        kind = Kind(cleartype=smoothed, rotated=bool(xx and xy), vertical=smoothed and not (xx or yy))
+        return self.instructions.fitted(index, (max(1, width), max(1, height)), kind, grids)
 
     def _offset_grids(self, turn) -> tuple[int, int]:
         # However the letters are turned, their parts go where they do in level text.
@@ -417,7 +417,7 @@ class GlyphSource(OutlineFont):
         grids = self._offset_grids(turn)
         plain = PlainOutline.load(face, index) if self.postscript else None
         face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
-        if self.instructions is not None and self.fitted and self.hinted:
+        if self.instructions is not None:
             fitted = self._fitted_glyph(index, width, height, grids)
             if fitted is not None and load_fitted(face, index, flags, fitted):
                 return fitted.advance, face.glyph.outline, None

@@ -4,7 +4,6 @@ The matrix is the logical em size, the glyph orientation and the
 world-to-device transform together.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import pairwise
@@ -29,8 +28,6 @@ from .font_scaler import (
     scaler,
     whole_em,
 )
-from .freetype_face import FREETYPE, Face, hinting_target, load_placed
-from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, PendingMask, cleartype_end, cleartype_start
 from .instructions import FontPrograms, Kind
 from .mapping import rounded
@@ -40,7 +37,6 @@ from .outline_scan import (
     arc_commands,
     arc_polygon,
     bold_strength,
-    raw_contours,
     rounded_over,
     sampled_bold,
     smoothed_mask,
@@ -197,15 +193,14 @@ class TransformedFont(OutlineFont):
     stem_hints: object = None
     # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
     cleartype_rows: int = 1
+    # Whether instructions fit ClearType ink.
+    fits_cleartype: bool = True
     # Whether the face asks for whole pixels per em; see ``ScaledWidths``.
     whole_pixels: bool = False
     # Whether text along the rows has the widths of text without smoothing.
     compatible_widths: bool = False
-    # ``FontFace.answered`` of a face with instructions, which then fit the glyphs of gray text; otherwise None.
-    programs: Callable | None = field(default=None, repr=False, compare=False)
-    # What fits them in ClearType text.
+    # What fits the glyphs, for a face with instructions.
     instructions: FontPrograms | None = field(default=None, repr=False, compare=False)
-    _fitted: dict = field(default_factory=dict, repr=False, compare=False)
     _frame: object = field(default=None, repr=False)
     _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
@@ -583,26 +578,14 @@ class TransformedFont(OutlineFont):
         """The driver runs a font's instructions on the upright outline, whichever way the text runs, and turns what
         they make of it.
         """
-        if self.programs is None:
-            return contours
-        if self._cleartype():
-            fitted = self._fitted_for_cleartype(index, scale)
-            return contours if fitted is None else fitted
-        with self._lock:
-            try:
-                plain, fitted = self._fitted_contours(index, scale)
-            except (ft.FT_Exception, UnsupportedOperation):
-                return contours
+        fitted = None if self.instructions is None else self._fitted_contours(index, scale)
+        return contours if fitted is None else fitted
 
-        def place(own, before, after):
-            """FreeType rounds other than the driver: a point that stays, or moves by whole pixels, keeps the driver's
-            place."""
-            return after if (after - before) % 64 else own + after - before
-
-        return [
-            [(place(x, u, p), place(y, v, q), on) for (x, y, on), ((u, v), _), ((p, q), _) in zip(*points, strict=True)]
-            for points in zip(contours, plain, fitted, strict=True)
-        ]
+    def _turned_origin(self, index, scale) -> int:
+        # Fitted glyphs have it on the grid.
+        if not self._cleartype() or self.fits_cleartype or self.composites is None:
+            return 0
+        return scale.scale(self.composites.origin(index), 0)[0]
 
     def _stripes_along(self, index) -> bool:
         """Whether a glyph on its side has the parts of ClearType's pixels, in one row of samples, up its height."""
@@ -620,37 +603,25 @@ class TransformedFont(OutlineFont):
             "stretched": hypotenuse(fix(a), fix(c)) != hypotenuse(fix(b + a * lean), fix(d + c * lean)),
         }
 
-    def _fitted_for_cleartype(self, index, scale) -> list | None:
-        """The upright outline as instructions fit it for ClearType, None where they don't run."""
+    def _fitted_contours(self, index, scale) -> list | None:
+        """The upright outline as instructions fit it, None where they don't run."""
+        cleartype = self._cleartype()
+        if cleartype and not self.fits_cleartype:
+            return None
         kind = Kind(
-            compatible=self.compatible_widths and not self._glyph_matrix(index)[2],
+            cleartype=cleartype,
+            gray=self.smoothing == "gray",
+            compatible=cleartype and self.compatible_widths and not self._glyph_matrix(index)[2],
             vertical=self._stripes_along(index),
-            symmetric=self.cleartype_rows > 1,
-            grids=offset_grids(scale.turn, cleartype=True),
+            symmetric=cleartype and self.cleartype_rows > 1,
             **self._kind(index),
         )
-        fitted = self.instructions.fitted(index, scale.per_em, kind, bold=self.embolden)
+        grids = offset_grids(scale.turn, cleartype=cleartype)
+        fitted = self.instructions.fitted(index, scale.per_em, kind, grids, bold=self.embolden)
         if fitted is None:
             return None
         points = [(x, y, on) for (x, y), on in zip(fitted.points, fitted.on, strict=True)]
         return [points[start:end] for start, end in pairwise((0, *(end + 1 for end in fitted.ends)))]
-
-    def _fitted_contours(self, index, scale) -> list:
-        """The upright outline at the size of the scaler's first step, without and with instructions."""
-        kind, grids = self._kind(index), offset_grids(cleartype=False)
-        key = tuple(kind.values())
-        if key not in self._fitted:
-            data = self.programs(smoothing=self.smoothing, **kind)
-            with FREETYPE:
-                self._fitted[key] = Face.outlines(self.data, index=self.index) if data is None else Face.outlines(data)
-        face = self._fitted[key]
-        face.scale(*(half_away(Fraction(em * 64, self.units_per_em)) for em in scale.per_em))
-        flags = hinting_target(self.smoothing) | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-        outlines = []
-        for more in (ft.FT_LOAD_NO_HINTING, 0):
-            load_placed(face, index, flags | more, self.composites, grids, whole=self.whole_pixels)
-            outlines.append(list(raw_contours(face.glyph.outline)))
-        return outlines
 
     def _shift(self, index) -> tuple:
         """By the height of the glyph's cell above its baseline, and the font's descent across the run.

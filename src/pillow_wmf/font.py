@@ -1,7 +1,7 @@
 """Font faces: their bytes, what GDI reads from their tables, and their realization at a size."""
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -20,7 +20,6 @@ from .budget import recall
 from .embolden import postscript_repeats
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_family import FontNames, family_name, pitch_and_family
-from .font_queries import answering
 from .font_scaler import (
     OBLIQUE,
     bold_reach,
@@ -73,7 +72,8 @@ if TYPE_CHECKING:
 
 # How much wider simulated bold makes the advances of PostScript outlines, in font units.
 POSTSCRIPT_BOLD = 27
-# The gasp flag that asks ClearType to smooth vertically too.
+# The gasp flags that ask ClearType to fit glyphs, and to smooth vertically too.
+GASP_SYMMETRIC_GRIDFIT = 4
 GASP_SYMMETRIC_SMOOTHING = 8
 # The characters a face's cmap must map for GDI to place runs without
 # advances by whole device advances: '"', 'M', 'd' and 'r'.
@@ -222,7 +222,7 @@ class FontFace:
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
             self.composites = self.standard_stems = self.stem_hints = None
-            # The instructions of TrueType outlines as ClearType text runs them; None without any.
+            # The instructions of TrueType outlines; None without any.
             self.instructions = None
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
@@ -469,41 +469,24 @@ class FontFace:
         keeps whole rows for a face of bitmaps alone (EBLC without glyf), whose
         ink never comes from outlines here.
         """
+        return CLEARTYPE_ROWS if self._asks(GASP_SYMMETRIC_SMOOTHING, pixels) else 1
+
+    def fits_cleartype(self, pixels: int) -> bool:
+        """Whether instructions fit ClearType ink at an em of ``pixels``, which a gasp table of version 1 can refuse."""
+        return self._asks(GASP_SYMMETRIC_GRIDFIT, pixels)
+
+    def _asks(self, flag: int, pixels: int) -> bool:
+        """Whether the gasp table has a flag for ClearType at a size, as one does that is older than these flags."""
         ranges = self.grayscale_ranges
         if not ranges or not self.gasp_version:
-            return CLEARTYPE_ROWS
-        symmetric = next(
-            (flags & GASP_SYMMETRIC_SMOOTHING for limit, flags in sorted(ranges.items()) if pixels <= limit), 0
-        )
-        return CLEARTYPE_ROWS if symmetric else 1
+            return True
+        return next((bool(flags & flag) for limit, flags in sorted(ranges.items()) if pixels <= limit), False)
 
     @cached_property
     def scaled_widths(self) -> "ScaledWidths":
         """What the font says about its advances in whole pixels, read on first use."""
         with self.tables() as font:
             return ScaledWidths.read(font)
-
-    def answered(self, *, stretched: bool, **kind: str | bool | None) -> bytes | None:
-        """The face with Windows' answers about the rasterizer, or None if it does not ask; see ``answering``.
-
-        Glyphs are stretched if their scales across and down differ.
-        """
-        if not hasattr(self, "_answered"):
-            self._answered = {}
-        key = stretched, *sorted(kind.items())
-        if key not in self._answered:
-            try:
-                with reading_font():
-                    data = answering(self.data, self.index, stretched=stretched, **kind) if self.hinted else None
-            except FormatError:
-                data = None
-            self._answered[key] = data
-        return self._answered[key]
-
-    @property
-    def programs(self) -> Callable[..., bytes | None] | None:
-        """``answered`` for glyphs that instructions fit after ``TransformedFont`` scales them; None without any."""
-        return self.answered if self.hinted and self.truetype else None
 
     def advances(self, *, bold: bool = False) -> Mapping[int, int]:
         """The notional advances, which simulated bold of PostScript outlines makes wider, whatever the em has."""
@@ -714,9 +697,9 @@ class FontFace:
             bounds=self._bitmap_bounds(quarter),
             outlined=outlined,
             compatible_widths=not size.natural_widths,
-            programs=self.programs,
             instructions=self.instructions,
             cleartype_rows=self.cleartype_rows(size.whole),
+            fits_cleartype=self.fits_cleartype(size.whole),
         )
 
     def _bitmap_bounds(self, quarter):
@@ -931,9 +914,9 @@ class FontFace:
                 turned=turned,
                 strike=face.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
                 cleartype_rows=face.cleartype_rows(down),
+                fits_cleartype=face.fits_cleartype(down),
                 whole_pixels=face.scaled_widths.whole_pixels,
                 compatible_widths=not natural_widths,
-                programs=face.programs,
                 instructions=face.instructions,
             )
 
@@ -971,13 +954,8 @@ class FontFace:
             outlines = self._outlines(size, forced=True)
         cleartype_rows = self.cleartype_rows(whole)
         try:
-            answered = self.answered(
-                # ``instructions`` fit letters for ClearType.
-                stretched=stretched,
-                smoothing=None if size.smoothing == "cleartype" else size.smoothing,
-            )
             with FREETYPE:
-                font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)
+                font = Face.outlines(self.data, index=self.index)
             # Glyph IDs come from the selected cmap; FreeType only rasterizes.
             if outlines is None:
                 font.set_char_size(max(1, int(mask_width * 64)), max(1, int(mask_height * 64)), 72, 72)
@@ -996,17 +974,14 @@ class FontFace:
             if self.rounds_scales and not (size.escapement or size.proportional)
             else size.fitted_matrix
         )
-        scan_masks = plain_masks = turned_masks = strike = None
+        scan_masks = turned_masks = strike = None
         if not size.escapement:
             if not size.smoothing and not self.hinted:
                 scan_masks = self._transformed(size, fitted)
-            if stretched and answered is not None:
-                plain_masks = self._transformed(size, fitted)
             if outlines is None:
                 strike = self.strike(size.matrix, smoothing=size.smoothing, italic=size.italic, bold=size.bold)
                 if self.turned is not None:
                     turned_masks = self._scanned(size)
-        plain_width = font.size.x_ppem if stretched and self.scaled_widths.whole_pixels else mask_width
         return RasterFont(
             font,
             ascent,
@@ -1026,6 +1001,7 @@ class FontFace:
             square_em=0 if stretched else whole,
             pixels_per_em=whole,
             cleartype_rows=cleartype_rows,
+            fits_cleartype=self.fits_cleartype(whole),
             escapement=size.escapement,
             background_cell=self._background_cell(size, (ascent, descent)),
             alignment_cell=self._alignment_cell(size),
@@ -1036,8 +1012,6 @@ class FontFace:
             standard_stems=self.standard_stems,
             stem_hints=self.stem_hints,
             scan_masks=scan_masks,
-            plain_masks=plain_masks,
-            plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
             blank=size.blank,
             composites=self.composites,
             instructions=self.instructions,
