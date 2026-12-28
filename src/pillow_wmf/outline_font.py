@@ -114,8 +114,7 @@ class OutlineFont:
         raise NotImplementedError
 
     def _grid_fitted(self) -> bool:
-        """Whether instructions see the size on the device. Simulated bold then puts the odd pixel of its strength on the
-        right and top."""
+        """Whether instructions see the size on the device."""
         raise NotImplementedError
 
     def _cleartype(self) -> bool:
@@ -130,7 +129,7 @@ class OutlineFont:
         """
         strength = self._strength()
         turned = turned_contours(contours)
-        return embolden(contours, strength + 1, max(0, strength), grid_fitted=self._grid_fitted(), turned=turned)
+        return embolden(contours, strength + 1, max(0, strength), turned=turned)
 
     def _smears(self, index) -> list:
         """The ways that simulated bold smears a finished bitmap, as (x, y) signs, each with its pixels."""

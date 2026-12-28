@@ -16,24 +16,27 @@ SQUARE = [(0, 0, 1), (0, 256, 1), (256, 256, 1), (256, 0, 1)]
 TRIANGLE = [(0, 0, 1), (64, 256, 1), (192, 0, 1)]
 
 
-def test_one_pixel_grid_fitted_strength_moves_downward_edges_right():
-    assert embolden([SQUARE], 1, grid_fitted=True) == [[(0, 0, 1), (0, 256, 1), (320, 256, 1), (320, 0, 1)]]
+def test_one_pixel_strength_moves_downward_edges_right():
+    assert embolden([SQUARE], 1) == [[(0, 0, 1), (0, 256, 1), (320, 256, 1), (320, 0, 1)]]
     # The apex joins an upward and a downward edge: it moves along the upward
     # edge's line, at most the strength.
-    [[left, apex, right]] = embolden([TRIANGLE], 1, grid_fitted=True)
+    [[left, apex, right]] = embolden([TRIANGLE], 1)
     assert (left, right) == ((0, 0, 1), (256, 0, 1))
     assert apex[1] == 256 and 64 <= apex[0] <= 128
 
 
-def test_unfitted_strength_splits_and_short_contours_stay():
-    assert embolden([SQUARE], 1, grid_fitted=False)[0][2][:2] == (320, 256)
-    assert embolden([SQUARE], 1, grid_fitted=False)[0][0][:2] == (32, 0)
+def test_the_odd_unit_of_a_strength_goes_to_the_right_and_top():
+    [points] = embolden([SQUARE], 3, 3)
+    assert [point[:2] for point in points] == [(0, 0), (0, 448), (448, 448), (448, 0)]
+
+
+def test_short_contours_stay():
     line = [(0, 0, 1), (64, 64, 1)]
-    assert embolden([line], 1, grid_fitted=True) == [line]
+    assert embolden([line], 1) == [line]
 
 
 def test_wider_strengths_offset_both_edges_along_normals():
-    [[*points]] = embolden([SQUARE], 2, grid_fitted=True)
+    [[*points]] = embolden([SQUARE], 2)
     assert [point[:2] for point in points] == [(0, 0), (0, 256), (384, 256), (384, 0)]
 
 
