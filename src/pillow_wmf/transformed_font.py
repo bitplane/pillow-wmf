@@ -63,6 +63,13 @@ class Frame:
     descent_vector: tuple[int, int]
 
 
+def _nearest_start(first, samples) -> int:
+    """The pixels from the edge before a ClearType bitmap's first sample to the edge nearest to it. The ink starts
+    ``first`` 64ths of a pixel from the origin."""
+    start = Fraction(first) / 64
+    return cleartype_start(start + Fraction(samples // 2, samples), samples) - cleartype_start(start, samples)
+
+
 def device_box(bounds, matrix) -> tuple[float, float]:
     """The device width and height of a font's notional bounding box (left, bottom, right, top) through a matrix."""
     left, bottom, right, top = bounds
@@ -436,10 +443,12 @@ class TransformedFont(OutlineFont):
             top, height = first, last - first
             if not self._off_axes():
                 left += self._raised(index, 0, floor(min(xs) / 64), across[0])
-                if not gray and self.matrix[0] and self._placed_sideways(index):
+                if not gray and self._placed_sideways(index):
                     # The bitmap starts at the pixel edge nearest to its first sample, not at the one before it.
-                    start = Fraction(min(xs)) / 64
-                    left += cleartype_start(start + Fraction(1, 2)) - cleartype_start(start)
+                    if self.matrix[0]:
+                        left += _nearest_start(min(xs), samples)
+                    else:
+                        top += _nearest_start(min(ys), rows)
                 top += self._raised(index, 1, first, low)
         if self._off_axes():
             left, top = (at + by for at, by in zip((left, top), self._slanted(index)[0], strict=True))
