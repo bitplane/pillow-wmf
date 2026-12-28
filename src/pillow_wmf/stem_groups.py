@@ -554,7 +554,8 @@ def placed(path, ways, spare, bounds) -> dict | None:
     holds = {}
     for part in path:
         if isinstance(part, Hold) and part not in holds:
-            locks = holds[part] = Locks(*ways[0]), Locks(*ways[1])
+            # Where a mask names stems, Windows moves points in units. Its limit on slopes then flattens thin stems.
+            locks = holds[part] = tuple(Locks(*way, in_units=any(map(any, masks))) for way in ways)
             for stem in part.level:
                 along.hold(locks[1], *stem)
             for stem in part.upright:

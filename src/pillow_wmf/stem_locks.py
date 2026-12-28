@@ -308,6 +308,7 @@ class Locks:
     widths: UsualWidths
     zones: Zones | None = None
     held: list[_Lock] = field(default_factory=list)
+    in_units: bool = False  # Whether points are moved in units and scaled after that.
 
     def add(self, start: int, width: int):
         """Hold a stem that a hint gives in units, which one of few units is not."""
@@ -469,16 +470,19 @@ class Locks:
 
     def lines(self, scale: int) -> "Lines":
         """What moves the points of an outline while these stems are held, to units at a ``scale`` of 1 in 16.16."""
-        return Lines(
-            [edge for lock in self.held for edge in ((lock.low, lock.low_to), (lock.high, lock.high_to))], scale
-        )
+        edges = [edge for lock in self.held for edge in ((lock.low, lock.low_to), (lock.high, lock.high_to))]
+        return Lines(edges, ONE, scale) if self.in_units else Lines(edges, scale)
 
 
 class Lines:
-    """Straight lines between the edges of stems, by which points go to their places."""
+    """Straight lines between the edges of stems, by which points go to their places.
 
-    def __init__(self, edges, scale: int):
-        self._starts, self._slopes = [], []
+    Their slope has a limit, which thin stems of small letters only reach where the lines are worked out in units and
+    places are scaled ``after`` that.
+    """
+
+    def __init__(self, edges, scale: int, after: int = ONE):
+        self._starts, self._slopes, self._after = [], [], after
         edges = [list(edge) for edge in edges]
         if not edges:
             self._first = scale, 0
@@ -512,5 +516,7 @@ class Lines:
             slope, offset = line
         # What is a half of a font unit or many, and not below 0, is rounded down.
         if units >= 0 and not units & 0x7FFF:
-            return ((units >> 15) * slope >> 1) + offset
-        return times(slope, units) + offset
+            place = ((units >> 15) * slope >> 1) + offset
+        else:
+            place = times(slope, units) + offset
+        return times(place, self._after)

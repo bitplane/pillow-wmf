@@ -1803,6 +1803,22 @@ def postscript_strokes(d):
     _hinted_cells(d, "Pillow WMF Strokes", cells)
 
 
+def postscript_counters(d):
+    """Tips within thin stems that a counter mask spaces, or not, unsmoothed, in ClearType, turned and slanted."""
+    level = (1.0, 0.0, 0.0, 1.0)
+    cells = (
+        *((x, 0, em, 3, "klmn", level, {}) for x, em in ((0, 8), (25, 9), (52, 10), (82, 11))),
+        *((x, 14, em, 3, "klmn", level, {}) for x, em in ((0, 12), (36, 13), (75, 14))),
+        *((x, 32, em, 3, "klmn", level, {}) for x, em in ((0, 15), (44, 16))),
+        *((x, 51, em, 5, "klmn", level, {}) for x, em in ((0, 17), (50, 18))),
+        *((x, 72, em, 5, "klmn", level, {}) for x, em in ((0, 19), (56, 20))),
+        (0, 96, 21, 3, "klmn", level, {"italic": 1}),
+        (127, 94, 22, 3, "kn", (0.0, 1.0, -1.0, 0.0), {}),
+        (66, 98, 23, 3, "kn", (1.0, 0.0, 0.3, 1.0), {}),
+    )
+    _hinted_cells(d, "Pillow WMF Strokes", cells)
+
+
 def postscript_flex(d):
     """Letters with pairs of shallow curves, which are drawn straight in small letters, smoothed or not, on their side,
     sheared and slanted."""
@@ -4841,6 +4857,7 @@ FEATURES = (
     ("postscript-cells", postscript_cells, (128,)),
     ("postscript-hints", postscript_hints, (128,)),
     ("postscript-strokes", postscript_strokes, (128,)),
+    ("postscript-counters", postscript_counters, (128,)),
     ("postscript-flex", postscript_flex, (128,)),
     ("postscript-forced-bold", postscript_forced_bold, (128,)),
     ("postscript-stretched", postscript_stretched, (128,)),
