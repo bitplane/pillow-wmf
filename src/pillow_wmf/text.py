@@ -185,6 +185,11 @@ def goes_by(face, name: str) -> bool:
     return name == face.family.casefold() or name in other_names(face)
 
 
+def of_family(face, name: str) -> bool:
+    """Whether a casefolded name is that of a face's family, in English or the other language."""
+    return name in (face.family.casefold(), getattr(face, "family_alias", "")[:31].casefold())
+
+
 def found_by(name: str, family: Iterable, others: Iterable) -> list:
     """Of the faces of a family and others with its name, those that GDI weighs: a family's name hides the same one in
     another language."""
@@ -999,14 +1004,12 @@ class FontCollection:
     def _select_face(self, name, request, *, hinted=True, own_names=True):
         """The face that GDI's mapper takes for a name. Realization simulates the missing bold or italic."""
         weight, italic = request.weight or 400, bool(request.italic)
-        faces = self._named_faces(name) if own_names else [*self._family_faces(name).values()]
+        faces, level = self._named_faces(name), name.removeprefix("@")
+        if not own_names:
+            faces = [face for face in faces if of_family(face, name) or of_family(face, level)]
         if not self.synthesize_styles:
             faces = [face for face in faces if (face.weight, face.italic) == (weight, italic)]
-        return (
-            _nearest(faces, weight, italic, hints(request) if hinted else None, name.removeprefix("@"))
-            if faces
-            else None
-        )
+        return _nearest(faces, weight, italic, hints(request) if hinted else None, level) if faces else None
 
     def _charset(self, request):
         # GDI realizes SYMBOL_CHARSET for the legacy family named Symbol, not

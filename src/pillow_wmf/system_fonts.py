@@ -59,6 +59,7 @@ from .text import (
     hinted_category,
     hints,
     keeps_family,
+    of_family,
     other_names,
     symbol_substitute,
 )
@@ -618,7 +619,7 @@ class SystemFontCollection(FontCollection):
         if name not in self._known:
             paths = None if "inventory" in vars(self) else self._files.named(name)
             if paths is None:
-                family, others = self._families.get(name, ()), self._others_named.get(name, ())
+                family, others = self._families.get(name, ()), self._entries_named.get(name, ())
             else:
                 family, others = [], []
                 for entry in self._entries(paths):
@@ -636,7 +637,7 @@ class SystemFontCollection(FontCollection):
         return {name: tuple(entries) for name, entries in families.items()}
 
     @cached_property
-    def _others_named(self):
+    def _entries_named(self):
         """The inventory's entries by ``other_names``."""
         named = {}
         for entry in self.inventory:
@@ -687,7 +688,7 @@ class SystemFontCollection(FontCollection):
                 entries.append(entry)
                 carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
         carrying._carried = (*entries, *self._carried)
-        for known in "inventory", "_families", "_others_named":
+        for known in "inventory", "_families", "_entries_named":
             vars(carrying).pop(known, None)
         return carrying
 
@@ -801,7 +802,7 @@ class SystemFontCollection(FontCollection):
         if not own_names:
             name = self._name(self._request(request)).casefold()
             entries = self._family(name)
-            if entries and all(entry.family.casefold() != name for entry in entries):
+            if entries and not any(of_family(entry, name) for entry in entries):
                 return None
         return self.resolve(request, outline=outline)
 
