@@ -351,6 +351,8 @@ def test_the_places_of_styles_are_bent(load_script, key, expected, postscript):
     faces = {face.weight: face.face for face in FontFace(script["style_font"]("test")).listed()}
     for weight, bent in expected.items():
         assert drawn(faces[weight]) == (bent, pytest.approx(bent, abs=5)), weight
+    # GDI+ thickens or slants this one where there is no other font for a style. It goes through the map as well.
+    assert drawn(faces[900].default_design) == (expected[400], pytest.approx(expected[400], abs=5))
 
 
 @pytest.mark.parametrize("key", ["bent-joint", "bent-joint-curves"])
