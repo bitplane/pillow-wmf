@@ -1993,13 +1993,65 @@ def postscript_paper(d):
         _hinted_cells(d, family, [cell], mode=2)
 
 
-def _hinted_cells(d, family, cells, mode=1):
-    """Texts of a font, each as (left, top, em, quality, text, matrix, style)."""
+def postscript_paths(d):
+    """PostScript letters as paths, which keep their curves and hints: level, stretched, mirrored, sheared, slanted,
+    turned and on their side. Simulated bold does nothing to them."""
+    level, rising, turned = (1.0, 0.0, 0.0, 1.0), (1.0, -0.25, 0.0, 1.0), (0.8, -0.6, 0.6, 0.8)
+    hinted, strokes, sideways = "Pillow WMF Hinted", "Pillow WMF Strokes", "@Pillow WMF Sideways"
+    cells = (
+        (0, 0, 11, 3, "omEsgdtz", level, {}, hinted),
+        (62, 0, 15, 4, "omEsgd", level, {}, hinted),
+        (0, 17, 21, 3, "Isg", level, {}, hinted),
+        (50, 16, 13, 3, "acdgkm", level, {}, strokes),
+        (0, 40, 17, 3, "omEs", level, {"italic": 1}, hinted),
+        (46, 36, 9, 3, "omEsd", (1.7, 0.0, 0.0, 1.0), {}, hinted),
+        (126, 36, 12, 3, "omE", (-1.0, 0.0, 0.0, 1.0), {}, hinted),
+        (0, 60, 14, 3, "omEsg", (1.0, 0.0, 0.3, 1.0), {}, hinted),
+        (52, 74, 19, 3, "omE", rising, {}, hinted),
+        (126, 50, 16, 3, "ms", (0.0, 1.0, -1.0, 0.0), {}, hinted),
+        (0, 114, 23, 4, "osg", turned, {}, hinted),
+        (42, 116, 18, 3, "ac", turned, {"weight": 700}, strokes),
+        (84, 84, 20, 3, "DF", level, {}, sideways),
+        (66, 117, 10, 3, "omEsd", level, {"weight": 700}, hinted),
+        (102, 104, 22, 3, "d", level, {"italic": 1}, sideways),
+    )
+    for *cell, family in cells:
+        if family == sideways:
+            cell[4] = "".join(chr(ord(letter) + 0x4E00) for letter in cell[4])
+        _hinted_cells(d, family, [cell], filled=True)
+
+
+def postscript_large(d):
+    """Parts of PostScript letters that are too large for bitmaps, which fill their outlines: level, smoothed or not,
+    slanted and turned."""
+    level, turned = (1.0, 0.0, 0.0, 1.0), (0.96, -0.28, 0.28, 0.96)
+    cells = (
+        (0, 0, -112, -736, 900, 3, "o", level, {}),
+        (32, 0, -160, -752, 1000, 3, "s", level, {}),
+        (64, 0, -352, -496, 940, 3, "g", level, {}),
+        (96, 0, -240, -384, 520, 4, "s", level, {}),
+        (0, 64, -96, -752, 960, 3, "d", level, {"italic": 1}),
+        (32, 64, -320, -372, 980, 3, "s", turned, {}),
+        (64, 64, -704, -468, 1020, 3, "o", turned, {}),
+        (96, 64, -368, -224, 560, 4, "m", level, {"italic": 1}),
+    )
+    for left, top, x, y, *cell in cells:
+        d.add(fixed.SaveDC(), fixed.IntersectClipRect(*d.rect(left, top, left + 31, top + 63)))
+        _hinted_cells(d, "Pillow WMF Hinted", [(left + x, top + y, *cell)])
+        d.add(fixed.RestoreDC(-1))
+
+
+def _hinted_cells(d, family, cells, mode=1, *, filled=False):
+    """Texts of a font, each as (left, top, em, quality, text, matrix, style), or ``filled`` as paths."""
     d.add(fixed.SetBkMode(mode))
     for x, y, em, quality, letters, matrix, style in cells:
         d.add(fixed.SetWorldTransform(*matrix, float(d.u(x)), float(d.u(y))))
         text_font(d, -d.u(em), family, quality=quality, **style)
-        d.add(ext_text_w(d, 0, 0, letters, mode=2))
+        drawn = ext_text_w(d, 0, 0, letters, mode=2)
+        if filled:
+            d.add(fixed.SelectObject(0x80000004), fixed.BeginPath(), drawn, fixed.EndPath(), fixed.FillPath(0, 0, 0, 0))
+        else:
+            d.add(drawn)
 
 
 def region_frames(d):
@@ -4913,6 +4965,8 @@ FEATURES = (
     ("postscript-stretched", postscript_stretched, (128,)),
     ("postscript-sideways", postscript_sideways, (128,)),
     ("postscript-paper", postscript_paper, (128,)),
+    ("postscript-paths", postscript_paths, (128,)),
+    ("postscript-large", postscript_large, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )

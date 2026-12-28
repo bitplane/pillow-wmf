@@ -6,6 +6,7 @@ world-to-device transform together.
 
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from itertools import starmap
 from math import ceil, floor, hypot, inf, isfinite, sqrt
 from operator import sub
 
@@ -34,14 +35,14 @@ from .numeric import efloat_sqrt, float32, half_away
 from .outline_font import OutlineFont
 from .outline_scan import (
     arc_commands,
-    arc_polygon,
     bold_strength,
+    command_polygon,
     rounded_over,
     sampled_bold,
     smoothed_mask,
     spread,
 )
-from .postscript_outline import covering_samples, paints_touched, postscript_contours, whole_advance
+from .postscript_outline import covering_samples, paints_touched, path_commands, postscript_contours, whole_advance
 from .postscript_scan import ScanRules
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
@@ -269,10 +270,15 @@ class TransformedFont(OutlineFont):
 
     def path_figures(self, index: int) -> tuple:
         """The glyph's contours as path figures from its origin, in 28.4: (start, commands, closed) each."""
-        if self.blank:
-            return ()
-        _, contours = self._device_contours(index, arcs=True)
-        return tuple((*figure, True) for figure in map(arc_commands, contours) if figure is not None)
+        return () if self.blank else tuple((*figure, True) for figure in self._commands(index))
+
+    def _commands(self, index) -> list:
+        """The start of each contour and its lines and cubic curves, in 28.4 from the glyph's origin."""
+        if not self.postscript:
+            _, contours = self._device_contours(index, arcs=True)
+            return [figure for figure in map(arc_commands, contours) if figure is not None]
+        _, outline, through, shift = self._driver_outline(index)
+        return path_commands(outline, through, shift=shift)
 
     def _device_matrix(self):
         """The matrix glyph outlines are realized through.
@@ -330,17 +336,24 @@ class TransformedFont(OutlineFont):
     def _scan_contours(self, index, rows=None, *, gray=False):
         if not self.postscript:
             return super()._scan_contours(index, rows, gray=gray)
+        samples = GRAY_SAMPLES if self.smoothing else 1
+        index, outline, through, shift = self._driver_outline(index, samples, self._touched())
+        return index, postscript_contours(outline, through, self.units_per_em, samples, shift=shift)
+
+    def _driver_outline(self, index, samples=1, touched=False) -> tuple:
+        """A glyph's number, its PostScript outline with the stems where they belong for that many ``samples`` a pixel,
+        the matrix that it goes through, and the pixels that it then moves by. The stems of a bitmap that covers all
+        that they ``touched`` stay; those of a path go to the pixels at any size."""
         through, shift, corner = self._driver_matrix(index), (0, 0), (0, 0)
         if self._sideways(index):
             through, shift = self.turned.matrix(through), self._shift(index)
             corner = self.turned.descent, self.turned.ascent
         a, b, c, d = map(Fraction, through)
-        samples = GRAY_SAMPLES if self.smoothing else 1
         with self._lock:
             index, outline = self._loaded_outline(index)
             if not a or not d:
                 a, b, c, d = c, d, a, b  # On its side.
-            if not self._touched() and not (b and c):
+            if not touched and not (b and c):
                 # The hints are for the glyph as it stands, also where it lies on its side, and before it is sheared.
                 outline = self.stem_hints.fitted(
                     index,
@@ -348,14 +361,13 @@ class TransformedFont(OutlineFont):
                     abs(a),
                     abs(d),
                     lines=lines_per_em(through, self.units_per_em, samples),
-                    smoothed=bool(self.smoothing),
+                    smoothed=samples > 1,
                     corner=corner,
                     level=not c,
                     leaning=bool(b or c),
                     slope=b if a > 0 else -b,
                 )
-            contours = postscript_contours(outline, through, self.units_per_em, samples, shift=shift)
-            return index, contours
+            return index, outline, through, shift
 
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
@@ -513,8 +525,7 @@ class TransformedFont(OutlineFont):
 
     def _outline(self, index):
         """The glyph as 28.4 polygons, which only the pixels they show on cost anything to draw."""
-        index, contours = self._device_contours(index, arcs=True)
-        polygons = tuple(polygon for polygon in map(arc_polygon, contours) if polygon)
+        polygons = tuple(polygon for polygon in starmap(command_polygon, self._commands(index)) if polygon)
         points = [point for polygon in polygons for point in polygon]
         if not points:
             return Glyph((0, 0), (0, 0), b"", 0, index, 1)
