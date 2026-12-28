@@ -226,7 +226,8 @@ class Letters:
             return None
         units = face.units_per_em
         across, up, _ = em
-        matrix, _, _ = driver_matrix([Fraction(value) / units for value in (across[0], up[0], across[1], up[1])], units)
+        notional = [Fraction(value) / units for value in (across[0], up[0], across[1], up[1])]
+        matrix, _, _ = driver_matrix(notional, units, postscript=not face.truetype)
         return [Fraction(value) * units for value in matrix]
 
     def covers(self, charset):

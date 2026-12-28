@@ -39,6 +39,16 @@ def test_a_shorter_em_is_enlarged_to_two_pixels_on_both_axes():
     assert not blank
 
 
+def test_a_shorter_em_of_a_postscript_font_keeps_its_size():
+    matrix = scale(1, 1)
+    assert driver_matrix(matrix, 1000, postscript=True) == (matrix, 1, False)
+
+
+@pytest.mark.parametrize("y,blank", [(Fraction(11, 20), False), (Fraction(9, 20), True), (Fraction(1, 5), True)])
+def test_an_em_of_a_postscript_font_less_than_half_a_pixel_high_is_blank(y, blank):
+    assert driver_matrix(scale(4, y), 1000, postscript=True)[2] is blank
+
+
 def test_a_turned_matrix_is_enlarged_by_one_factor():
     matrix, enlargement, blank = driver_matrix((0, Fraction(-1, 1000), Fraction(-3, 1000), 0), 1000)
     assert enlargement == Fraction(130151, 65536)  # 2 pixels over 66000 / 65536.

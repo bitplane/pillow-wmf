@@ -362,14 +362,15 @@ def without_traces(matrix):
     return tuple(value if fix(value) else 0 for value in matrix)
 
 
-def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
+def driver_matrix(matrix, units_per_em, *, postscript=False) -> tuple[tuple, Fraction, bool]:
     """The notional-to-device matrix GDI's font driver realizes for a requested one.
 
     Returns the matrix, how far it is enlarged and whether the font's glyphs
-    are blank. The driver realizes no em shorter than 2 pixels: where the
+    are blank. The driver of TrueType outlines realizes no em shorter than 2 pixels: where the
     vertical scale rounds below that, it enlarges the whole matrix to it, so
     that text squashed flat grows wider in proportion. Glyphs whose em is
-    then at most half a pixel wide are blank.
+    then at most half a pixel wide are blank, and those of PostScript
+    outlines whose em is less than half a pixel high.
     """
     a, b, c, d = (fix(value) for value in matrix)
 
@@ -380,7 +381,7 @@ def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
     height, enlargement = em(b, d), Fraction(1)
     if not height:
         return matrix, enlargement, True  # Nothing is left to enlarge.
-    if (height + 0x8000) >> 16 < 2:
+    if (height + 0x8000) >> 16 < 2 and not postscript:
         if b or c:
             enlargement = Fraction(half_away(Fraction(2 << 32, height)), 65536)
             a, b, c, d = (half_away(value * enlargement) for value in (a, b, c, d))
@@ -390,7 +391,7 @@ def driver_matrix(matrix, units_per_em) -> tuple[tuple, Fraction, bool]:
             enlargement = Fraction(vertical, abs(d))
             a, d = half_away(a * enlargement), vertical if d > 0 else -vertical
         matrix = tuple(Fraction(value, 65536) for value in (a, b, c, d))
-    return matrix, enlargement, em(a, c) <= 0x8000
+    return matrix, enlargement, em(a, c) <= 0x8000 or em(b, d) < 0x8000
 
 
 def default_em_height(m21, m22) -> Fraction:

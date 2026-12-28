@@ -5,7 +5,7 @@ the ink of ``latin`` and ``ends``, of those that it drew in the font asked for a
 the letters of one script (``fonts``) from another, the ``widths`` that it recorded of Thai and Myanmar in fonts that it
 kept, the glyphs of Thai (``forms``), the ink of ``syllables`` without and with explicit advances, which ``ordinary``
 digits it took from another font, the widths and both inks of Thai, Lao and Hangul in whole fonts (``laid out``), where
-each item of a text with Hangul starts (``items``), the ink of wide Hangul in narrow widths (``squeezed``) and
+each item of a text with Hangul or signs starts (``items``), the ink of wide Hangul in narrow widths (``squeezed``) and
 where an alef after it ends (``squeezed before alef``), texts of ``clusters`` of several characters or glyphs, Thai and Lao with ``joiners`` as in ``laid out``, what rules
 do that others call (``called rules``) in GDI and DirectWrite, the ink of ``turned hebrew``, also in a
 font without rules, and the rules by which it kept a font for a script (``forms of india``). Left out are widths of Thai
@@ -23,6 +23,7 @@ from string import printable
 import pytest
 from fontTools.ttLib import TTFont
 from kerning_font import font_bytes
+from PIL import ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
@@ -204,10 +205,15 @@ def test_hangul_keeps_the_spaces_beside_it_and_leaves_signs_to_items_of_their_ow
         ("\uff0c\u4e00", [0, 1]),
         ("\u4e00\uff0c", [0, 1]),
         ("\uff0c\u3001", [0]),
-        # The sign of the euro is as Latin as the letter, and that of the sheqel is not.
+        # The sign of the euro is as Latin as the letter, and that of the sheqel is apart from all others.
         ("A\u20ac", [0]),
         ("\u20ac\u4e00", [0, 1]),
-        ("\u20aa\u4e00", [0]),
+        ("\u20aa\u4e00", [0, 1]),
+        # A digit joins what is before it, or what follows where it is first, unless it is raised or wide.
+        ("A\u2026", [0, 1]),
+        ("1\u2026A", [0, 2]),
+        ("\u2026\u2605\u201c", [0]),
+        ("1\xb2\uff11", [0, 1]),
     ],
 )
 def test_signs_as_wide_as_ideographs_are_items_apart_from_letters(text, items):
@@ -330,6 +336,19 @@ def test_a_symbol_alone_that_a_font_lacks_comes_from_the_font_for_symbols():
     fonts = FontCollection([face, emoji])
     picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, "\u2764").image
     assert ink(picture) != drawn(face, "\u2764")
+
+
+@pytest.mark.parametrize(("name", "text", "wider"), (("upright", "A\u200d A", 4), ("kerned-signs", "\u201c \u2605", 0)))
+def test_a_break_widens_where_gdi_measures_it_and_not_between_glyphs(name, text, wider):
+    """The only substitutions of the first font are those for vertical text, and GDI measures its letters."""
+    face = FontFace.from_path(Path(__file__).parents[1] / "fonts" / f"{name}.ttf")
+    ends = []
+    for breaks in ((0, 0), (1, 4)):
+        context = RasterContext(480, 96, fonts=FontCollection([face]), background="white")
+        context.set_text_justification(*breaks)
+        image = written(context, face, text, height=-9).image
+        ends.append(ImageOps.invert(image.convert("L")).getbbox()[2])
+    assert ends[1] - ends[0] == wider
 
 
 @pytest.mark.parametrize("name", NATIVE["joiners"])

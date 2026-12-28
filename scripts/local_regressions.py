@@ -139,6 +139,7 @@ text-vertical-charsets
 text-upside-down-spaced
 vector-vertical-spaced
 vector-vertical-cells
+vector-upside-down
 raster-vertical-spaced
 raster-vertical-cells
 vector-vertical-bidi
@@ -147,6 +148,8 @@ text-slanted-spaced
 text-spacing
 text-centred
 text-turned-smoothed
+vector-between-pixels
+text-spaced-lines
 text-turned-spacing
 text-fitted-turned
 vector-slanted-spaced

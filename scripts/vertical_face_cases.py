@@ -409,6 +409,36 @@ BLANK = tuple((27, 19, OVER_CURVED, True, 12, 1810 + 20 * i, COMMA + IDEOGRAPH, 
 # Simulated bold of so few pixels that the 16.16 matrix of the driver changes how wide it is.
 SMALL_BOLD = tuple((16, 16, OUTLINES, True, 8 + i // 4, 450 + 900 * (i % 4), "A" + COMMA, 5, 700, 0) for i in range(16))
 
+# Sizes at which the ascent and the descent across the text are halves of a pixel.
+HALVES = tuple(
+    (16, 16, "Pillow WMF Moves East", True, em, turn, IDEOGRAPH, 3, 400, 0)
+    for em in (10, 14, 18, 22)
+    for turn in (0, 900, 1800, 2700)
+)
+
+# PostScript outlines at an em of one pixel, which TrueType ones are not drawn at, and of two.
+ONE_PIXEL = tuple(
+    (6, 16, f"Pillow WMF {family}", vertical, em, turn, text, quality, weight, 0)
+    for family, vertical, em, turn, text, quality, weight in (
+        ("Letters", False, 1, 0, "AKMN%AKMN", 3, 400),
+        ("Hinted", False, 1, 0, "EHIdgEHId", 5, 400),
+        ("Bars", False, 1, 0, "ABC012ABC", 4, 700),
+        ("Upright CFF", False, 1, 0, "AB\u4e00AB\u4e00", 3, 400),
+        ("Letters", False, 1, 900, "AKMN%AKMN", 3, 400),
+        ("Letters", False, 1, 1800, "AKMN%", 3, 400),
+        ("Hinted", False, 1, 300, "EHIdgEHId", 3, 400),
+        ("Bars", False, 1, 3300, "ABC012ABC", 5, 700),
+        ("Vertical Outlines", True, 1, 0, "AC\u4e00AC\u4e00", 3, 400),
+        ("Vertical Outlines", True, 1, 2700, "AC\u4e00AC\u4e00", 3, 400),
+        ("Vertical Outlines", True, 1, 450, "AC\u4e00AC\u4e00", 4, 400),
+        ("Test", False, 1, 0, "ABAB", 3, 400),
+        ("Letters", False, 2, 0, "AKMN%", 3, 400),
+        ("Letters", False, 2, 900, "AKMN%", 3, 400),
+        ("Hinted", False, 2, 300, "EHIdg", 3, 400),
+        ("Vertical Outlines", True, 2, 300, "AC\u4e00", 5, 400),
+    )
+)
+
 
 def _slanted(cells):
     return _clipped(
@@ -514,6 +544,8 @@ def emf_cases():
         "slanted-bold": _slanted(SMALL_BOLD),
         "signs": _slanted(SIGNS),
         "heights": _slanted(HEIGHTS),
+        "halves": _slanted(HALVES),
+        "one-pixel": _slanted(ONE_PIXEL),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)

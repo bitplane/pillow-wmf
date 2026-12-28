@@ -20,8 +20,9 @@ of India and for symbols: ``least.json.gz`` has that and every font that was tri
 nested`` asks about joiners after digits, spaces and signs, Hangul beside signs in narrow advances, and whether a rule
 that a contextual one calls may reach glyphs beyond those of that one, and ``--only called`` the same with contexts
 of every kind and in Devanagari. ``--only marked several pointed stacked first
-spaced`` asks about letters with combining marks beside others, letters that become several glyphs, Hebrew points without
-a place, clusters of Khmer in DirectWrite, fonts without the first letters of Hebrew and Thai, and joiners beside spaces.
+spaced signs`` asks about letters with combining marks beside others, letters that become several glyphs, Hebrew points without
+a place, clusters of Khmer in DirectWrite, fonts without the first letters of Hebrew and Thai, joiners beside spaces,
+and signs of no script beside letters.
 """
 
 import argparse
@@ -1657,6 +1658,61 @@ def spaced():
     return in_fonts(fonts, (), asked(lambda name: texts))
 
 
+# Signs of no script, a sign that some fonts draw as a picture, a raised digit and a wide one, signs that go with Latin,
+# and letters and signs of others.
+OF_NO_SCRIPT = "\u2026\u2014\u201c\u2605\u263a"
+SIGNS = OF_NO_SCRIPT + "\u00b2\uff11\u2011\u20ac\u20aa\u2153\u30a2\u3042\u3001\u3005\u4e00\u05d0"
+# How far each script's rules move every glyph but the last of an item.
+MOVES = {"DFLT": 100, "latn": 200, "kana": 300, "hani": 400, "hebr": 500}
+
+
+def sign_fonts():
+    """Fonts with signs whose rules, for some scripts, tell by the widths of which script they are."""
+    glyphs = lettered("AV1 ." + SIGNS)
+    every = " ".join(name for name in glyphs if name != ".notdef")
+    for tags in ((), ("DFLT",), ("latn",), ("DFLT", "latn"), tuple(MOVES)):
+        moves = "".join(f"    script {tag}; pos [{every}] [{every}] {MOVES[tag]};\n" for tag in tags)
+        systems = "".join(f"languagesystem {tag} dflt;\n" for tag in tags)
+        rule = f"feature kern {{\n{moves}}} kern;\n" if tags else ""
+        yield f"rules: {', '.join(tags)}", glyphs, systems + rule
+    yield "letters", lettered("AV1 ."), ""
+
+
+def signs():
+    """Items and glyphs of signs beside letters, and the items beside every sign there is."""
+    texts = chosen([*"AV1 .", *SIGNS], 2, 6, 900, 569, [4, 2, 2, 3, 2] + [1] * len(SIGNS))
+    result = in_fonts(sign_fonts(), (), asked(lambda name: texts))
+    ranges = (0xA1, 0x370), (0x2000, 0x2E80), (0x2E80, 0x3400), (0xA700, 0xA720), (0xFE10, 0xFE70), (0xFF00, 0xFFF0)
+    kinds = [chr(code) for ends in ranges for code in range(*ends) if unicodedata.category(chr(code))[0] in "LNPS"]
+    beside = [text for sign in kinds for text in (sign + other + sign for other in "A1\u2026\u3042\u4e00\u05d0")]
+    # The other signs and digits of scripts, and the first and last letter of each kind in a row of 128.
+    rows, others = {}, []
+    for code in (*range(0x370, 0x2000), *range(0x3400, 0xD800), *range(0xF900, 0xFFF0), *range(0x10000, 0x40000)):
+        kind = unicodedata.category(chr(code))
+        if kind in ("Lo", "Lu", "Ll"):
+            first = rows.setdefault((code >> 7, kind, unicodedata.name(chr(code), "").partition(" ")[0]), [code, code])
+            first[1] = code
+        elif kind[0] in "LNPS":
+            others.append(code)
+    others += {code for ends in rows.values() for code in ends}
+    beside += [f"{chr(code)}{other}{chr(code)}" for code in sorted(others) for other in "A1\u2026"]
+    marks = "\u0300", "\u05b0", "\u064b", "\u093e", "\u0e31", "\u0e4d", "\u17b6", "\u20dd", "\u3099"
+    beside += [
+        before + "\u25cc" + mark + after
+        for before in ("", *"A1\u2026\u05d0\u0915")
+        for mark in ("", *marks)
+        for after in ("", *"A1\u2026\u05d0\u0915")
+    ]
+
+    def items(calls, surface, name, height):
+        shaper = INDIC["Uniscribe"](surface.dc)
+        result = [[text, [item[:2] for item in shaper.items(text)]] for text in beside] if height == -1000 else None
+        shaper.close()
+        return result
+
+    return result | in_fonts([("every sign", with_characters("A"), "")], (), items)
+
+
 LAYOUTS = {
     "layouts": layouts,
     "needs": needs,
@@ -1672,6 +1728,7 @@ LAYOUTS = {
     "stacked": stacked,
     "first": first,
     "spaced": spaced,
+    "signs": signs,
 }
 PARTS = {"beyond": beyond, "digits": digits, "latin": latin, "ends": ends}
 

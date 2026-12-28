@@ -391,12 +391,19 @@ class FontFace:
     @cached_property
     def layout_scripts(self) -> frozenset[str]:
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
-        return self.substituted_scripts | self.positioned_scripts
+        with self.tables() as font:
+            return script_tags(font, "GSUB") | script_tags(font, "GPOS")
 
     @cached_property
     def substituted_scripts(self) -> frozenset[str]:
-        """The OpenType scripts the face's GSUB table covers, read on first use."""
+        """The OpenType scripts GDI finds in the face's GSUB table, read on first use.
+
+        It passes over a table whose only feature is the one for vertical text.
+        """
         with self.tables() as font:
+            features = getattr(font["GSUB"].table, "FeatureList", None) if "GSUB" in font else None
+            if features and [record.FeatureTag for record in features.FeatureRecord] == ["vert"]:
+                return frozenset()
             return script_tags(font, "GSUB")
 
     @cached_property
@@ -836,7 +843,7 @@ class FontFace:
         units = self.units_per_em
         width = size if width is None else width
         (across, _, _, down), enlargement, blank = driver_matrix(
-            (Fraction(width) / units, 0, 0, -Fraction(size) / units), units
+            (Fraction(width) / units, 0, 0, -Fraction(size) / units), units, postscript=not self.truetype
         )
         if enlargement != 1:
             size, width, whole = -down * units, across * units, None

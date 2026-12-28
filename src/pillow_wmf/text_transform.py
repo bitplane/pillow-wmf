@@ -23,6 +23,7 @@ from operator import add
 from .constants import TA_BOTTOM
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
+from .glyph import cleartype_end, cleartype_start
 from .numeric import efloat_sqrt, float32, half_away, unscaled
 from .transformed_font import TransformedFont, matrix_column, unit_vector
 
@@ -85,6 +86,7 @@ def place_run(
     side=None,
     spaces=None,
     start_rounding=None,
+    measuring=False,
     max_pixels,
 ):
     """Place glyphs by native general-transform placement; ``origin`` is 28.4.
@@ -94,6 +96,7 @@ def place_run(
     ``spaces`` are the 28.4 spacing along the baseline after each glyph. In a
     run by the letters' own device advances they hold those too, and
     ``start_rounding`` takes the length at which a letter starts to 28.4.
+    ``measuring`` places them for a recording's boxes.
     """
     spaces = spaces or (0,) * len(letters)
     vertical = alignment.vertical
@@ -110,7 +113,7 @@ def place_run(
     if font.advance_matrix is not None or vertical_advances:
         # Paired advances, too, place each glyph by its centre.
         rises = (vertical_advances, side) if vertical_advances else None
-        positions, bounds = _escapement_positions(font, letters, advances, baseline, spaces, rises)
+        positions, bounds = _escapement_positions(font, letters, advances, baseline, spaces, rises, measuring=measuring)
     else:
         ux, uy, scale = baseline
         total = along = 0
@@ -188,18 +191,22 @@ def _escapement_split(font, ux, uy):
     return f(f(f(sx * uy) - f(ux * sy)) / cross), f(f(f(ux * by) - f(bx * uy)) / cross)
 
 
-def _ink_span(drawn, index, width, centre, alpha):
+def _ink_span(drawn, index, width, centre, alpha, *, sampled=False):
     """Where a letter's ink lies along the glyphs' own baseline: 28.4, and a quarter pixel more at either end.
 
     Its ``centre``, that of its ``width``, is a length along an escapement
-    that runs ``alpha`` along that baseline for each unit.
+    that runs ``alpha`` along that baseline for each unit. Drawn (``sampled``), ClearType's ink on its side is that of
+    its samples; measured, that of the outline.
     """
     start = half_away(float32(float32(centre) * alpha)) - int(width / 2)
-    left, right = drawn.ink_reach(index)
+    if sampled and drawn.turned_samples():
+        left, right = 16 * drawn.sampled_start(index), 16 * max(1, drawn.sampled_end(index))
+    else:
+        left, right = drawn.ink_reach(index)
     return start + left - 4, start + right + 4
 
 
-def _escapement_positions(font, letters, advances, baseline, spaces, rises=None):
+def _escapement_positions(font, letters, advances, baseline, spaces, rises=None, *, measuring=False):
     """28.4 glyph origins along an escapement that differs from the glyph orientation, and the cell they fill.
 
     Each glyph's centre (origin plus half its device advance) lies on the
@@ -232,7 +239,7 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
                 half_away(float32(float32(centre) * uy)) - int(dy / 2) + lift[1],
             )
         )
-        inks.append(_ink_span(drawn, index, width, centre, alpha))
+        inks.append(_ink_span(drawn, index, width, centre, alpha, sampled=not measuring))
         heights.append(half_away(float32(float32(centre) * beta)) + up)
         if rises is not None:
             steps, (vx, vy, side_scale) = rises
@@ -337,6 +344,17 @@ def _earliest_ink(letters, lengths):
     return earliest
 
 
+def _mirrored_reach(font, index):
+    """Where a glyph's bitmap starts and ends along a run that goes leftward, in 28.4 but whole pixels.
+
+    ClearType samples the outline as it is drawn: hinting can make it narrower than the letter's design.
+    """
+    if font.smoothing != "cleartype" or index not in font.ink_spans:
+        return font.mirrored_reach(index)
+    xs = [Fraction(x, 64) for contour in font._scan_contours(index)[1] for x, *_ in contour] or [0]
+    return -16 * cleartype_end(max(xs)), 16 * (font.embolden - cleartype_start(min(xs)))
+
+
 def _drawn_reach(font, run, letters, explicit):
     """Where the cell of a drawn run that keeps to its baseline starts and ends along it, in 28.4."""
     bx, by = font.frame().base
@@ -354,7 +372,7 @@ def _drawn_reach(font, run, letters, explicit):
         starts = [16 * own.sampled_start(i) for own, i in letters]
     elif not by and bx < 0 or not bx and font.smoothing != "cleartype":
         # Leftward and along the y axis, the cell covers each glyph's bitmap where it lies.
-        reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
+        reaches = [_mirrored_reach(own, i) if bx else own.ink_reach(i) for own, i in letters]
         ends = [end for _, end in reaches]
         starts = [
             -16 if own.blank_begins_before(i) else start for (own, i), (start, _) in zip(letters, reaches, strict=True)

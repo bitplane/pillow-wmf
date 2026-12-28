@@ -2,10 +2,11 @@
 
 The bytes are as somebody who had worked them out wrote in 1998, in the
 newsgroup microsoft.public.win32.programmer.kernel ("Where do EMF format spool
-files go in NT 4?"), and have not been compared with a real file. Microsoft's
-Windows 95 DDK says that the file has the full path of an EMF for each page,
-which are printed in the order of its records. What the first 8 bytes are is
-not known, nor is how the paths are encoded.
+files go in NT 4?"), and Windows 95 and 98 were both seen to write them so.
+The file starts with 1A 1B 1B and "Spool". Only the first record is asked for,
+as nobody has looked at what Windows ME writes. Microsoft's Windows 95 DDK says
+that the file has the full path of an EMF for each page, which are printed in
+the order of its records.
 
 The paths are those of the computer that printed, and whoever made the file
 chose them. So only the name at the end of one counts, and only for a file

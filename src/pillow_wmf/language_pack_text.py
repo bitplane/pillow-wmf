@@ -11,7 +11,7 @@ from operator import add, sub
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .bitmap_font import is_control
-from .complex_text import HANGUL, itemize_letters
+from .complex_text import HANGUL, SIGN, itemize_letters
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
@@ -113,7 +113,12 @@ def script_runs(face, characters):
             # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
             shaped = script == HANGUL or any(language_flags(character) == COMPLEX for character in text)
             # A vertical face's characters get their glyphs from GDI, which knows its other forms.
-            glyphs = shaped or face.turned is None and _substitutes(face, script) and not apart(text, False, control)
+            # Signs of no script go as glyphs in any outline face.
+            glyphs = (
+                shaped
+                or face.turned is None
+                and (script == SIGN and face.outline or _substitutes(face, script) and not apart(text, False, control))
+            )
             joined, joins = joins, glyphs and not shaped and not control
             if joined and joins:
                 runs[-1] = replace(runs[-1], indices=runs[-1].indices + tuple(indices))
@@ -336,8 +341,8 @@ class LanguagePackText(TextRuns):
         an advance. GDI measures along the baseline, Uniscribe by the page's
         horizontal scale even where the run is turned.
 
-        Justification widens the breaks: those that GDI measures by 28.4 units,
-        those that Uniscribe places from left to right by whole logical ones.
+        Justification widens the breaks that GDI measures, by 28.4 units, and
+        none of those that go as glyphs.
         The extents ``reported`` of characters between which GDI widened a
         break come of whole pixels, the last one's of those it fills.
         """
@@ -389,7 +394,6 @@ class LanguagePackText(TextRuns):
             inverse = self.pixel_units(request)
             cached = [math.trunc(float32(advance * inverse)) for advance in advances]
         justified = any(self.state.text_state.justification)
-        shares = self._break_shares(font, characters, cached)
         spaces = self._break_shares(font, characters, [advance * 16 for advance in advances], along * 16)
         widths = [0] * len(characters)
         for one in run.runs:
@@ -404,7 +408,7 @@ class LanguagePackText(TextRuns):
                     if reported and justified:
                         whole = math.floor(total) if index == one.indices[-1] else rounded(total)
                     end = logical(whole)
-                widths[index], placed = end - placed + (shares[index] if one.glyphs and not one.backward else 0), end
+                widths[index], placed = end - placed, end
         return widths
 
     def _break_shares(self, font, characters, widths, scale=1):
