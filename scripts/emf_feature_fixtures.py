@@ -3852,6 +3852,70 @@ def hebrew(d):
     )
 
 
+def points_beside(d):
+    """Hebrew in two fonts without layout for it, on its paper, which shows the widths of points.
+
+    A dagesh and a dot of shin end presentation forms that the first font has, a holam and a rafe those of the second.
+    Each text is in both that have its letters, the last ones with explicit advances and from right to left.
+    """
+    bet, vav, shin = "\u05d1\u05d5\u05e9"
+    patah, holam, dagesh, rafe, dot = "\u05b7\u05b9\u05bc\u05bf\u05c1"
+    own = {"faces": ("Pillow WMF Pointed Forms",)}
+    texts = (
+        (bet + holam + bet,),
+        (bet + dagesh + bet,),
+        (bet + holam + patah + bet,),
+        (bet + dagesh + patah + bet,),
+        (shin + dot + bet,),
+        (shin + dagesh + dot + bet,),
+        (vav + holam + bet, own),
+        (bet + rafe + dagesh + bet, own),
+        (bet + rafe + bet, own),
+        (holam + bet + dagesh,),
+        (dagesh + patah + bet,),
+        (bet + holam + patah + bet, {"steps": (12, 5, 3, 10)}),
+        (bet + dagesh + patah + bet, {"steps": (12, 5, 3, 10)}),
+        (bet + holam + dagesh, {"options": 0x80}),
+    )
+    paper_cells(d, ("Pillow WMF Any Marks", "Pillow WMF Pointed Forms"), texts)
+
+
+def signs_alone(d):
+    """Thaana's signs without a letter, after digits, letters of other scripts and spaces, on their paper.
+
+    The last texts have a Thai sign and one of Devanagari after a digit, forced to go from right to left.
+    """
+    haa, sign, other = "\u0780\u07a6\u07aa"
+    texts = (
+        (f"3{sign}",),
+        (f"3{sign}{other}",),
+        (f"33 {sign}",),
+        (f" {sign}",),
+        (f"{haa}{sign}3{other}",),
+        (f"A{sign}",),
+        (f"A {sign}3",),
+        (f"{sign}3",),
+        (f"3.{sign}",),
+        (f"{haa} {sign}{haa}",),
+        (f"3{sign}", {"steps": (9, 12)}),
+        (f"3{sign}{haa}", {"options": 0x80}),
+        ("\u202e3\u0e34\u0e01", {"faces": ("Pillow WMF Thai",)}),
+        ("\u202e3\u093f\u0915", {"faces": ("Pillow WMF Devanagari", "Pillow WMF Old Devanagari")}),
+    )
+    paper_cells(d, ("Pillow WMF Thaana",), texts)
+
+
+def paper_cells(d, faces, texts):
+    """Texts on gray paper, in two halves of seven rows, each text in one face or in two beside each other."""
+    d.add(fixed.SetTextColor(0), fixed.SetBkMode(2), fixed.SetBkColor(0xC0C0C0), fixed.SetTextAlign(24))
+    for at, (string, *options) in enumerate(texts):
+        how = options[0] if options else {}
+        for column, face in enumerate(how.get("faces", faces)):
+            text_font(d, -15, face)
+            x, y = 2 + 64 * (at // 7) + 32 * column, 15 + 18 * (at % 7)
+            d.add(ext_text_w(d, x, y, string, options=how.get("options", 0), advances=how.get("steps", ())))
+
+
 def beside_scripts(d):
     """Letters that need no layout beside Hebrew, in a face with rules for them, and Gothic, which are pairs of units.
 
@@ -4890,6 +4954,8 @@ FEATURES = (
     ("letter-forms", letter_forms, (128,)),
     ("indic-deletions", indic_deletions, (128,)),
     ("hebrew", hebrew, (128, 51)),
+    ("points-beside", points_beside, (128,)),
+    ("signs-alone", signs_alone, (128,)),
     ("loose-accents", loose_accents, (128,)),
     ("hebrew-bitmaps", hebrew_bitmaps, (128,)),
     ("beside-scripts", beside_scripts, (128, 51)),
