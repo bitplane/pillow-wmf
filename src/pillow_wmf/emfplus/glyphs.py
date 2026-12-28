@@ -555,11 +555,15 @@ class GlyphSource(OutlineFont):
         They are scanned as the pixels of unsmoothed text are, with the font's dropout control in both directions,
         in a bitmap with room for the points off the outline's curves.
         """
+        control = self._dropout_control(index)
+        if self.postscript:
+            # All lines by now. Their scan depends on the point that a contour starts from, so it stays the font's.
+            return scan_outline([[point for point, _ in contour] for contour in contours], **control)
         arcs = scan_contours(contours)
         points = arcs.points
-        if self._scaler().diagonal and not self.postscript:
+        if self._scaler().diagonal:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        return scan_outline(arcs, points=points, **self._dropout_control(index))
+        return scan_outline(arcs, points=points, **control)
 
     def _sampled(self, index: int, max_pixels: int) -> Glyph:
         """A glyph as a mask of samples, which its positions within a pixel share."""
