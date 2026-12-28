@@ -477,8 +477,11 @@ class VectorStrike(CodedGlyphs):
     def alignment_cell(self):
         """The ascent and descent that place the baseline, if to a sixteenth of a pixel: those of a GM_ADVANCED run
         laid out in device pixels."""
-        if not self.device_layout:
-            return None
+        return self.exact_cell if self.device_layout else None
+
+    @property
+    def exact_cell(self):
+        """The ascent and descent, cut to a sixteenth of a pixel."""
         lengths = self.font.ascent, self.font.pixel_height - self.font.ascent
         return tuple(Fraction(int(length * self.vertical * 16), 16) for length in lengths)
 

@@ -435,9 +435,18 @@ class _Run:
 
     @cached_property
     def baseline(self):
-        ascent, descent = self.font.alignment_cell or (self.font.ascent, self.font.descent)
+        # GDI rounds where a stroke font's baseline comes to lie on the page, not the point that it is reckoned from.
+        exact = self.strike is not None and self.precise_origin is not None
+        cell = self.strike.exact_cell if exact else self.font.alignment_cell
+        ascent, descent = cell or (self.font.ascent, self.font.descent)
         offset = {0: ascent, TA_BOTTOM: -descent, TA_BASELINE: 0}[self.alignment.vertical]
-        baseline = self.y + (-offset if self.upended else offset)
+        offset = -offset if self.upended else offset
+        if not exact:
+            baseline = self.y + offset
+        elif self.quarters:
+            baseline = 2 * self.y - rounded(self.precise_origin[1] - offset)
+        else:
+            baseline = rounded(self.precise_origin[1] + offset)
         if self.mirrored_layout and self.alignment.horizontal:
             # Mirroring the run's reference edge translates both components of
             # paired spacing, while glyph order and individual offsets stay LTR.
@@ -864,7 +873,11 @@ class _Run:
                 return [(start, self.baseline, length)]
             # A turned raster run with explicit advances has its rules end at the pixel where it does.
             whole = self.raster and self.advances and self.reflected and self.precise_origin is not None
-            return [(start, self.baseline, offsets[-1] if whole else rounded(self.width))]
+            if self.keeps_pixels:
+                width = rounded(Fraction(self.pens.total, 65536))
+            else:
+                width = offsets[-1] if whole else rounded(self.width)
+            return [(start, self.baseline, width)]
         overhang = self.font.background_overhang[0] if self.raster else 0
         inks = [self._reach(glyph) if self.quarters else glyph.ink_span for glyph in self.glyphs]
         return [
