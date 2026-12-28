@@ -7,6 +7,7 @@ and F are thin diagonal strokes, a hairline frame and a narrow wedge, so
 PostScript-outline faces can be tested against the TrueType face.
 A second font gives the width of its stems, which a rasterizer can go by when
 it makes letters of small sizes heavier, and wants gray text at all sizes.
+A third is the first in units half as large.
 FontTools is a development dependency; tests use the committed OTF.
 """
 
@@ -16,6 +17,7 @@ from pathlib import Path
 
 FAMILY = "Pillow WMF CFF"
 STEMS_FAMILY = "Pillow WMF CFF Stems"
+HALVES_FAMILY = "Pillow WMF CFF Halves"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/cff.otf"
 # Counterclockwise outer contours fill CFF outlines (the reverse of TrueType).
 POLYGONS = {
@@ -64,31 +66,34 @@ def _polygons(points):
     return draw
 
 
-def font_bytes(family=FAMILY, private=None):
+def font_bytes(family=FAMILY, private=None, scale=1):
     glyphs = {
         ".notdef": _polygons([((0, 0), (400, 0), (400, 500), (0, 500))]),
         "space": _polygons([]),
         **{name: _ring if name == "C" else _polygons(POLYGONS[name]) for name in "ABCDEF"},
     }
-    return built(family, glyphs, ADVANCES, private, gray=bool(private))
+    return built(family, glyphs, ADVANCES, private, gray=bool(private), scale=scale)
 
 
-def built(family, glyphs, advances, private=None, *, gray=False):
-    """A font of ``glyphs``, by functions that draw them with a pen, that can want ``gray`` text at all sizes."""
+def built(family, glyphs, advances, private=None, *, gray=False, scale=1):
+    """A font of ``glyphs``, by functions that draw them with a pen, that can want ``gray`` text at all sizes.
+
+    It has ``scale`` thousand units to the em, and what the functions draw in thousandths is as much larger."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.boundsPen import BoundsPen
     from fontTools.pens.t2CharStringPen import T2CharStringPen
+    from fontTools.pens.transformPen import TransformPen
     from fontTools.ttLib import newTable
 
     order = list(glyphs)
-    builder = FontBuilder(1000, isTTF=False)
+    builder = FontBuilder(1000 * scale, isTTF=False)
     builder.setupGlyphOrder(order)
     builder.setupCharacterMap({32: "space", **{ord(name): name for name in order[2:]}})
     charstrings, bearings = {}, {}
     for name, draw in glyphs.items():
-        pen, bounds = T2CharStringPen(advances[name], None), BoundsPen(None)
-        draw(pen)
-        draw(bounds)
+        pen, bounds = T2CharStringPen(advances[name] * scale, None), BoundsPen(None)
+        for target in (pen, bounds):
+            draw(TransformPen(target, (scale, 0, 0, scale, 0, 0)))
         charstrings[name], bearings[name] = pen.getCharString(), floor((bounds.bounds or (0,))[0])
     builder.setupCFF(
         f"{family.replace(' ', '')}-Regular",
@@ -96,8 +101,8 @@ def built(family, glyphs, advances, private=None, *, gray=False):
         charstrings,
         private or {},
     )
-    builder.setupHorizontalMetrics({name: (advances[name], bearings[name]) for name in order})
-    builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=100)
+    builder.setupHorizontalMetrics({name: (advances[name] * scale, bearings[name]) for name in order})
+    builder.setupHorizontalHeader(ascent=800 * scale, descent=-200 * scale, lineGap=100 * scale)
     builder.setupNameTable(
         {
             "familyName": family,
@@ -111,11 +116,11 @@ def built(family, glyphs, advances, private=None, *, gray=False):
         }
     )
     builder.setupOS2(
-        sTypoAscender=800,
-        sTypoDescender=-200,
-        sTypoLineGap=100,
-        usWinAscent=900,
-        usWinDescent=300,
+        sTypoAscender=800 * scale,
+        sTypoDescender=-200 * scale,
+        sTypoLineGap=100 * scale,
+        usWinAscent=900 * scale,
+        usWinDescent=300 * scale,
         fsType=0,
         fsSelection=0x40,
         ulCodePageRange1=1,
@@ -135,7 +140,12 @@ def stems_font_bytes():
     return font_bytes(STEMS_FAMILY, {"StdVW": 150})
 
 
+def halves_font_bytes():
+    return font_bytes(HALVES_FAMILY, scale=2)
+
+
 if __name__ == "__main__":
     FONT_PATH.write_bytes(font_bytes())
     print(FONT_PATH)
     FONT_PATH.with_name("cff-stems.otf").write_bytes(stems_font_bytes())
+    FONT_PATH.with_name("cff-halves.otf").write_bytes(halves_font_bytes())

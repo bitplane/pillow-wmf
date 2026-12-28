@@ -31,7 +31,7 @@ from ..instructions import Fitted, FontPrograms, Kind
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_contours, scan_outline, sign
-from ..postscript_outline import LARGE, PlainOutline, bent_lines, stem_darkening
+from ..postscript_outline import LARGE, PlainOutline, bent_lines, stem_darkening, stem_width
 from ..postscript_scan import ScanRules
 from ..stem_hints import StemHints
 from .outline import Builder, Outline
@@ -308,17 +308,16 @@ class GlyphSource(OutlineFont):
 
     def _widening(self, index: int) -> int:
         """How many samples in all the rows of a pixel are added to the right edges of a glyph on the device."""
-        smoothing, pixels = self.smoothing, self._pixels_up()
+        smoothing = self.smoothing
         if smoothing is Smoothing.NONE:
             return 0
         if not self.postscript:
             return smoothing.across if self._smeared() else 0
-        samples = smoothing.across * smoothing.down
         if self._smeared():
             return bold_repeats(self._sides[0], smoothing.across, smoothing.down)
         if smoothing is Smoothing.GRAY and not self.embolden:
-            darkening = stem_darkening(self.standard_stems.darkening(index), self.units_per_em, pixels)
-            return floor(darkening * samples + Fraction(1, 2))
+            stem = self.standard_stems.darkening(index)
+            return stem_darkening(stem_width(stem, self.units_per_em, *self._sample_matrix()[::2]))
         return 0
 
     def _cleartype(self) -> bool:
@@ -358,10 +357,6 @@ class GlyphSource(OutlineFont):
 
     def _pixels_down(self) -> int:
         return max(abs(self.em[2]), abs(self.em[3])) + 0x8000 >> 16
-
-    def _pixels_up(self) -> int:
-        """The height of the em along itself."""
-        return hypotenuse(*self.em[2:]) + 0x8000 >> 16
 
     # Glyphs
 

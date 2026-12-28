@@ -404,7 +404,13 @@ def test_a_figure_without_length_has_no_dashes():
         # World components too large to convert keep the device's sixteenths, and those past 2^31 wrap.
         ((1.0, 0.0, 1e30, 1.0), (32, 160), (32, 10)),
         ((1.0, 1e30, 0.0, 1.0), (160, 0), (10, 0)),
-        ((1.0, 0.0, 3e8, 1.0), (32, 160), (2 - 3 * 10**9 + 2**32, 10)),
+        ((1.0, 0.0, 3e8, 1.0), (32, 160), (2**32 - 3 * 10**9, 10)),
+        # The inverse of one that GDI nearly cannot has the error of a float32.
+        (
+            (1.0010342597961426, 0.9998029470443726, 1.0010342597961426, 0.9998030662536621),
+            (176, 176),
+            (-113616, 113624),
+        ),
         # A transform GDI cannot invert takes every vector to none.
         ((2.0, 0.0, float("inf"), 2.0), (160, 16), (0, 0)),
         ((2.0, 0.0, float("nan"), float("nan")), (160, 16), (0, 0)),
