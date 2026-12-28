@@ -537,14 +537,10 @@ def logical_unit(column, linear, unit):
     return (dx / length, dy / length), length
 
 
-def baseline_vector(column, world_baseline):
-    """The unit device baseline and the logical-to-28.4 scale along it, in single precision."""
-    a, c = column
-    length = float32(sqrt(float32(float32(a) * float32(a)) + float32(float32(c) * float32(c))))
-    ux, uy = float32(float32(a) / length), float32(float32(c) / length)
-    wx, wy = world_baseline
-    scale = float32(float32(sqrt(float32(float32(wx * wx) + float32(wy * wy)))) * 16)
-    return ux, uy, scale
+def logical_scale(unit) -> float:
+    """The 28.4 length of a logical unit from its device image (see ``logical_unit``), in single precision."""
+    x, y = unit
+    return float32(float32(sqrt(float32(float32(x * x) + float32(y * y)))) * 16)
 
 
 def turned_advances(letters, spaces, logical_length):

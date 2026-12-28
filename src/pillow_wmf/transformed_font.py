@@ -63,6 +63,13 @@ class Frame:
     descent_vector: tuple[int, int]
 
 
+def _nearest_start(first, samples) -> int:
+    """The pixels from the edge before a ClearType bitmap's first sample to the edge nearest to it. The ink starts
+    ``first`` 64ths of a pixel from the origin."""
+    start = Fraction(first) / 64
+    return cleartype_start(start + Fraction(samples // 2, samples), samples) - cleartype_start(start, samples)
+
+
 def device_box(bounds, matrix) -> tuple[float, float]:
     """The device width and height of a font's notional bounding box (left, bottom, right, top) through a matrix."""
     left, bottom, right, top = bounds
@@ -436,10 +443,12 @@ class TransformedFont(OutlineFont):
             top, height = first, last - first
             if not self._off_axes():
                 left += self._raised(index, 0, floor(min(xs) / 64), across[0])
-                if not gray and self.matrix[0] and self._placed_sideways(index):
+                if not gray and self._placed_sideways(index):
                     # The bitmap starts at the pixel edge nearest to its first sample, not at the one before it.
-                    start = Fraction(min(xs)) / 64
-                    left += cleartype_start(start + Fraction(1, 2)) - cleartype_start(start)
+                    if self.matrix[0]:
+                        left += _nearest_start(min(xs), samples)
+                    else:
+                        top += _nearest_start(min(ys), rows)
                 top += self._raised(index, 1, first, low)
         if self._off_axes():
             left, top = (at + by for at, by in zip((left, top), self._slanted(index)[0], strict=True))
@@ -641,11 +650,17 @@ class TransformedFont(OutlineFont):
             right, down = self._corner(self.matrix)
             return (right, down) if self.postscript else (rounded(right), -rounded(-down))
         a, b, c, d = map(_fixed, self.matrix)
-        _, top = self.turned.cell(index)
-        top *= self._room()
         descent = self.turned.descent
-        # Halves go to the right and to the top.
-        return rounded(a * top) + rounded(-b * descent), -rounded(-c * top) - rounded(d * descent)
+        # Halves of the descent go to the right and to the top.
+        return self._top(index, a) + rounded(-b * descent), self._top(index, c) - rounded(d * descent)
+
+    def _top(self, index, along) -> int:
+        """The pixels from a glyph's top to its origin, along one of the page's axes.
+
+        The driver scales it to 64ths of a pixel first, as it does the outline's points.
+        """
+        _, top = self.turned.cell(index)
+        return half_away(Fraction(rounded(along * top * self._room() * 64), 64))
 
     def _room(self) -> Fraction:
         """The share of its em that a glyph on its side is drawn at, which leaves room for simulated bold."""
@@ -811,17 +826,15 @@ class TransformedFont(OutlineFont):
         it lies at the font's ascent.
         """
         left, _, right, _ = self.bounds
-        _, top = self.turned.cell(index)
-        top *= self._room()
         box = []
         for axis, along in enumerate(map(Fraction, self.matrix[::2])):
             if not along:
                 box.append((-inf, inf, inf))
                 continue
             low, high = sorted((along * left, along * right))
-            # The glyph's own top is at the scale of ``_shift``, the ascent only in a level run.
+            # The glyph's own top is as in ``_shift``, the ascent at its scale only in a level run.
             ascent = (along if axis else _fixed(along)) * self.turned.ascent
-            by = half_away(ascent) - half_away(_fixed(along) * top)
+            by = half_away(ascent) - self._top(index, _fixed(along))
             box.append((floor(low) - (1 if axis else 2) - by, ceil(high) + 1 - by, inf))
         return box
 
@@ -1116,18 +1129,22 @@ class TransformedFont(OutlineFont):
     def turned_samples(self) -> bool:
         """Whether ClearType samples the glyphs along the run as it would upright.
 
-        So it does turned by a quarter or a half. GDI samples each glyph
-        CLEARTYPE_SAMPLES times a pixel along the run: see ``cleartype_end``.
+        So it does turned by a quarter or a half: see ``cleartype_end``. A quarter turn takes the run down the page,
+        where a pixel has as many samples as the ink has rows of them.
         """
         a, b, c, d = self.matrix
         return self._cleartype() and (not a and not d or not b and not c and a < 0 < d)
+
+    def _samples_along(self) -> int:
+        """How many samples ClearType takes of a pixel along a run on the page's axes."""
+        return CLEARTYPE_SAMPLES if self.matrix[0] else self.cleartype_rows
 
     def _span(self, index: int) -> tuple[Fraction, Fraction]:
         """Where the glyph's ink starts and ends along the run, in pixels from its origin.
 
         The ink is the outline's control box, sheared for italic. Turned by
-        a quarter, its ends are in 28.4, the driver's units; turned by a half,
-        they are exact. The caller holds the font's lock.
+        a quarter, its ends are in 26.6, as the rasterizer has them; turned by
+        a half, they are exact. The caller holds the font's lock.
         """
         face = self._ft_face()
         face.load_glyph(index if 0 <= index < face.num_glyphs else 0, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
@@ -1140,7 +1157,7 @@ class TransformedFont(OutlineFont):
         length = self.frame().base_length
         if self.matrix[0]:
             return min(xs) * Fraction(length) / 16, max(xs) * Fraction(length) / 16
-        return tuple(Fraction(half_away(float32(float(x) * length)), 16) for x in (min(xs), max(xs)))
+        return tuple(Fraction(half_away(float32(float(x) * length * 4)), 64) for x in (min(xs), max(xs)))
 
     def _sampled_end(self, index: int) -> int:
         end = self._span(index)[1] + self.embolden
@@ -1148,7 +1165,7 @@ class TransformedFont(OutlineFont):
             # The font-wide bitmap leaves no room for simulated bold.
             right = self.bounds[2] + half_away(Fraction(self.slant * self.bounds[3], 0x10000))
             end = min(end, Fraction(half_away(abs(Fraction(self.matrix[2])) * right * 16), 16))
-        return cleartype_end(end)
+        return cleartype_end(end, self._samples_along())
 
     def sampled_end(self, index: int) -> int:
         """The whole pixels along the run from the origin that ClearType's samples of the glyph's ink cover.
@@ -1161,7 +1178,7 @@ class TransformedFont(OutlineFont):
     def sampled_start(self, index: int) -> int:
         """The first whole pixel along the run from the origin that ClearType's samples of the glyph's ink cover."""
         with self._lock:
-            return cleartype_start(self._span(index)[0])
+            return cleartype_start(self._span(index)[0], self._samples_along())
 
     def ink(self, index: int) -> tuple[int, int]:
         """The glyph's black-box start and end along the baseline, 28.4."""
