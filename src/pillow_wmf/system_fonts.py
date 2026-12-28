@@ -299,6 +299,12 @@ class InstalledFace:
     # What its names say, none if DirectWrite lists the named styles of the font in its place, and which of those it is.
     names: FontNames | None = field(default=None, repr=False, compare=False)
     style: NamedStyle | None = field(default=None, repr=False, compare=False)
+    # That of its family for GDI+, if it is another.
+    listed_as: str = ""
+
+    @property
+    def listed_family(self) -> str:
+        return self.listed_as or self.family
 
     @cached_property
     def member(self) -> Member | None:
@@ -414,6 +420,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
                 names=names,
                 style=style,
                 full_name=f"{family} {style.name}",
+                listed_as=style.listed_family(family),
             )
             for style in named
         )
@@ -684,6 +691,7 @@ class SystemFontCollection(FontCollection):
                     family_alias=face.family_alias,
                     names=font.names if named or not font.styles else None,
                     style=face.style if named else None,
+                    listed_as=face.listed_family,
                 )
                 entries.append(entry)
                 carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
@@ -701,8 +709,8 @@ class SystemFontCollection(FontCollection):
             self._related_to[word] = Relations(entry for entry in entries if entry.member is not None)
         return self._related_to[word]
 
-    def face_alike(self, face: FontFace, kind: tuple[Member, bool]) -> FontFace:
-        found = face if kind == (face.member, face.italic) else self.alike(face)[kind]
+    def face_alike(self, face: FontFace, kind: tuple[Member, bool], family: str = "") -> FontFace:
+        found = self.alike(face, family)[kind]
         return self._load(found) or face if isinstance(found, InstalledFace) else found
 
     def slanted_alike(self, face: FontFace, request: FontRequest) -> FontFace:
@@ -787,7 +795,7 @@ class SystemFontCollection(FontCollection):
             # The copy holds no realized sizes: those keep FreeType handles.
             face = self._loaded[entry] = face and copy(face)
             if face and entry.font is not None:
-                face.family = entry.family
+                face.family, face.listed_family = entry.family, entry.listed_family
         elif isinstance(self._loaded[entry], StyledFace):
             self._loaded[entry] = copy(self._loaded[entry].face)
         return self._loaded[entry]

@@ -284,7 +284,7 @@ class Relations:
         self.alike: dict[tuple, dict] = {}
         for face in faces:
             self.weights.setdefault(face.member.group, set()).add(face.member.weight)
-            alike = self.alike.setdefault((face.family.casefold(), face.member.family), {})
+            alike = self.alike.setdefault((face.listed_family.casefold(), face.member.family), {})
             alike.setdefault((face.member, face.italic), face)
 
 
@@ -948,14 +948,18 @@ class FontCollection:
         """The weights that a family has in the width of one of its fonts and in a slope."""
         return self._related(member).weights.get(replace(member, slope=slope).group, (0,))
 
-    def alike(self, face: FontFace) -> dict:
-        """The fonts that have the name and the family of one, by what they are in it and whether GDI has them as italic."""
-        found = self._related(face.member).alike.get((face.family.casefold(), face.member.family), {})
-        return found | {(face.member, face.italic): face}
+    def alike(self, face: FontFace, family: str = "") -> dict:
+        """The fonts that GDI+ has by the name of one, by what they are in the family and whether GDI has them as italic.
 
-    def face_alike(self, face: FontFace, kind: tuple[Member, bool]) -> FontFace:
+        With the name of a ``family`` they are those of the same font that GDI+ has by that name, if any.
+        """
+        own, family = face.listed_family.casefold(), (family or face.listed_family).casefold()
+        found = self._related(face.member).alike.get((family, face.member.family), {})
+        return found | {(face.member, face.italic): face} if family == own else found
+
+    def face_alike(self, face: FontFace, kind: tuple[Member, bool], family: str = "") -> FontFace:
         """The one of these that is of a kind."""
-        return face if kind == (face.member, face.italic) else _made(self.alike(face)[kind])
+        return _made(self.alike(face, family)[kind])
 
     def slanted_alike(self, face: FontFace, request: FontRequest) -> FontFace:
         """The outline font with the name of one that has the slant of a request, or the font itself if none has.

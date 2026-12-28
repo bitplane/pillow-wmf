@@ -175,7 +175,7 @@ def _named(data: bytes, index: int) -> list[FontFace]:
     faces = []
     for family in _families(data, index):
         named = copy(face)
-        named.family = family
+        named.family = named.listed_family = family
         faces.append(named)
     return faces
 

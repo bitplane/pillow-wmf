@@ -24,6 +24,8 @@ from .font_tables import NumberedFont, font_number, reading_font, style_location
 # Names that a family's name goes without, as LOGFONT has members for them.
 MEMBERS = frozenset(("regular", "bold", "italic", "bold italic"))
 ELIDABLE = 0x2
+# The places on axes whose names DirectWrite leaves out of a family's, whatever they are, and GDI+ with it.
+USUAL = (("wght", 375, 425), ("wght", 675, 725), ("ital", 0, 0), ("ital", 1, 1))
 # The most that is looked at to name the styles: for each on each axis, all that the font names. Fonts have some
 # thousands.
 COMPARED = 1 << 20
@@ -62,10 +64,16 @@ class NamedStyle:
     name: str = ""
     # Its place on each axis in 2.14, which instructions can ask for.
     coordinates: tuple[int, ...] = ()
+    # The suffix for GDI+.
+    listed_suffix: str = ""
 
     def family(self, name: str) -> str:
         """The family of the style in a font whose family has a name."""
         return f"{name} {self.suffix}" if self.suffix else name
+
+    def listed_family(self, name: str) -> str:
+        """The same for GDI+, which may have other styles in one family."""
+        return f"{name} {self.listed_suffix}" if self.listed_suffix else name
 
     def member(self, names: FontNames) -> Member:
         """What the style is in the family of a font with these names."""
@@ -100,7 +108,8 @@ def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:
             if all(style.suffix for style in styles):
                 # Text that asks for the font by its own name would find none, where Windows' lists have it so.
                 own = _style(font, 0, {axis.axisTag: axis.defaultValue for axis in font["fvar"].axes}).suffix
-                styles += [replace(style, suffix="") for style in styles if style.suffix == own]
+                plain = {} if any(not style.listed_suffix for style in styles) else {"listed_suffix": ""}
+                styles += [replace(style, suffix="", **plain) for style in styles if style.suffix == own]
             return tuple(styles)
     except FormatError:
         return ()
@@ -126,7 +135,7 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
     axes, places = font["STAT"].table.DesignAxisRecord.Axis, font["STAT"].table.AxisValueArray.AxisValue
     names, slanted = font["name"], bool(font["OS/2"].fsSelection & 1)
     weight, italic = location.get("wght", font["OS/2"].usWeightClass), slanted or location.get("ital", 0) > 0
-    width, found, parts, called = location.get("wdth", 0), {}, [], []
+    width, found, parts, listed, called = location.get("wdth", 0), {}, [], [], []
     for value in places:
         if value.Format == 4 and all(
             location.get(axes[record.AxisIndex].AxisTag) == record.Value for record in value.AxisValueRecord
@@ -149,19 +158,35 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
         if value.Flags & ELIDABLE or value in called:
             continue
         called.append(value)
+        if not _usual(value, axes):
+            listed.append(value)
         if name.casefold() in MEMBERS:
             continue
         if value.Format != 4 and (tag, _nominal(value)) in (("wght", 700), ("ital", 1)):
             continue
         parts.append(value)
-    suffix, name = (
+    suffix, listed_suffix, name = (
         " ".join(filter(None, (names.getDebugName(value.ValueNameID) for value in values)))
-        for values in (parts, called)
+        for values in (parts, listed, called)
     )
     if not name:
         name = names.getDebugName(getattr(font["STAT"].table, "ElidedFallbackNameID", None) or 2) or "Regular"
     cell = font["OS/2"].usWinAscent, font["OS/2"].usWinDescent
-    return NamedStyle(number, suffix, round(weight), location.get("wght", weight), italic, width, cell, name)
+    place = location.get("wght", weight)
+    return NamedStyle(number, suffix, round(weight), place, italic, width, cell, name, listed_suffix=listed_suffix)
+
+
+def _usual(value, axes) -> bool:
+    """Whether DirectWrite leaves the name of a STAT value out of a family's.
+
+    Of a value for several axes it goes by the first alone, so that a condensed bold font could be the bold one of the
+    normal width. Here all have to be usual.
+    """
+    if value.Format == 4:
+        places = [(axes[record.AxisIndex].AxisTag, record.Value) for record in value.AxisValueRecord]
+    else:
+        places = [(axes[value.AxisIndex].AxisTag, _nominal(value))]
+    return all(any(tag == each and low <= place <= high for each, low, high in USUAL) for tag, place in places)
 
 
 def _nominal(value) -> float:
