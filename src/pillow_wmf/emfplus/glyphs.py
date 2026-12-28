@@ -548,7 +548,7 @@ class GlyphSource(OutlineFont):
         return ScanRules(
             self._sample_matrix(),
             self.units_per_em,
-            stems.stated(index),
+            stems.stated(index, plus=True),
             plus=True,
             holes=not stems.overlapping,
             fitted=self.hinted and self.fitted,

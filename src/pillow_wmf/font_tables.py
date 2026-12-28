@@ -335,6 +335,8 @@ class StandardStems:
     chosen: bytes | tuple[int, ...] = ()
     # The widths of upright and of level stems that each dictionary states, or else its least usual one, or None.
     given: tuple[tuple[int | None, int | None], ...] = ()
+    # The same as GDI+ has them, where one that isn't stated is that of the other direction before the least usual one.
+    given_plus: tuple[tuple[int | None, int | None], ...] = ()
     # The width that GDI+ goes by, by dictionary: that of upright stems, whatever the level ones have, or else theirs.
     upright: tuple[int, ...] = (STANDARD_STEM,)
     # Whether the parts of its letters can overlap, as only those of a CFF2 table should.
@@ -351,9 +353,9 @@ class StandardStems:
         chosen = self._chosen(glyph)
         return self.upright[chosen] if chosen < len(self.upright) else STANDARD_STEM
 
-    def stated(self, glyph: int) -> tuple[int | None, int | None]:
-        chosen = self._chosen(glyph)
-        return self.given[chosen] if chosen < len(self.given) else (None, None)
+    def stated(self, glyph: int, *, plus: bool = False) -> tuple[int | None, int | None]:
+        chosen, given = self._chosen(glyph), self.given_plus if plus else self.given
+        return given[chosen] if chosen < len(given) else (None, None)
 
     def _chosen(self, glyph):
         return self.chosen[glyph] if glyph < len(self.chosen) else 0
@@ -376,17 +378,15 @@ class StandardStems:
     def _stated(cls, dictionaries, chosen=(), overlapping=False):
         dictionaries = list(dictionaries)
         stated = [[*filter(None, _stems(private, "Std{}W"))] or [STANDARD_STEM] for private in dictionaries]
-        given = tuple(
-            tuple(
-                width or usual
-                for width, usual in zip(_stems(private, "Std{}W"), _stems(private, "StemSnap{}"), strict=True)
-            )
-            for private in dictionaries
-        )
+        given, given_plus = [], []
+        for private in dictionaries:
+            (upright, level), usual = _stems(private, "Std{}W"), _stems(private, "StemSnap{}")
+            given.append((upright or usual[0], level or usual[1]))
+            given_plus.append((upright or level or usual[0], level or upright or usual[1]))
         bold = _number(dictionaries[0], "ForceBold") > _number(dictionaries[0], "ForceBoldThreshold")
         upright = tuple(widths[0] for widths in stated)
         widths = tuple(min(max(widths), 2 * min(widths)) for widths in stated)
-        return cls(widths, chosen, given, upright, overlapping, bold)
+        return cls(widths, chosen, tuple(given), tuple(given_plus), upright, overlapping, bold)
 
 
 def _number(private, name):
