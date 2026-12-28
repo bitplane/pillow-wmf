@@ -123,6 +123,7 @@ on:
           - font-edges
           - font-axes
           - font-styles
+          - font-names
           - font-links
           - font-links-large
           - emf-fonts

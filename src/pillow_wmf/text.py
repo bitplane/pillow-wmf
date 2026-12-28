@@ -35,7 +35,7 @@ from .font_requests import (
     StockFont,
     drawn_substitutions,
 )
-from .font_weight import mapper_slant_cost, mapper_weight_cost, usual_place
+from .font_weight import mapper_class_cost, mapper_slant_cost, mapper_weight_cost, usual_place
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
@@ -162,23 +162,52 @@ def keeps_family(requested, installed, *, first=False):
     goes to the face listed ``first``, as Arial is.
     """
 
-    def cost(pitch, family):
-        hint = requested & 0x70
-        if not hint and family:
-            hint = 0x20
-        penalty = {0: pitch & 1, 1: 15000 if pitch & 2 else 0}.get(requested & 3, 0 if pitch & 2 else 350)
-        if hint != family:
-            penalty += 9000 + 50 * ((hint > 0x30) != (family > 0x30)) if family else 8000
-        return penalty
-
     # Arial, Times New Roman and Courier New.
-    defaults = ((2, 0x20), (2, 0x10), (1, 0x30))
-    named, default = cost(installed & 3, installed & 0x70), min(9000 + cost(*default) for default in defaults)
+    default = min(9000 + mapper_class_cost(each, requested) for each in (0x22, 0x12, 0x31))
+    named = mapper_class_cost(installed, requested)
     return named < default or (first and named == default)
 
 
 # The families that bundled faces of their own stand in for.
 BUNDLED_SYMBOLS = ("wingdings", "symbol")
+
+
+def other_names(face) -> dict[str, int]:
+    """What GDI finds a face by besides the name of its family, casefolded, and what each costs in its mapper: its family's
+    name in another language and its own, as long as LOGFONT can hold. Raster faces have neither."""
+    alias, own = (getattr(face, name, "")[:31].casefold() for name in ("family_alias", "full_name"))
+    names = {alias: 1} | {own: 0}
+    return {name: cost for name, cost in names.items() if name and name != face.family.casefold()}
+
+
+def goes_by(face, name: str) -> bool:
+    """Whether GDI finds a face by a casefolded name."""
+    return name == face.family.casefold() or name in other_names(face)
+
+
+def of_family(face, name: str) -> bool:
+    """Whether a casefolded name is that of a face's family, in English or the other language."""
+    return name in (face.family.casefold(), getattr(face, "family_alias", "")[:31].casefold())
+
+
+def found_by(name: str, family: Iterable, others: Iterable) -> list:
+    """Of the faces of a family and others with its name, those that GDI weighs: a family's name hides the same one in
+    another language."""
+    family = [*family]
+    return family + [face for face in others if not (family and other_names(face)[name])]
+
+
+def hints(request: FontRequest) -> tuple[int, bool]:
+    """What a request says of the kind of face besides weight and slant. Any family will do for symbols."""
+    return request.pitch_and_family & 0x73, request.charset == 2
+
+
+def class_cost(face, hinted: tuple[int, bool]) -> int:
+    """The mapper's penalty for the pitch and family of a face, given the ``hints`` of a request."""
+    requested, symbols = hinted
+    if symbols and not requested & 0x70:
+        requested |= face.pitch_and_family & 0x70
+    return mapper_class_cost(face.pitch_and_family, requested)
 
 
 def _key(face) -> tuple[str, int, bool]:
@@ -210,20 +239,29 @@ def _listed(faces) -> tuple[dict[tuple[str, int, bool], "FontFace | BitmapFontFa
     return listed, tuple(others)
 
 
-def _nearest(faces, weight, italic) -> "FontFace | BitmapFontFace":
+def _nearest(faces, weight, italic, hinted=None, name=None) -> "FontFace | BitmapFontFace":
     """The face of a family that costs GDI's mapper the least, where one that will be emboldened counts as bolder.
 
-    Of faces that cost the same, one of the requested slant wins, then the
-    first by ``usual_place``, then the one supplied first. The styles of a
-    variable font are in the order of the font.
+    ``hinted`` are the ``hints`` of the request, which tell apart faces that say different things of their class.
+    Of faces that cost the same, one whose family has the ``name`` wins, then
+    the one asked for, then one of the requested slant, then the first by
+    ``usual_place``, then the one supplied first. The styles of a variable
+    font are in the order of the font.
     """
 
-    def cost(key):
-        face, (nearby, slanted) = faces[key], key
-        penalty = mapper_weight_cost(nearby, weight, bold_from=face.bold_from) + mapper_slant_cost(slanted, italic)
-        return penalty, slanted != italic, 0 if isinstance(face, StyledFace) else usual_place(face)
+    def cost(face):
+        penalty = mapper_weight_cost(face.weight, weight, bold_from=face.bold_from)
+        penalty += mapper_slant_cost(face.italic, italic) + (0 if hinted is None else class_cost(face, hinted))
+        slanted, named = face.italic != italic, other_names(face).get(name)
+        return (
+            penalty + (named or 0),
+            named is not None,
+            slanted or face.weight != weight,
+            slanted,
+            0 if isinstance(face, StyledFace) else usual_place(face),
+        )
 
-    return _made(faces[min(faces, key=cost)])
+    return _made(min(faces, key=cost))
 
 
 def _made(face) -> TextFace:
@@ -331,6 +369,10 @@ class FontCollection:
                 raise ValueError(f"Ambiguous font face: {face.family}")
             known.add(kind)
         self._faces, self._others = _listed(faces)
+        self._others_named: dict[str, list] = {}
+        for face in self._faces.values():
+            for name in other_names(face):
+                self._others_named.setdefault(name, []).append(face)
         if default_font is not None and self.supplied_face(default_font) is None:
             raise ValueError(f"Invalid default font: {self.face_name(default_font)!r} is not supplied")
 
@@ -427,7 +469,7 @@ class FontCollection:
         faces = []
         name = face.family.casefold()
         for family in self.fallbacks.get(name) or self.fallbacks.get(name.removeprefix("@"), ()):
-            fallback = self._select_face((family.casefold(), request.weight or 400, bool(request.italic)))
+            fallback = self._select_face(family.casefold(), request, hinted=False, own_names=False)
             if fallback is None:
                 # As where the registry links a font that is not installed.
                 self._report(request, face, "linked font unavailable", requested=family)
@@ -556,13 +598,16 @@ class FontCollection:
             self._report(request, face, missing.reason)
             return face
 
-    def supplied_face(self, request: FontRequest | None, *, outline: bool = False) -> TextFace | None:
+    def supplied_face(
+        self, request: FontRequest | None, *, outline: bool = False, own_names: bool = True
+    ) -> TextFace | None:
         """The face ``resolve`` draws ``request`` with, where the collection has the requested family.
 
-        None where it lacks the family, or the face Windows would substitute for it, and another stands in.
+        None where it lacks the family, or the face Windows would substitute for it, and another stands in. Without
+        ``own_names`` it is found by that of its family alone.
         """
         try:
-            return self._supplied(self._request(request), outline, families=False)
+            return self._supplied(self._request(request), outline, families=False, own_names=own_names)
         except _Unavailable:
             return None
 
@@ -591,8 +636,8 @@ class FontCollection:
 
     def has_postscript_family(self, request: FontRequest) -> bool:
         """Whether the collection's faces of the requested family have PostScript (CFF) outlines."""
-        faces = self._family_faces(self._aliased(self.face_name(request)))
-        return any(face.outline and not face.truetype for face in faces.values())
+        faces = self._named_faces(self._aliased(self.face_name(request)))
+        return any(face.outline and not face.truetype for face in faces)
 
     def raster_default(self, request: FontRequest, scale: Scale) -> tuple[str, BitmapFontFace | None] | None:
         """The raster face Windows' mapper draws a missing family in, and the collection's face of it; or None.
@@ -629,10 +674,10 @@ class FontCollection:
 
     def _raster_face(self, family, request):
         """The collection's raster face of a family, in the style nearest to a request, or None."""
-        face = self._select_face((self._aliased(family), request.weight or 400, bool(request.italic)))
+        face = self._select_face(self._aliased(family), request)
         return face if face and face.raster else None
 
-    def _supplied(self, request, outline, *, families=True, missing=False, scale=None):
+    def _supplied(self, request, outline, *, families=True, missing=False, scale=None, own_names=True):
         """The supplied face Windows' mapper draws ``request`` with.
 
         A missing family gives way to the one Windows substitutes, unless
@@ -641,9 +686,11 @@ class FontCollection:
         collection has none to draw with.
         """
         family = self._aliased(self.face_name(request))
-        key = family, request.weight or 400, bool(request.italic)
-        face = self._select_face(key)
-        if face is None and (key[1:] == (400, False) or self.synthesize_styles and key[1] in (400, 700)):
+        weight = request.weight or 400
+        face = self._select_face(family, request, own_names=own_names)
+        if face is None and (
+            (weight, bool(request.italic)) == (400, False) or self.synthesize_styles and weight in (400, 700)
+        ):
             face = self._bundled_face(family)
         if face is None and family in BUNDLED_SYMBOLS:
             raise _Unavailable(family, "bundled font")
@@ -666,7 +713,7 @@ class FontCollection:
         if not face.outline and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones.
             substitute = self._outline_substitute(request, outline)
-            face = self._select_face((self._aliased(substitute), *key[1:]))
+            face = self._select_face(self._aliased(substitute), request)
             if face is None:
                 face = self._bundled_face(substitute.casefold())
             if face is None:
@@ -675,7 +722,7 @@ class FontCollection:
         if self._keeps(request, face):
             return face
         substitute = self._substitute(request)
-        replacement = self._select_face((self._aliased(substitute), *key[1:]))
+        replacement = self._select_face(self._aliased(substitute), request)
         if replacement is None:
             replacement = self._bundled_face(substitute.casefold())
         if replacement is None:
@@ -734,7 +781,7 @@ class FontCollection:
 
         Aliases apply, but no other family stands in.
         """
-        face = self._select_face((self._aliased(family), request.weight or 400, bool(request.italic)))
+        face = self._select_face(self._aliased(family), request, hinted=False, own_names=False)
         return face if face and face.outline else None
 
     def covering_face(self, request: FontRequest, *codepoints: int, tag: str | None = None) -> FontFace | None:
@@ -775,7 +822,7 @@ class FontCollection:
     def _stand_in_text(self, request):
         """The face that ``resolve`` draws a missing family of western text in, without a report."""
         substitute = self._aliased(self._substitute(request))
-        return self._select_face((substitute, request.weight or 400, bool(request.italic))) or self._stand_in("")
+        return self._select_face(substitute, request) or self._stand_in("")
 
     def arabic_fallback(self, request: FontRequest, characters: str, face: TextFace) -> TextFace | None:
         """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
@@ -917,7 +964,7 @@ class FontCollection:
         """
         italic = bool(request.italic)
         faces = {} if face.italic == italic else self._family_faces(face.family.casefold())
-        faces = {key: each for key, each in faces.items() if each.outline and key[1] == italic}
+        faces = [each for (_, slanted), each in faces.items() if each.outline and slanted == italic]
         return _nearest(faces, request.weight or 400, italic) if faces else face
 
     def __getstate__(self):
@@ -947,15 +994,22 @@ class FontCollection:
         level = self._family_faces(family[1:])
         return {style: face.vertical_face for style, face in level.items() if face.vertical_face is not None}
 
-    def _select_face(self, key):
-        """The exact face, else, as GDI's mapper does, the family's nearest.
-        Realization simulates the missing bold or italic."""
-        face = self._faces.get(key)
-        if face is not None:
-            return _made(face)
-        family, weight, italic = key
-        faces = self._family_faces(family)
-        return _nearest(faces, weight, italic) if faces and self.synthesize_styles else None
+    def _named_faces(self, name):
+        """The faces that GDI finds by a name. Of outline fonts, one with an @ gives the vertical ones."""
+        if name.startswith("@") and not (faces := self._family_faces(name)):
+            faces = (face.vertical_face for face in self._named_faces(name[1:]))
+            return [face for face in faces if face is not None]
+        return found_by(name, self._family_faces(name).values(), self._others_named.get(name, ()))
+
+    def _select_face(self, name, request, *, hinted=True, own_names=True):
+        """The face that GDI's mapper takes for a name. Realization simulates the missing bold or italic."""
+        weight, italic = request.weight or 400, bool(request.italic)
+        faces, level = self._named_faces(name), name.removeprefix("@")
+        if not own_names:
+            faces = [face for face in faces if of_family(face, name) or of_family(face, level)]
+        if not self.synthesize_styles:
+            faces = [face for face in faces if (face.weight, face.italic) == (weight, italic)]
+        return _nearest(faces, weight, italic, hints(request) if hinted else None, level) if faces else None
 
     def _charset(self, request):
         # GDI realizes SYMBOL_CHARSET for the legacy family named Symbol, not
