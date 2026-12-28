@@ -270,15 +270,20 @@ def linear_states(sheet):
 
 
 def linear_corners(sheet):
-    """Rectangles with more than two colours, and ones that are not valid."""
+    """Rectangles whose reserved colours are not copies, and ones that are not valid.
+
+    Windows draws nothing with the first, second and fourth of the colours, unless there are preset ones.
+    """
+    presets = ((1, {"preset_colors": THREE}),)
+    every = (0, {}), *presets, (2, {"horizontal_blend": SOFT, "wrap_mode": 4})
     colors = [
-        (RED, BLUE, GREEN, YELLOW),  # Four different corners.
-        (RED, BLUE, 0, 0),
-        (RED, RED, BLUE, BLUE),
-        (RED, BLUE, RED, GREEN),
+        ((RED, BLUE, GREEN, YELLOW), presets),
+        ((RED, BLUE, 0, 0), presets),
+        ((RED, RED, BLUE, BLUE), every),
+        ((RED, BLUE, RED, GREEN), presets),
     ]
-    for index, corners in enumerate(colors):
-        for row, fields in enumerate(({}, {"preset_colors": THREE}, {"horizontal_blend": SOFT, "wrap_mode": 4})):
+    for index, (corners, rows) in enumerate(colors):
+        for row, fields in rows:
             x, y = 32 * index, 20 * row
             fields = {"wrap_mode": 0} | fields
             sheet.add(

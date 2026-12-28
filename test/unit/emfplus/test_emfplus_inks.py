@@ -195,8 +195,7 @@ def test_a_gradient_follows_the_transform_of_the_drawing():
 
 
 def test_a_brush_that_gdi_plus_cannot_prepare_draws_nothing():
-    corners = LinearGradientBrush(0, (0.0, 0.0, 8.0, 8.0), (RED, BLUE, GREEN, WHITE))
-    image = picture(everything(), brushes=[corners])
+    image = picture(everything(), brushes=[LinearGradientBrush.create((0.0, 0.0, 0.0, 8.0), RED, BLUE)])
     assert set(image.get_flattened_data()) == {(255, 255, 255)}
 
 
