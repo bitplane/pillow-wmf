@@ -13,7 +13,8 @@ from typing import NamedTuple
 from .font_scaler import fix, lines_per_em
 from .freetype_face import fine_points
 from .mapping import rounded
-from .outline_scan import cubic_lines
+from .numeric import half_away
+from .outline_scan import cubic_lines, raw_contours
 from .smoothing import GRAY_SAMPLES
 
 # Samples an em up to which lines follow curves the most closely, and from which they don't follow them any less.
@@ -159,6 +160,27 @@ def postscript_contours(outline, matrix, units_per_em, samples=1, *, shift=(0, 0
         if lines and (thin or size >= LARGE or reaches_a_row([y for (_, y), _ in lines], Fraction(1, 64))):
             contours.append([(x / samples, y / samples) for (x, y), _ in lines])
     return contours
+
+
+def path_commands(outline, matrix, *, shift=(0, 0)):
+    """The contours of an outline in font units as figures of a path in 28.4: the start, then lines and cubic curves.
+
+    It goes through a ``matrix`` as in ``OutlineFont`` and moves by ``shift`` pixels. The points are in 65536ths of a
+    pixel, y down, and lose what is below a 16th.
+    """
+    a, b, c, d = map(fix, matrix)
+    right, down = (half_away(65536 * Fraction(pixels)) for pixels in shift)
+    figures = []
+    for contour in raw_contours(outline, 0):
+        points = [(((a * u + b * v + right) // 4096, (c * u + d * v + down) // 4096), on) for (u, v), on in contour]
+        start = at = points[0][0]
+        rest, commands = iter(points[1:] + points[: not points[-1][1]]), []
+        for point, on in rest:
+            command = (at, point) if on else (at, point, next(rest)[0], next(rest)[0])
+            at = command[-1]
+            commands.append(command)
+        figures.append((start, tuple(commands)))
+    return figures
 
 
 def covering_samples(stem, *along) -> int:

@@ -316,12 +316,8 @@ def arc_commands(raw):
     return expanded[0][0], tuple(commands)
 
 
-def arc_polygon(raw):
-    """A 26.6 contour of (point, on-curve) pairs as a 28.4 polygon, its arcs flattened as a path's curves are."""
-    figure = arc_commands(raw)
-    if figure is None:
-        return []
-    start, commands = figure
+def command_polygon(start, commands):
+    """The start and commands of a 28.4 path figure as a polygon, its arcs flattened as a path's curves are."""
     polygon = [start]
     for command in commands:
         polygon += flatten_cubic(command) if len(command) == 4 else [command[1]]
