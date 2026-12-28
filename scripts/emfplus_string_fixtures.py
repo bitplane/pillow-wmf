@@ -961,6 +961,28 @@ def upright_cff_origins(sheet):
             sheet.string(text, rect, size, family=family, style=style, flags=flags, corners=False)
 
 
+def upright_cff_turned(sheet):
+    """Upright glyphs with PostScript outlines, in ClearType, in bold italic and in bold, by ``DrawDriverString``: on
+    level baselines, on ones at an angle, and last on one turned by 90 degrees, whose matrix has what is left of the
+    angle's cosine.
+
+    Windows takes that rest for zero, and measures the glyph as it does on a level baseline.
+    """
+    cells = (
+        ("\u3042", (23, -6), 52.0, BOLD | ITALIC, 0),
+        ("\u30fc", (56, 0), 54.0, BOLD | ITALIC, 30),
+        ("\u4e00", (95, -11), 54.0, BOLD, 20),
+        ("\u3042", (14, 45), 30.0, BOLD | ITALIC, 0),
+        ("\u4e00", (44, 25), 52.0, BOLD | ITALIC, 0),
+        ("\u4e00", (87, 35), 30.0, BOLD | ITALIC, 0),
+        ("\u30fc", (51, 82), 52.0, BOLD | ITALIC, 90),
+    )
+    sheet.hint(CLEAR)
+    options = CHARACTERS | DriverStringOption.VERTICAL | ADVANCE
+    for text, at, size, style, angle in cells:
+        sheet.text(text, at, size, options=options, family=UPRIGHT_CFF, style=style, matrix=turn(angle))
+
+
 def upright_origins(sheet):
     """Single upright glyphs, moved across the column so that by the cell of the realized font fitted to the grid
     their origins lie 0.45 to 1.35 of a pixel past a pixel's edge, a tenth further in each column. By rows: the
@@ -3286,6 +3308,7 @@ SHEETS = {
     "upright-lean": upright_lean,
     "upright-smooth": upright_smooth,
     "upright-cff-origins": upright_cff_origins,
+    "upright-cff-turned": upright_cff_turned,
     "upright-origins": upright_origins,
     "upright-marks": upright_marks,
     "upright-vert-marks": upright_vert_marks,
