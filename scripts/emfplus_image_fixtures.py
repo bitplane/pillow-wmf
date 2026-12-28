@@ -146,9 +146,10 @@ class Sheet:
 
 
 def formats():
-    """Each pixel format at 1:1 and enlarged by the simplest filter and the default one."""
+    """Each pixel format that GDI+ draws at 1:1 and enlarged by the simplest filter and the default one."""
     sheet = Sheet()
-    names = [name for name in PixelFormat if name not in (PixelFormat.UNDEFINED, PixelFormat.CMYK_32BPP)]
+    others = PixelFormat.UNDEFINED, PixelFormat.CMYK_32BPP, PixelFormat.GRAYSCALE_16BPP
+    names = [name for name in PixelFormat if name not in others]
     for index, pixel_format in enumerate(names):
         x, y = index % 4 * 32, index // 4 * 30
         image = sheet.define(packed(9, 7, pixel_format))
