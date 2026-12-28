@@ -112,7 +112,7 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         face_name=font.family.split("\0", 1)[0][:31],
     )
     for family in (request.face_name, *GENERIC_FAMILIES):
-        face = fonts.supplied_face(replace(request, face_name=family))
+        face = fonts.supplied_face(replace(request, face_name=family), own_names=False)
         # The vertical faces are GDI's: to GDI+ their names are those of missing families.
         if face and face.outline and face.turned is None:
             face = fonts.slanted_alike(face, replace(request, face_name=family))
