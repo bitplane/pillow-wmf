@@ -249,7 +249,7 @@ class TextRuns(TextRealization):
             measured=self.measuring,
             grows=not self.mapping.rotated and min(self.mapping.linear_scale) > 0,
             part=part,
-            whole_advances=face.whole_advances,
+            whole_advances=run.whole_advances,
             ansi_run=characters is None or set(characters) <= single_byte_characters(ansi_page),
             mixed_run=characters is not None and mixes_pages(characters, ansi_page),
             covers_ink=face.turned is not None or one_item,
@@ -456,9 +456,8 @@ class TextRuns(TextRealization):
         rotating = bool(matrix[1] or matrix[2] or request.escapement % 3600)
         placing = {"advances": run.advances, "baseline": baseline, "spaces": spaces}
         if not explicit:
-            # Glyph indexes and faces that go by whole pixels when level go by the letters' own device advances, not
-            # whole logical units.
-            whole = face.whole_advances or run.glyph_indices is not None
+            # Glyph indexes go by the letters' own device advances too, not whole logical units.
+            whole = run.whole_advances or run.glyph_indices is not None
             placing |= own_advances(
                 font, letters, spaces, baseline, unit, logical_length, rotating=rotating, extra=extra, whole=whole
             )

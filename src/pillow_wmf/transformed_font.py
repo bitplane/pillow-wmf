@@ -958,6 +958,8 @@ class TransformedFont(OutlineFont):
             if quarter:
                 glyph = self.glyph(index, 1 << 30)
                 start, size = glyph.bearing[1], glyph.size[1]
+                if not size:
+                    return 0, 16  # The font's box leaves nothing of a thin letter.
                 backward = c < 0
             else:
                 # A glyph on its side has its own place in whole pixels each way.
