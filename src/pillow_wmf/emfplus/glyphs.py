@@ -6,7 +6,6 @@ text, and the others count samples that are scanned like them.
 """
 
 from collections import defaultdict
-from collections.abc import Callable
 from ctypes import byref
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -24,9 +23,10 @@ from ..embolden import embolden, postscript_turned, repeated, thicken, turned_cl
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse, lines_per_em
 from ..font_tables import StandardStems
-from ..freetype_face import FREETYPE, Face, UnrealizedFont, load_placed
+from ..freetype_face import UnrealizedFont, load_fitted, load_placed
 from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
+from ..instructions import Fitted, FontPrograms, Kind
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
@@ -236,8 +236,8 @@ class GlyphSource(OutlineFont):
     # The widths of a PostScript font's upright stems, by glyph.
     standard_stems: StandardStems | None = None
     stem_hints: StemHints | None = None
-    # The font with what its instructions do on Windows, by the kind of text; see ``font_queries.answering``.
-    programs: Callable | None = field(default=None, repr=False, compare=False)
+    # What fits the glyphs of smoothed text, for a TrueType face with instructions.
+    instructions: FontPrograms | None = field(default=None, repr=False, compare=False)
     _masks: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _samples: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
@@ -260,7 +260,7 @@ class GlyphSource(OutlineFont):
             postscript=not face.truetype,
             standard_stems=face.standard_stems,
             stem_hints=face.stem_hints,
-            programs=face.programs,
+            instructions=face.instructions,
             **options,
         )
 
@@ -268,30 +268,25 @@ class GlyphSource(OutlineFont):
 
     def _ft_face(self):
         try:
-            if self._face is None and (data := self._instructed_as_cleartype()) is not None:
-                with FREETYPE:
-                    self._face = Face.outlines(data)
             return super()._ft_face()
         except UnsupportedOperation:
             self.ink_spans.get(0)  # Reading PostScript outlines names their table, if that is what is damaged.
             raise
 
-    def _instructed_as_cleartype(self) -> bytes | None:
-        """The font whose instructions move points as in ClearType, which those of gray text do as well.
+    def _fits_smoothed(self) -> bool:
+        return self.instructions is not None and self.fitted and self.hinted and self.smoothing is not Smoothing.NONE
+
+    def _fitted_glyph(self, index: int, width: int, height: int, grids) -> Fitted | None:
+        """A glyph as its instructions fit it, which they do for gray text as in ClearType; None without any that run.
 
         They hear nothing of a size that is not the same across and up.
         """
-        if self.programs is None or not (self.hinted and self.fitted) or self.smoothing is Smoothing.NONE:
+        if not self._fits_smoothed():
             return None
         xx, xy, _, yy = self.em
-        on_side = not (xx or yy)
-        return self.programs(
-            smoothing="cleartype",
-            stretched=False,
-            rotated=bool(xx and xy),
-            vertical=on_side,
-            grids=self._offset_grids(self.em),
-        )
+        kind = Kind(rotated=bool(xx and xy), vertical=not (xx or yy), grids=grids)
+        # Their size is in whole 64ths of a pixel.
+        return self.instructions.fitted(index, (max(1, width >> 10) << 10, max(1, height >> 10) << 10), kind)
 
     def _offset_grids(self, turn) -> tuple[int, int]:
         # However the letters are turned, their parts go where they do in level text.
@@ -543,6 +538,11 @@ class GlyphSource(OutlineFont):
         grids = self._offset_grids(turn)
         plain = PlainOutline.load(face, index) if self.postscript else None
         face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
+        fitted = self._fitted_glyph(index, width, height, grids)
+        if fitted is not None and load_fitted(face, index, flags, fitted):
+            return fitted.advance, face.glyph.outline, None
+        if self._fits_smoothed():
+            flags |= ft.FT_LOAD_NO_HINTING
         load_placed(face, index, flags, self.composites, grids)
         advance, outline = face.glyph.advance.x, face.glyph.outline
         if plain is None or len(plain.points) != len(outline.points):

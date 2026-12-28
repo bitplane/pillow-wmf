@@ -17,7 +17,6 @@ import freetype as ft
 
 from .binary import FormatError
 from .budget import recall
-from .components import offset_grids
 from .embolden import postscript_repeats
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_family import FontNames, family_name
@@ -220,10 +219,14 @@ class FontFace:
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
             self.composites = self.standard_stems = self.stem_hints = None
+            # The instructions of TrueType outlines as ClearType text runs them; None without any.
+            self.instructions = None
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
                 self.hinted = "fpgm" in font or boxes.instructed()
                 self.composites = boxes.composites()
+                if self.hinted:
+                    self.instructions = boxes.programs(font, style.coordinates if style is not None else ())
                 maxp = font["maxp"]
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
@@ -709,6 +712,7 @@ class FontFace:
             outlined=outlined,
             compatible_widths=not size.natural_widths,
             programs=self.programs,
+            instructions=self.instructions,
             cleartype_rows=self.cleartype_rows(size.whole),
         )
 
@@ -927,6 +931,7 @@ class FontFace:
                 whole_pixels=face.scaled_widths.whole_pixels,
                 compatible_widths=not natural_widths,
                 programs=face.programs,
+                instructions=face.instructions,
             )
 
         styles = synthetic_bold, synthetic_italic, blank, natural_widths, proportional
@@ -964,13 +969,9 @@ class FontFace:
         cleartype_rows = self.cleartype_rows(whole)
         try:
             answered = self.answered(
+                # ``instructions`` fit letters for ClearType.
                 stretched=stretched,
-                smoothing=size.smoothing,
-                compatible=not size.natural_widths,
-                symmetric=cleartype_rows > 1,
-                bold=size.bold and size.smoothing == "cleartype",
-                grids=offset_grids((1, 0, int(size.italic), 1), cleartype=size.smoothing == "cleartype"),
-                large=size.bold and size.smoothing == "cleartype" and whole > 50,
+                smoothing=None if size.smoothing == "cleartype" else size.smoothing,
             )
             with FREETYPE:
                 font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)
@@ -1036,6 +1037,7 @@ class FontFace:
             plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
             blank=size.blank,
             composites=self.composites,
+            instructions=self.instructions,
             strike=strike,
             outlines=outlines,
             turned_masks=turned_masks,
