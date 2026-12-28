@@ -254,20 +254,15 @@ class GlyphSource(OutlineFont):
             self.ink_spans.get(0)  # Reading PostScript outlines names their table, if that is what is damaged.
             raise
 
-    def _fits_smoothed(self) -> bool:
-        return self.instructions is not None and self.fitted and self.hinted and self.smoothing is not Smoothing.NONE
-
     def _fitted_glyph(self, index: int, width: int, height: int, grids) -> Fitted | None:
         """A glyph as its instructions fit it, which they do for gray text as in ClearType; None without any that run.
 
         They hear nothing of a size that is not the same across and up.
         """
-        if not self._fits_smoothed():
-            return None
         xx, xy, _, yy = self.em
-        kind = Kind(rotated=bool(xx and xy), vertical=not (xx or yy), grids=grids)
-        # Their size is in whole 64ths of a pixel.
-        return self.instructions.fitted(index, (max(1, width >> 10) << 10, max(1, height >> 10) << 10), kind)
+        smoothed = self.smoothing is not Smoothing.NONE
+        kind = Kind(cleartype=smoothed, rotated=bool(xx and xy), vertical=smoothed and not (xx or yy), grids=grids)
+        return self.instructions.fitted(index, (max(1, width), max(1, height)), kind)
 
     def _offset_grids(self, turn) -> tuple[int, int]:
         # However the letters are turned, their parts go where they do in level text.
@@ -422,10 +417,10 @@ class GlyphSource(OutlineFont):
         grids = self._offset_grids(turn)
         plain = PlainOutline.load(face, index) if self.postscript else None
         face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
-        fitted = self._fitted_glyph(index, width, height, grids)
-        if fitted is not None and load_fitted(face, index, flags, fitted):
-            return fitted.advance, face.glyph.outline, None
-        if self._fits_smoothed():
+        if self.instructions is not None and self.fitted and self.hinted:
+            fitted = self._fitted_glyph(index, width, height, grids)
+            if fitted is not None and load_fitted(face, index, flags, fitted):
+                return fitted.advance, face.glyph.outline, None
             flags |= ft.FT_LOAD_NO_HINTING
         load_placed(face, index, flags, self.composites, grids)
         advance, outline = face.glyph.advance.x, face.glyph.outline
@@ -593,12 +588,10 @@ class GlyphSource(OutlineFont):
         arcs = [contour for contour in map(turning_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        # A letter pressed flat in one of GDI+'s own pictures has arcs whose crossings are not those that halving finds.
         return scan_outline(
             arcs,
             closed=self._closed(),
             points=points,
-            halved=False,
             **self._dropout_control(index),
         )
 

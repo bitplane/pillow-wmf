@@ -650,7 +650,6 @@ def scan_rows(
     touched=False,
     scale=(1, 1),
     points=(),
-    halved=True,
     room=(0, 0),
 ):
     """The columns of the pixels in each row that a TrueType outline of 26.6 device points covers, y down.
@@ -671,7 +670,6 @@ def scan_rows(
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
     pixel is the one whose centre is nearer to the middle of the stretch.
-    ``halved`` is whether ``smart`` finds the ends of stretches as ``_halved_crossing`` and ``_stepped_crossing`` do.
     PostScript outlines have none of this: with the rules in ``postscript`` they are scanned by ``scan_letters``.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
@@ -778,11 +776,8 @@ def scan_rows(
         for segment in segments:
             for line, crossings in _crossings_by_line([segment], axis, unit).items():
                 for position, _ in crossings:
-                    if halved:
-                        crossing = _halved_crossing if len(segment) == 3 else _stepped_crossing
-                        found[line, position] = crossing(segment, axis, unit, line)
-                    else:
-                        found[line, position] = (position + (unit // 2 if len(segment) == 2 else 0)) // unit
+                    crossing = _halved_crossing if len(segment) == 3 else _stepped_crossing
+                    found[line, position] = crossing(segment, axis, unit, line)
         return found
 
     def beyond(axis, line, start, end, pixel):
