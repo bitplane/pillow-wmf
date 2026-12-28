@@ -713,12 +713,14 @@ class TransformedFont(OutlineFont):
             scales = CLEARTYPE_SAMPLES, self.cleartype_rows
         else:
             scales = (GRAY_SAMPLES if self.smoothing == "gray" else 1,) * 2
+        diagonal = self._glyph_scaler(index).diagonal  # Moved right before it is scanned.
         shift = self._corner(self.matrix) if self._sideways(index) else (0, 0)
         whole = self._shift(index) if self._sideways(index) else (0, 0)
         edges = []
         for axis, samples in enumerate(scales):
             up = -1 if axis else 1  # Rounded with y up.
-            values = [up * samples * point[axis] for contour in contours for point, _ in contour]
+            nudge = 0 if axis else diagonal
+            values = [up * samples * point[axis] + nudge for contour in contours for point, _ in contour]
             first, last = floor((min(values) + 31) / 64), floor((max(values) + 32) / 64)
             last += first == last
             corner, place = (last, -(-last // samples)) if axis else (first, first // samples)
