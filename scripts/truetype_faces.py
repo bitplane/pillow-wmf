@@ -8,10 +8,8 @@ from pathlib import Path
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-GITHUB = "https://raw.githubusercontent.com/"
-GOOGLE = "google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/"
-NOTO = "notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/hinted/ttf/"
-# Where a font is and its SHA-256, by its full name. The programs of some glyphs of the last one fail at some sizes.
+GOOGLE = "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/"
+# Where a font is and its SHA-256, by its full name.
 FACES = {
     "Tinos": (GOOGLE + "ofl/tinos/Tinos-Regular", "60a0e8ef0c04dd5dd69ffe91025fa2ae5836cbd35600a82ba031977557e2cb61"),
     "Cousine": (GOOGLE + "ofl/cousine/Cousine-Regular", "1da22250675fc4c42fcf3a9736c44bc0570516105331443b663fd5cfbd1412fe"),
@@ -25,7 +23,6 @@ FACES = {
     "PT Sans Italic": (GOOGLE + "ofl/ptsans/PT_Sans-Web-Italic", "5a90fe2d0cd798700935240580bdcc12c0ffc9102c0c7163b3418e13bc21debd"),
     "Lato Italic": (GOOGLE + "ofl/lato/Lato-Italic", "e399c44efe1387100531d26c7e4800c5d12251b890d6654a3098c7c679cb1786"),
     "Carlito Italic": (GOOGLE + "ofl/carlito/Carlito-Italic", "0b019225e58d702bfedcbd35c21696769f8ee115cb6343f84c2f240312450d1c"),
-    "Noto Serif Georgian": (NOTO + "NotoSerifGeorgian/NotoSerifGeorgian-Regular", "8a5614430701ffaa134cf7745468c75cfe6b3c849c5a526cbb92312ec07fc26e"),
 }  # fmt: skip
 LIBERATION = "Liberation Sans"
 LETTERS = {"plain": "".join(map(chr, range(33, 127))), "accents": "".join(map(chr, range(0xA1, 0xFF)))}
@@ -40,7 +37,7 @@ def fetch(directory):
     for name, (file, digest) in FACES.items():
         path = Path(directory) / f"{Path(file).name}.ttf"
         if not path.exists():
-            with urlopen(f"{GITHUB}{file}.ttf", timeout=60) as response:
+            with urlopen(f"{file}.ttf", timeout=60) as response:
                 path.write_bytes(response.read())
         result[name] = path.read_bytes()
         if hashlib.sha256(result[name]).hexdigest() != digest:

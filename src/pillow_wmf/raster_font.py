@@ -22,12 +22,14 @@ from .freetype_face import (
     dropout_control,
     halves_up,
     hinting_target,
+    load_fitted,
     load_glyph,
     load_placed,
     unpack_bitmap,
 )
 from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, PendingMask, RealizedFont, cleartype_end, cleartype_start, pixel_mask
+from .instructions import Fitted, FontPrograms, Kind
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import (
@@ -167,6 +169,8 @@ class RasterFont(RealizedFont):
     overflowing: frozenset = frozenset()
     # Where the components of composite glyphs go, for a TrueType face that has any.
     composites: object = None
+    # What fits the glyphs of ClearType text, for a TrueType face with instructions.
+    instructions: FontPrograms | None = None
     # The strike whose bitmaps the glyphs are drawn from, where it has them; see ``Strike``.
     strike: Strike | None = None
     # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
@@ -251,9 +255,12 @@ class RasterFont(RealizedFont):
         advance = None if self.natural_widths else self._settled_advance(index)
         if advance is not None and self.plain_masks is None:
             return advance, self.scan_masks
-        target = self._target if self.natural_widths else ft.FT_LOAD_TARGET_MONO
-        load_glyph(self.font, index, target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
-        instructed, masks = (self.font.glyph.advance.x + 32) // 64, self.scan_masks
+        if self.natural_widths:
+            width, masks = self._load_placed(index, self._target), self.scan_masks
+        else:
+            load_glyph(self.font, index, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+            width, masks = self.font.glyph.advance.x, self.scan_masks
+        instructed = (width + 32) // 64
         if self.plain_masks is not None and not self._instructed(index, instructed):
             instructed, masks = self._scaled_advance(index), self.plain_masks
         return instructed if advance is None else advance, masks
@@ -282,6 +289,9 @@ class RasterFont(RealizedFont):
 
     def _load_reduced(self, index, scale, design) -> None:
         """Load a glyph as instructions fit it at the em that the driver's ``scale`` makes a little smaller for bold."""
+        if self.smoothing == "cleartype":
+            self._load_placed(index, self._target)
+            return
         size, units = self.font.size, self.font.units_per_EM
         usual = size.x_scale, size.y_scale
         self.font.scale(*(half_away(Fraction(em * 64, units)) for em in scale.per_em))
@@ -326,7 +336,7 @@ class RasterFont(RealizedFont):
         if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
         plain = PlainOutline.load(self.font, index) if self.postscript else None
-        design = self._design_points(index) if self.smoothing and self.hinted else ()
+        design = self._design_points(index) if self.smoothing == "gray" and self.hinted else ()
         slot, slant, scale = self.font.glyph, self._stretched_slant, None
         if bold and self.hinted and not self.postscript and self.pixels_per_em:
             scale = self._driver_scaler(whole=self.scaled_widths is not None and self.scaled_widths.whole_pixels)
@@ -564,12 +574,32 @@ class RasterFont(RealizedFont):
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
         return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
 
-    def _load_placed(self, index, flags) -> None:
-        """Load a glyph with its components where GDI's scaler puts them."""
+    def _fitted(self, index) -> Fitted | None:
+        """A glyph as its instructions fit it for ClearType; None without any that run."""
+        whole = self.scaled_widths is not None and self.scaled_widths.whole_pixels
+        scale = self._driver_scaler(whole=whole) if self.instructions is not None else None
+        if scale is None:
+            return None
+        kind = Kind(
+            compatible=not self.natural_widths,
+            symmetric=self.cleartype_rows > 1,
+            stretched=not self.square_em,
+            grids=offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=True),
+        )
+        return self.instructions.fitted(index, scale.per_em, kind, bold=self.synthetic_bold)
+
+    def _load_placed(self, index, flags) -> int:
+        """Load a glyph with its components where GDI's scaler puts them, and return its advance in 26.6 pixels."""
         flags |= ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
+        if self.smoothing == "cleartype" and flags >> 16 & 15 == ft.FT_RENDER_MODE_LCD:
+            fitted = self._fitted(index)
+            if fitted is not None and load_fitted(self.font, index, flags, fitted):
+                return fitted.advance
+            flags |= ft.FT_LOAD_NO_HINTING
         grids = offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=self.smoothing == "cleartype")
         whole = self.scaled_widths is not None and self.scaled_widths.whole_pixels
         load_placed(self.font, index, flags, self.composites, grids, whole=whole)
+        return self.font.glyph.advance.x
 
     def _settled_advance(self, index) -> int | None:
         """The advance of an upright glyph of a TrueType font, or None if its instructions have to tell.

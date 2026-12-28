@@ -8,9 +8,8 @@ import pytest
 from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
-from pillow_wmf.cleartype_programs import replaced
 from pillow_wmf.face_metrics import ScaledWidths
-from pillow_wmf.font_queries import GETINFO, REPLACEMENT, answering
+from pillow_wmf.font_queries import GETINFO, REPLACEMENT, answering, replaced
 from pillow_wmf.glyph import cleartype_end, cleartype_start
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.outline_scan import scan_outline

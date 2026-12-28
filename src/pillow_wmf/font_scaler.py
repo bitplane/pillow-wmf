@@ -36,7 +36,7 @@ def _saturated(value):
     return max(-(2**31), min(2**31 - 1, value))
 
 
-def _divide(dividend, divisor):
+def divide(dividend, divisor):
     """Integer division rounded to nearest, halves away from zero."""
     quotient = (2 * abs(dividend) + abs(divisor)) // (2 * abs(divisor))
     return quotient if (dividend < 0) == (divisor < 0) else -quotient
@@ -48,7 +48,7 @@ def fix_mul(a, b):
 
 
 def fix_div(a, b):
-    return _saturated(_divide(a << 16, b))
+    return _saturated(divide(a << 16, b))
 
 
 def fix(value):
@@ -104,20 +104,42 @@ def hypotenuse(a, b):
     return isqrt(a * a + b * b - 1) + 1 << shift
 
 
-def _axis(scale, units_per_em):
-    """Scaling by ``scale`` 16.16 pixels per em to 26.6, in the narrowest arithmetic that holds it."""
+def _shares(scale, units_per_em) -> tuple[int, int]:
+    """The 26.6 pixels of ``scale`` 16.16 pixels per em and the units that take them, without the zeros both end in."""
     shift = min(scale & -scale, (units_per_em << 16) & -(units_per_em << 16)).bit_length() - 1
     numerator, denominator = scale >> shift, (units_per_em << 16) >> shift
     if numerator < 0x2000000:
         numerator <<= 6
     else:
         denominator >>= 6
+    return numerator, denominator
+
+
+def axis_scale(scale, units_per_em) -> Callable[[int], int]:
+    """Scaling by ``scale`` 16.16 pixels per em to 26.6, in the narrowest arithmetic that holds it."""
+    numerator, denominator = _shares(scale, units_per_em)
     if numerator >= 0x8000:
         factor = fix_div(numerator, denominator)
         return lambda value: fix_mul(value, factor)
     if not denominator & (denominator - 1):
         return lambda value: (value * numerator + (denominator >> 1)) // denominator
-    return lambda value: _divide(value * numerator, denominator)
+    return lambda value: divide(value * numerator, denominator)
+
+
+def fine_scales(scale, units_per_em) -> tuple[Callable[[int], int], Callable[[int], int]]:
+    """Scaling from 26.6 pixels back to 64ths of font units, and from these as ``axis_scale`` does from units."""
+    numerator, denominator = _shares(scale, units_per_em)
+    factor = fix_div(numerator, denominator) >> 6
+
+    def back(value):
+        return fix_div(value, factor)
+
+    whole = denominator & (denominator - 1)
+    if numerator < 0x1FF and not whole:
+        return back, lambda value: (value * numerator + (denominator >> 1)) // (denominator << 6)
+    if numerator < 0x8000 and whole:
+        return back, lambda value: divide(value * (numerator >> 6), denominator)
+    return back, lambda value: fix_mul(value, factor)
 
 
 @dataclass(frozen=True)
@@ -184,13 +206,13 @@ def _driver_matrix(matrix, units_per_em, *, slant=0, embolden=False):
     upem = units_per_em
     if not xy and not yx:
         pixels = abs(fix_mul(yy, upem))
-        points = int32(_divide(int32(pixels << 16) * 72, DPI))
+        points = int32(divide(int32(pixels << 16) * 72, DPI))
         if not pixels:
             return None
         one = 0x10000 if yy > 0 else -0x10000
-        rest = [one if xx == yy else fix_mul(xx, int32(_divide(upem << 16, pixels))), 0, 0, one]
+        rest = [one if xx == yy else fix_mul(xx, int32(divide(upem << 16, pixels))), 0, 0, one]
     else:
-        points = int32(hypotenuse(*(int32(_divide(value * upem * 72, DPI)) for value in (yx, yy))))
+        points = int32(hypotenuse(*(int32(divide(value * upem * 72, DPI)) for value in (yx, yy))))
         if not points:
             return None
         whole = ((points >> 15) + 1) >> 1
@@ -198,15 +220,15 @@ def _driver_matrix(matrix, units_per_em, *, slant=0, embolden=False):
             rest = [0, 0x10000 if xy > 0 else -0x10000, -0x10000 if xy > 0 else 0x10000, 0]
         else:
             if (whole + 1) * DPI < 0x8001:
-                per_em = _divide((upem << 16) * 0x480000, DPI * points)
+                per_em = divide((upem << 16) * 0x480000, DPI * points)
             else:
                 # Too large to divide by exactly, the em rounds to whole points.
-                per_em = _divide((upem << 16) * 72, DPI * whole)
+                per_em = divide((upem << 16) * 72, DPI * whole)
             rest = [fix_mul(value, int32(per_em)) for value in (xx, xy, yx, yy)]
     if slant:
         rest[2] += fix_mul(rest[0], slant)
         rest[3] += fix_mul(rest[1], slant)
-    em = int32(_divide(points * DPI, 72))
+    em = int32(divide(points * DPI, 72))
     rest = [fix_mul(value, em) for value in rest]
     if embolden and em + 0x8000 >> 16 > 50:
         rest = [_reduced(value) for value in rest]
@@ -262,7 +284,7 @@ def _fitted_scaler(rest, units_per_em, whole):
         if not scale_x or not scale_y:
             return None
     ems = scale_x, scale_y
-    return Scaler(*(_axis(em, units_per_em) for em in ems), turn, *pixels, ems, _diagonal(*rest))
+    return Scaler(*(axis_scale(em, units_per_em) for em in ems), turn, *pixels, ems, _diagonal(*rest))
 
 
 def em_scaler(em, units_per_em, *, fitted=True, whole=False) -> Scaler | None:
