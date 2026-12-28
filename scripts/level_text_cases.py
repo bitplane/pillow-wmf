@@ -7,7 +7,7 @@ those on which text drawn in one piece, or lines that end by its words, would co
 
 from dataclasses import replace
 
-from vertical_text_cases import BASELINE, CENTER, KERNED, LEFT, OUTLINE, RIGHT, SIDE, UPDATE, Run, emf
+from vertical_text_cases import BASELINE, CENTER, KERNED, LEFT, OUTLINE, RIGHT, SIDE, UPDATE, Run, emf, wmf
 
 KERNED_WHOLE, WHOLE = "Pillow WMF Kerning Whole", "Pillow WMF Accent Whole"
 UNDERLINED, STRUCK = {"underline": 1}, {"strikeout": 1}
@@ -77,6 +77,43 @@ LINES = (
     ("A A B", 8, (100, 110)),
     ("B A B", 10, (85, 142)),
 )
+# Underlined text with room between its words or letters, in fonts that go by whole pixels: its size, window, font,
+# quality, alignment, justification and character extra. The length of each is a fraction of a pixel over a whole one,
+# and most lines would end a pixel off if it were always cut off or always rounded up.
+SPACED = (
+    ("A!iB", 7, (150, 110), KERNED_WHOLE, 3, LEFT, (0, 0), 1),
+    ("A!iB", 8, (60, 130), WHOLE, 3, LEFT | BASELINE, (0, 0), 1),
+    ("ABAB", 7, (60, 70), KERNED_WHOLE, 4, RIGHT | BASELINE, (0, 0), 1),
+    ("! ! !", 9, (140, 150), KERNED_WHOLE, 5, LEFT | BASELINE, (0, 0), 1),
+    ("i!i!", 8, (140, 70), WHOLE, 4, RIGHT | BASELINE, (0, 0), 1),
+    ("ABAB", 11, (110, 130), WHOLE, 3, CENTER | BASELINE, (0, 0), 1),
+    ("A!iB", 9, (60, 150), WHOLE, 3, RIGHT | BASELINE, (0, 0), 1),
+    ("il A.B", 7, (120, 130), KERNED_WHOLE, 3, LEFT, (1, 2), 1),
+    ("! ! !", 6, (140, 50), KERNED_WHOLE, 3, LEFT | BASELINE, (2, 3), 0),
+    ("! ! !", 11, (80, 60), WHOLE, 3, RIGHT | BASELINE, (2, 1), 0),
+    ("A i B", 9, (50, 60), WHOLE, 3, LEFT | BASELINE, (2, 1), 0),
+    ("A i B", 9, (90, 100), KERNED_WHOLE, 3, RIGHT | BASELINE, (2, 2), 0),
+    ("! ! !", 10, (50, 90), KERNED_WHOLE, 5, CENTER | BASELINE, (2, 1), 0),
+    ("A!iB", 11, (140, 90), KERNED_WHOLE, 3, LEFT | BASELINE, (0, 0), 1),
+    ("i!i!", 11, (80, 130), KERNED_WHOLE, 4, LEFT | BASELINE, (0, 0), 1),
+    ("il A.B", 6, (80, 100), WHOLE, 3, LEFT | BASELINE, (1, 3), 0),
+    ("A i B", 11, (140, 140), KERNED_WHOLE, 3, CENTER | BASELINE, (0, 0), 1),
+    ("il A.B", 9, (140, 110), KERNED_WHOLE, 3, LEFT, (1, 2), 0),
+    ("A B AB", 8, (100, 100), WHOLE, 3, RIGHT | BASELINE, (2, 3), 0),
+    ("ABAB", 7, (110, 90), WHOLE, 3, RIGHT | BASELINE, (0, 0), 1),
+    ("A i B", 11, (110, 100), KERNED_WHOLE, 4, LEFT, (0, 0), 1),
+    ("i!i!", 11, (60, 70), WHOLE, 3, LEFT | BASELINE, (0, 0), 1),
+    ("ABAB", 6, (70, 140), KERNED_WHOLE, 5, LEFT | BASELINE, (0, 0), 1),
+    ("A!iB", 10, (120, 150), KERNED_WHOLE, 5, RIGHT | BASELINE, (0, 0), 1),
+    ("A i B", 8, (150, 80), KERNED_WHOLE, 5, LEFT, (2, 1), 1),
+    ("il A.B", 8, (150, 90), KERNED_WHOLE, 3, LEFT | BASELINE, (1, 4), 0),
+    ("! ! !", 8, (120, 100), KERNED_WHOLE, 3, LEFT, (0, 0), 1),
+    ("il A.B", 8, (110, 80), WHOLE, 5, RIGHT | BASELINE, (1, 1), 0),
+    ("A i B", 11, (90, 150), KERNED_WHOLE, 3, LEFT | BASELINE, (2, 1), 0),
+    ("i!i!", 6, (70, 130), WHOLE, 5, LEFT | BASELINE, (0, 0), 1),
+    ("! ! !", 10, (80, 70), WHOLE, 4, LEFT, (2, 2), 0),
+    ("A!iB", 10, (50, 70), KERNED_WHOLE, 5, LEFT | BASELINE, (0, 0), 1),
+)
 CODED_ALIGNMENTS = LEFT, UPDATE, UPDATE, UPDATE | RIGHT
 SCRIPT_WINDOWS = (
     *((100, 60), (110, 150), (120, 100), (90, 150), (90, 110), (80, 110), (120, 60), (150, 70)),
@@ -123,6 +160,13 @@ def _lines():
         )
 
 
+def _spaced():
+    for text, size, window, family, quality, alignment, justification, extra in SPACED:
+        font = UNDERLINED | {"quality": quality}
+        run = Run(text, turn=0, family=family, size=size, window=window, length=28, font=font)
+        yield replace(run, alignment=alignment, justification=justification, extra=extra)
+
+
 def _rows(runs, columns, top, height):
     """The runs in rows, each around the middle of its place."""
     for number, run in enumerate(runs):
@@ -131,6 +175,10 @@ def _rows(runs, columns, top, height):
         down = 4 if run.alignment & 24 == 0 else 12
         middle = round((column + 0.5) * SIDE / columns) - 2
         yield replace(run, at=(middle + side, round(top + row * height) + down))
+
+
+def cases():
+    yield "text-spaced-lines", wmf(_rows(_spaced(), 4, 0, 16))
 
 
 def emf_cases():

@@ -149,6 +149,7 @@ text-spacing
 text-centred
 text-turned-smoothed
 vector-between-pixels
+text-spaced-lines
 text-turned-spacing
 text-fitted-turned
 vector-slanted-spaced
