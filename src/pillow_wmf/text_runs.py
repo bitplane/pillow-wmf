@@ -456,9 +456,9 @@ class TextRuns(TextRealization):
         rotating = bool(matrix[1] or matrix[2] or request.escapement % 3600)
         placing = {"advances": run.advances, "baseline": baseline, "spaces": spaces}
         if not explicit:
-            # Glyph indexes and faces that go by whole pixels when level go by the letters' own device advances, not
-            # whole logical units.
-            whole = face.whole_advances or run.glyph_indices is not None
+            # Glyph indexes, faces that go by whole pixels when level and texts that skip the language pack go by the
+            # letters' own device advances, not whole logical units.
+            whole = face.whole_advances or run.glyph_indices is not None or bool(run.options & ETO_IGNORELANGUAGE)
             placing |= own_advances(
                 font, letters, spaces, baseline, unit, logical_length, rotating=rotating, extra=extra, whole=whole
             )
