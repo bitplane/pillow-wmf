@@ -64,6 +64,15 @@ MARKS = (
     ),
     *((4, 12, "Controls", em, 300, " \u0301", 3, 400, 0, (0, 0), ()) for em in (10, 12, 13, 15, 16, 17, 18, 19)),
 )
+# Soft hyphens between Hebrew letters, and a comma that stands nearly upside down.
+HYPHENS = (
+    *((3, 6, "Hyphens", em, 0, "\u05d0\u00ad\u05d0", 3, 400, 0, (0, 0), ()) for em in (8, 9, 10, 11, 13, 14)),
+    *((4, 6, "Hyphens Dash", em, 0, "\u05d0\u00ad\u05d0", 5, 400, 0, (0, 0), ()) for em in (8, 10)),
+    *(
+        (26, 24, "Vertical Back", em, 1550, "\uff0c", 5, 400, 0, (0, 0), (), VERTICAL)
+        for em in (8, 9, 11, 12, 13, 14, 15, 16)
+    ),
+)
 
 
 def emf_cases():
@@ -72,3 +81,4 @@ def emf_cases():
     yield "emf-text-rare-places", sign_item_cases.sheet(RARE)
     yield "emf-text-sideways-starts", sign_item_cases.sheet(SIDEWAYS)
     yield "emf-text-marks-on-spaces", sign_item_cases.sheet(MARKS)
+    yield "emf-text-soft-hyphens", sign_item_cases.sheet(HYPHENS)

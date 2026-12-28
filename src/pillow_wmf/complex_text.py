@@ -270,6 +270,8 @@ _ALL_TEN = {zero: script for script, zero in _DIGITS_APART.items()} | {
     )
 }
 _WESTERN_SIGNS = "\ua92e\ua9cf"
+# Soft hyphens and isolates, which are signs of Latin too.
+_WESTERN_FORMATS = "\xad\u2066\u2067\u2068\u2069"
 # Money of Bengal, Gujarat, Thailand, Israel and Vietnam, whose signs are apart from all others.
 _APART_SIGNS = "\u09fb\u0af1\u0e3f\u20aa\u20ab"
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
@@ -355,7 +357,7 @@ def _script(character):
     if category[0] == "M":
         name = _named_script(unicodedata.name(character, "LATIN"))
         return name if name != "COMBINING" else _script_of_mark(character)
-    return WESTERN if "A" <= character <= "Z" or "a" <= character <= "z" else NEUTRAL
+    return WESTERN if "A" <= character <= "Z" or "a" <= character <= "z" or character in _WESTERN_FORMATS else NEUTRAL
 
 
 def _script_by_name(character, code, category):
