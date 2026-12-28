@@ -26,6 +26,7 @@ from pillow_wmf.postscript_outline import (
     stem_width,
     whole_advance,
 )
+from pillow_wmf.postscript_scan import scan
 from pillow_wmf.smoothing import gray_levels, smeared_samples
 from pillow_wmf.wmf.objects import Font
 
@@ -127,6 +128,15 @@ def test_slanted_edges_lose_more():
     )
     assert [min(x for x, y in upright if y == row) for row in range(-7, 0)] == [1] * 7
     assert [min(x for x, y in slanted if y == row) for row in range(-7, 0)] == [3, 3, 2, 2, 2, 2, 1]
+
+
+def test_an_edge_that_leans_by_just_52_and_a_half_degrees_loses_as_much_as_a_flatter_one():
+    def rows(lean):
+        left, right = [8995 + lean * row for row in (0, 4)], [140067 + lean * row for row in (0, 4)]
+        corners = [(left[0], 0x4000), (right[0], 0x4000), (right[1], 0x44000), (left[1], 0x44000)]
+        return scan([corners], shift=0xB800)
+
+    assert rows(85408) == rows(85409) != rows(85407)
 
 
 def test_what_edges_take_leaves_no_gaps():
@@ -243,6 +253,13 @@ def test_touched_pixels(contours, expected):
     assert scan_outline(mirrored, touched=True) == pixels
     finer = {(column // 4, row // 4) for row, *ends in touched_runs(contours, (4, 4)) for column in range(*ends)}
     assert finer == pixels
+
+
+def test_lines_that_leave_a_row_beside_a_pixel_touch_it():
+    # A part of the "e" of Nimbus Roman at 72 pixels: exactly, the line leaves the row at 148.99998 pixels.
+    x, y, next_x, next_y = (Fraction(value, 64) for value in (619343, -121559, 595695, -125015))
+    contour = [(x, y), (next_x, next_y), (next_x, y)]
+    assert touched_runs([contour]) == [(-31, 145, 150), (-30, 145, 152)]
 
 
 @pytest.mark.parametrize(
