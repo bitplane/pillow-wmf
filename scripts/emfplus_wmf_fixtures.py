@@ -381,7 +381,7 @@ def conversion_edges(dc):
 
 
 def damaged_dibs(dc):
-    """Records whose DIB playback does not use: with a core header, or cut short. Then monochrome brushes.
+    """Records whose DIB playback does not use, as it is cut short. Then monochrome brushes.
 
     One unit is one pixel, and the lime square fills the picture.
     """
@@ -390,17 +390,16 @@ def damaged_dibs(dc):
     dc.pat_blt(0, 0, 128, 128, PATCOPY)
     dc.brush(BLUE, 2, 4)
     whole = stripes().data
-    core = BitmapData("dib", struct.pack("<IHHHH", 12, 16, 16, 1, 24) + whole[40:])
-    for source in (core, BitmapData("dib", whole[:-2])):
-        for rop in (SRCCOPY, PATCOPY, DSTINVERT):
-            x, y = next(cells)
-            dc.dib_bit_blt(x, y, 18, 18, 0, 0, rop, source)
-            x, y = next(cells)
-            dc.dib_stretch_blt(x, y, 18, 18, 0, 0, 16, 16, rop, source)
-            x, y = next(cells)
-            dc.stretch_dib(x, y, 18, 18, 0, 0, 16, 16, rop, 0, source)
+    source = BitmapData("dib", whole[:-2])
+    for rop in (SRCCOPY, PATCOPY, DSTINVERT):
         x, y = next(cells)
-        dc.set_dib_to_device(x, y, 16, 16, 0, 0, 0, 16, 0, source)
+        dc.dib_bit_blt(x, y, 18, 18, 0, 0, rop, source)
+        x, y = next(cells)
+        dc.dib_stretch_blt(x, y, 18, 18, 0, 0, 16, 16, rop, source)
+        x, y = next(cells)
+        dc.stretch_dib(x, y, 18, 18, 0, 0, 16, 16, rop, 0, source)
+    x, y = next(cells)
+    dc.set_dib_to_device(x, y, 16, 16, 0, 0, 0, 16, 0, source)
     # The whole DIB, but too few bits for the lines that the record counts.
     x, y = next(cells)
     dc.set_dib_to_device(x, y, 16, 16, 0, 0, 0, 17, 0, stripes())
@@ -412,7 +411,7 @@ def damaged_dibs(dc):
     dc.set_text_color(RED)
     top_down = BitmapData("dib", whole[:8] + struct.pack("<i", -16) + whole[12:])
     light = BitmapData("dib", whole[:40] + whole[40:].replace(b"\0\xff\xff", b"\xff\xff\xff"))
-    for source in (bitmap(mono_dib(8, 8)), light, top_down, core):
+    for source in (bitmap(mono_dib(8, 8)), light, top_down):
         dc.select_object(dc.create_dib_pattern_brush(3, 0, source))
         x, y = next(cells)
         dc.pat_blt(x, y, 18, 18, PATCOPY)

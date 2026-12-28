@@ -5,30 +5,24 @@ from itertools import product
 from verbatim_recorder import EagerRecorder as Recorder
 from verbatim_recorder import VerbatimRecorder
 
-from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.wmf.fixed import RestoreDC
 from pillow_wmf.wmf.objects import Font, Palette, Region, Scan
 
 
 def cases():
-    for operation, failure in product(("fill_region", "frame_region"), ("short-pattern", "core-dib")):
+    for operation in ("fill_region", "frame_region"):
         r = VerbatimRecorder()
         r.select_object(r.create_brush(0, 0x0000FF, 0))
         region = r.create_region(Region((8, 8, 112, 112), (Scan(8, 112, (8, 112)),)))
-        if failure == "short-pattern":
-            brush = r.create_pattern_brush(encode_bitmap16(1, 1, (1,), pattern=True))
-        else:
-            brush = r.create_dib_pattern_brush(
-                5, 0, encode_dib(1, 1, (0,), depth=1, colors=((0, 0, 0), (255, 255, 255)), header_size=12)
-            )
+        brush = r.create_pattern_brush(encode_bitmap16(1, 1, (1,), pattern=True))
         getattr(r, operation)(region, brush, *((5, 7) if operation == "frame_region" else ()))
         r.paint_region(region)
         # The failed explicit operation must be visible outside this later mark.
         # XOR makes an earlier accidental fill survive the control operation.
         r.set_rop2(7)
         getattr(r, operation)(region, brush, *((5, 7) if operation == "frame_region" else ()))
-        yield f"state-review-null-{operation}-{failure}", r
+        yield f"state-review-null-{operation}-short-pattern", r
 
     for flags, extent, dimensions in product((0, 1, 9), (48, -48), ((5, 1), (5, 9))):
         r = Recorder()

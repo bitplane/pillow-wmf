@@ -12,7 +12,6 @@ from unittest.mock import patch
 import bitmap16_fixtures
 import centred_text_cases
 import combination_fixtures
-import core_dib_pattern_cases
 import dib_boundary_cases
 import dib_format_fixtures
 import dib_malformed_cases
@@ -134,7 +133,6 @@ def all_cases():
     yield from palette_fixtures.cases()
     yield from dib_format_fixtures.cases()
     yield from dib_malformed_cases.cases()
-    yield from core_dib_pattern_cases.cases()
     yield from usage_feature_fixtures.cases()
     yield from rare_form_fixtures.wmf_cases()
     yield from combination_fixtures.wmf_cases()

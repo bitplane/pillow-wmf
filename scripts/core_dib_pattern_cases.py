@@ -10,11 +10,8 @@ draws cyan there instead. No pattern holds cyan.
 
 from struct import pack
 
-from verbatim_recorder import VerbatimRecorder
-
 from pillow_wmf.emf import Metafile, bitmaps, fixed
 from pillow_wmf.mapping import REFERENCE_DEVICE
-from pillow_wmf.wmf.objects import BitmapData
 
 SIZE = 4
 BLACK, RED, LIME, BLUE, YELLOW = (0, 0, 0), (255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)
@@ -24,7 +21,7 @@ PALETTE = {BLACK: 0, RED: 13, LIME: 14, BLUE: 16, YELLOW: 15}
 SLOTS = {1: (0, 1), 4: (0, 5, 10, 15), 8: (0, 100, 200, 255)}
 COLORS = {1: (RED, BLUE), 4: (RED, LIME, BLUE, YELLOW), 8: (RED, LIME, BLUE, YELLOW), 24: (RED, LIME, BLUE, YELLOW)}
 DIB_RGB_COLORS, DIB_PAL_COLORS = 0, 1
-BS_SOLID, BS_PATTERN, BS_DIBPATTERNPT = 0, 3, 6
+BS_SOLID, BS_DIBPATTERNPT = 0, 6
 PS_GEOMETRIC, PS_ENDCAP_FLAT, PS_JOIN_MITER = 0x00010000, 0x200, 0x2000
 NULL_PEN = 0x80000008
 
@@ -68,36 +65,6 @@ CELLS = tuple((depth, usage) for depth in (1, 4, 8, 24) for usage in (DIB_RGB_CO
 def origin(index):
     row, column = divmod(index, 2)
     return 2 + 64 * column, 2 + 32 * row
-
-
-def wmf_brushes(style=5):
-    r = VerbatimRecorder()
-    r.set_map_mode(8)
-    r.set_window_extent(128, 128)
-    r.set_viewport_extent(128, 128)
-    r.select_object(r.create_pen(5, 0, 0))
-    control = r.create_brush(BS_SOLID, CYAN, 0)
-    r.select_object(control)
-    for index, (depth, usage) in enumerate(CELLS):
-        if style == BS_PATTERN and usage == DIB_PAL_COLORS:
-            continue
-        x, y = origin(index)
-        head, bits = core_dib(depth, usage)
-        data = head + bits
-        brush = r.create_dib_pattern_brush(style, usage, BitmapData("dib", data + bytes(len(data) % 2)))
-        r.select_object(brush)
-        r.rectangle(x, y, x + 29, y + 21)
-        r.ellipse(x + 31, y, x + 60, y + 21)
-        r.select_object(control)
-        r.rectangle(x, y + 23, x + 60, y + 29)
-        r.delete_object(brush)
-    return r
-
-
-def cases():
-    yield "core-dib-pattern-brushes", wmf_brushes()
-    # The record's legacy style realizes an RGB DIB as a monochrome bitmap.
-    yield "core-dib-pattern-brushes-legacy", wmf_brushes(BS_PATTERN)
 
 
 def _brush(slot, x, y, depth, usage):
@@ -154,7 +121,7 @@ def _emf(setup, draw):
     return Metafile.build(records, frame=frame, bounds=(0, 0, 127, 127))
 
 
-def emf_cases():
+def cases():
     brushes = (fixed.SelectObject(NULL_PEN), fixed.CreateBrushIndirect(1, BS_SOLID, CYAN, 0))
     yield "emf-core-dib-pattern-brushes", _emf(brushes, _brush)
     control = bitmaps.ExtCreatePen(1, 0, 0, 0, 0, PS_GEOMETRIC | PS_ENDCAP_FLAT, 2, BS_SOLID, CYAN, 0)

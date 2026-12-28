@@ -30,8 +30,9 @@ DIB_USES = {
 
 
 def usable_dib(bitmap, color_usage: int, scans: int | None = None, *, drawn: bool = False) -> bool:
-    """Whether playback uses a record's DIB: one with a core header, or that its record cuts short, is not used.
+    """Whether playback uses a record's DIB: one that its record cuts short is not used.
 
+    Windows uses none with a 12-byte core header in a WMF either, though it does in an EMF. We do, on purpose.
     The bits of a scan band must be there for ``scans`` lines as well as for the height in the header.
     With ``drawn``, the display must also take its format.
     """
@@ -41,7 +42,7 @@ def usable_dib(bitmap, color_usage: int, scans: int | None = None, *, drawn: boo
         return False
     except ResourceLimitError:
         return True  # The backend has the limit that counts.
-    if layout.header_size < 40 or not layout.complete or drawn and not accepts_dib(layout):
+    if not layout.complete or drawn and not accepts_dib(layout):
         return False
     return scans is None or replace(layout, height=scans).complete
 

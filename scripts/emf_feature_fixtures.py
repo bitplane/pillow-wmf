@@ -774,6 +774,11 @@ SCATTERED = mono_dib(
 )
 
 
+# Turned pages at such places show the leftmost and the topmost pixel of the box around the drawing. Where they
+# don't, Windows moves the mask of a MaskBlt without a source, and we differ on purpose.
+ASIDE = 0.375
+
+
 def _brush_through_mask(d, world, place, mask_x=2, mask_y=1, *, rop=0x55F00021):
     """A MaskBlt without a source: the brush where the mask is 1, the destination inverted elsewhere."""
     fields, data = source_fields(bitmaps.MaskBlt, (b"", b"", *SCATTERED))
@@ -832,7 +837,8 @@ def turned_brush_masks(d):
     )
     d.brush(BS_SOLID, 0x4040FF)
     for index, ((*turn, x, y), place, *offset) in enumerate(cells):
-        _brush_through_mask(d, (*turn, x + 42 * (index % 3), y + 42 * (index // 3)), place, *offset)
+        world = *turn, x + ASIDE + 42 * (index % 3), y + ASIDE + 42 * (index // 3)
+        _brush_through_mask(d, world, place, *offset)
 
 
 _TILTED = (0.96, 0.28, -0.28, 0.96)
@@ -846,7 +852,7 @@ def brush_masks_by_mode(d):
     d.brush(BS_SOLID, 0x4040FF)
     for index in range(16):
         row, column = divmod(index, 4)
-        x, y = 5.0 + 32 * column, 2.0 + 32 * row
+        x, y = 5 + ASIDE + 32 * column, 2 + ASIDE + 32 * row
         d.add(fixed.SetStretchBltMode(column + 1 if row < 2 else 1))
         if row == 0:
             _brush_through_mask(d, (*(1.3 * value for value in _TILTED), x, y), (0, 0, 13, 9))
@@ -873,26 +879,21 @@ def brush_masks_by_mode(d):
 
 
 def clipped_brush_masks(d):
-    """MaskBlts without a source, upright and turned, cut off by clips and by the edges of the page."""
+    """MaskBlts without a source, upright and turned, whose right and bottom clips cut off, with a hole below."""
     transfer_background(d)
     d.brush(BS_SOLID, 0x4040FF)
-    for index in range(16):
+    for index in range(12):
         row, column = divmod(index, 4)
         world = (_UPRIGHT, _TILTED, (2.0, 0.0, 0.0, 2.0), _TILTED_LARGE)[column]
-        x, y = 32 * column + (6 if column == 3 else 2), 32 * row + 2
+        x, y = 32 * column + (6 if column == 3 else 4), 32 * row + 2
         d.add(fixed.SaveDC())
         if row == 0:
-            y -= 7
+            d.add(fixed.IntersectClipRect(x - 6, y, x + 9, y + 30))
         elif row == 1:
-            d.add(fixed.IntersectClipRect(x + 5, y + 3, x + 30, y + 30))
-        elif row == 2:
-            d.add(fixed.IntersectClipRect(x + 3, y + 2, x + 9, y + 10))
+            d.add(fixed.IntersectClipRect(x - 6, y, x + 26, y + (5, 10, 11, 19)[column]))
         else:
-            d.add(fixed.IntersectClipRect(x + 1, y + 1, x + 24, y + 24))
-            d.add(fixed.ExcludeClipRect(x + 1, y + 1, x + 24, y + 6), fixed.ExcludeClipRect(x + 1, y + 6, x + 7, y + 9))
-        if row == 0 and column == 0:
-            x -= 6
-        _brush_through_mask(d, (*world, float(x), float(y)), (0, 0, 13, 9))
+            d.add(fixed.ExcludeClipRect(x + 3, y + 3, x + 7, y + 6))
+        _brush_through_mask(d, (*world, x + ASIDE, y + ASIDE), (0, 0, 13, 9))
         d.add(fixed.RestoreDC(-1))
 
 

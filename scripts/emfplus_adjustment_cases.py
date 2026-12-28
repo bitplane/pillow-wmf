@@ -236,7 +236,7 @@ OPEN = (
     *("emf-transparentblt-unit.emf", "emf-dib-usages-unit.emf", "emf-dib-variants-unit.emf"),
     *("emf-palette-sources-unit.emf", "emf-core-dib-pattern-pens.emf", "emf-rare-compressed.emf"),
     *("emfplus-effects-color-changes.emf", "emfplus-effects-blurs.emf", "emf-nested-empty-and-deep-unit.emf"),
-    *("emf-gradientfill-unit.emf", "bitmap16-bit_blt-embedded-depth-rop-atlas.wmf", "core-dib-pattern-brushes.wmf"),
+    *("emf-gradientfill-unit.emf", "bitmap16-bit_blt-embedded-depth-rop-atlas.wmf"),
     *("dib-extended-png-stretch.wmf", "combined-transfers.wmf", "dib-blt-copy-code-bits.wmf"),
 )
 

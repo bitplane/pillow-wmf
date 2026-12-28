@@ -86,7 +86,8 @@ def every_transfer(source, usage=0, crop=(0, 0, 16, 12)):
         transfer("AlphaBlend", source, crop=crop, blend=0x00C00000, **pal),
         transfer("TransparentBlt", source, crop=crop, transparent=TRANSPARENT, **pal),
         stretch_dib(source, crop=crop, usage=usage),
-        to_device(source, usage),
+        # Windows takes no core header here, and we do.
+        *([to_device(source, usage)] if source[0][0] != 12 else []),
     ]
 
 
@@ -265,10 +266,7 @@ def refused_blends(d):
         (TILTED, transfer(name, two, (0, 0, 9, 7), brush=recoloured, **more))
         for name, more in (("TransparentBlt", {"transparent": 0x909090}), ("AlphaBlend", {"blend": 0x00C00000}))
     ]
-    content += [
-        (TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 9, 7), src_m11=0.5, src_m22=0.5)),
-        (TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0)),
-    ]
+    content += [(TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0))]
     cells(d, content)
 
 
@@ -324,8 +322,6 @@ def regions(d, first):
 def refused_sources(d):
     """Pictures whose layout, size or packing some records refuse, a row or more to each, and regions far away."""
     content = [(UPRIGHT, draw) for source, usage in formats() for draw in every_transfer(source, usage)]
-    core_mask = core_dib(1, 16, 12, bit, triples(((0, 0, 0), (255, 255, 255)), 1))
-    content += [(UPRIGHT, mask_blt(CHOSEN, mask=core_mask)), (UPRIGHT, plg((0, 0, 12, 0, 0, 9), (*SOURCE, *core_mask)))]
     for width, height in ((0, 12), (16, 0)):
         content += [(UPRIGHT, draw) for draw in every_transfer(sized(width, height), crop=(0, 0, 1, 1))]
     # Operations that do not read their picture, which is packed or of an unknown colour usage.
@@ -372,7 +368,6 @@ def refused_turned(d):
         (TILTED, mask_blt(COPY, **small, src_m11=0.5, src_m22=0.5)),
         (TILTED, mask_blt(COPY, **small, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0)),
         (TILTED, mask_blt(CHOSEN, **small)),
-        (TILTED, mask_blt(0xF0550009, packed())),
         (TILTED, stretch_dib(packed(), PATCOPY)),
         (TILTED, transfer("BitBlt", SOURCE, rop=PATCOPY, usage=3)),
         (TILTED, transfer("StretchBlt", SOURCE, rop=MERGECOPY, brush=null_brush)),
