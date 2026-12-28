@@ -103,7 +103,7 @@ class _Block(ShapedLines):
 
     def measure(self) -> RectF | None:
         """The box around the lines in world units."""
-        if not self.across >= 0 or not self.characters or self.shaped.broken:
+        if not self.across >= 0 or not self.characters:
             return None
         lines, total = self._whole_lines()
         if not lines:
@@ -127,7 +127,7 @@ class _Block(ShapedLines):
     def draw(self) -> list[Drawn]:
         """What is drawn in turn."""
         shaped = self.shaped
-        if not self.across >= 0 or not self.characters or shaped.broken:
+        if not self.across >= 0 or not self.characters:
             return []
         # GDI+ gives up where it reaches a run that is too long for its tables.
         too_long = min((run.start for run in shaped.runs if (run.end - run.start) * 3 // 2 + 16 > 0xFFFF), default=None)
@@ -334,9 +334,6 @@ class _Block(ShapedLines):
         if backward and not self.vertical:
             begins, ends = ends, begins
         leading, trailing = near if begins else 0, far if ends else 0
-        # From right to left GDI+ draws no mark that GPOS leaves unattached to an upright glyph, though its cell
-        # still counts in the cluster's.
-        hidden = {at for at in run.marks if at not in run.attached} if run.upright and backward else set()
         span = _Span(glyphs, list(advances), leading, trailing, run.marks, upright=run.upright, cells=run.cells)
         span.attached = run.attached
         adjusted = False
@@ -394,9 +391,9 @@ class _Block(ShapedLines):
         track = track or points
         if run.upright:
             points = font.hung(run, points, as_path=as_path)
-        shown = [at for at in range(len(glyphs)) if at not in hidden]
-        placed = text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])
-        placed.backward, placed.track, placed.every, placed.shown = backward, track, glyphs, shown
+        # From right to left GDI+ draws no mark that GPOS leaves unattached to an upright glyph. We do on purpose.
+        placed = text.placed(tuple(glyphs), points)
+        placed.backward, placed.track = backward, track
         placed.moved = {at for at, offset in enumerate(offsets or ()) if any(offset)}
         drawn: list[Drawn] = [placed]
         rules, places = [], list(accumulate(span.advances, initial=0)) if keys else []

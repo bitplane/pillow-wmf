@@ -74,7 +74,6 @@ STRING_FONTS = [
         "upright-vert-split.ttf",
         "upright-mark-heights.ttf",
         "upright-widths.ttf",
-        "upright-mark-shapes.ttf",
         "dbcs.ttf",
         "fallback.ttf",
         "state.ttf",
