@@ -248,6 +248,23 @@ def test_inset_pens_draw_figures_far_larger_than_the_picture(place):
     assert drawn(4e6) == drawn(100) != []
 
 
+def test_inset_pens_look_at_all_rows_of_a_figure_that_the_budget_allows():
+    """Only one that would be refused is approximated by the rows near the picture, which moves a side of this one."""
+    pen = Pen(8.0, BLACK, alignment=PenAlignment.INSET)
+    points = [(17.3, -2891.7), (66.7, -3948.5), (30.3, 3186.4), (-11.9, 434.2), (41.7, -3672.8), (17.9, 1627.8)]
+    path = Path.create(points, [0, 1, 1, 1, 1, 0x81])
+
+    def drawn(points, area=PLACE.area):
+        with GeometryBudget(points).activate():
+            spans = list(aliased.stroke(fixed.DrawPath(0, path=0), pen, replace(PLACE, area=area), named=path))
+        return [span for span in spans if 0 <= span[0] < 64]
+
+    # Rows in the picture cost nothing, so in one as high as the figure they all count.
+    exact = drawn(1000, Area((0, -4000, 64, 4000)))
+    assert drawn(60_000) == exact
+    assert len(drawn(20_000)) == len(exact) and drawn(20_000) != exact
+
+
 # Blending
 
 
