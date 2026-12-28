@@ -2855,6 +2855,28 @@ def turned_curved_bold(sheet):
     _place(sheet, letters)
 
 
+def stems_on_side(sheet):
+    """Letters with hints on their side, whose stems go to the samples of the way that they then lie."""
+    letters = (
+        (FITTED, 90, 0, HINTED, "g", 19, (116, -1)),
+        (FITTED, 270, 0, HINTED, "s", 27, (126, 24)),
+        (FITTED, 90, ITALIC, HINTED, "g", 33, (89, 27)),
+        (FITTED, 90, BOLD, STROKES, "j", 23, (49, 51)),
+        (SMOOTH_FITTED, 90, 0, HINTED, "g", 21, (92, 52)),
+        (SMOOTH_FITTED, 270, 0, STROKES, "j", 31, (71, 53)),
+        (SMOOTH_FITTED, 90, ITALIC, HINTED, "s", 35, (108, 24)),
+        (SMOOTH_FITTED, 270, BOLD, HINTED, "g", 25, (120, 62)),
+        (SMOOTH, 90, 0, HINTED, "s", 23, (1, 60)),
+        (CLEAR, 90, 0, HINTED, "g", 29, (7, 44)),
+        (CLEAR, 270, 0, STROKES, "j", 27, (45, 63)),
+        (CLEAR, 90, ITALIC, HINTED, "g", 37, (91, -1)),
+        (CLEAR, 270, BOLD, HINTED, "s", 31, (84, 69)),
+        (CLEAR, 270, BOLD | ITALIC, HINTED, "g", 62, (32, 47)),
+        (SMOOTH_FITTED, 270, BOLD | ITALIC, HINTED, "s", 60, (79, 39)),
+    )
+    _place(sheet, letters)
+
+
 def _place(sheet, letters):
     for hint, degrees, style, family, text, size, at in letters:
         sheet.hint(hint)
@@ -3159,6 +3181,7 @@ SHEETS = {
     "turned-bold": turned_bold,
     "curved-bold": curved_bold,
     "turned-curved-bold": turned_curved_bold,
+    "stems-on-side": stems_on_side,
     "varied-driver-text": varied_driver_text,
     "wide-spaces": wide_spaces,
 }
