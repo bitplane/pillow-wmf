@@ -110,6 +110,7 @@ KHMER_WITHOUT_GDEF, KHMER_WITH_GDEF = "Pillow WMF Khmer w9", "Pillow WMF Khmer w
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
+SIGNS = "Pillow WMF Signs"
 HYPHENS, HYPHENS_LARGE = "Pillow WMF Hyphens", "Pillow WMF Hyphens Large"
 HYPHENS_DASH, HYPHENS_NOTDEF = "Pillow WMF Hyphens Dash", "Pillow WMF Hyphens Notdef"
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
@@ -1278,6 +1279,36 @@ def astral_font_bytes():
     return font_bytes(ASTRAL, ASTRAL_GLYPHS, ASTRAL_FEATURES, unicode=0b1, pages=0b1, more_unicode=1 << 25)
 
 
+# Letters, digits and signs whose ink passes their advances on both sides. Windows takes signs from a font that has a b.
+SIGNS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 620, (-90, 0, 700, 300)),
+    "b": (0x62, 540, (-60, 200, 630, 700)),
+    "one": (0x31, 450, (-70, 0, 510, 420)),
+    "raised": (0xB2, 410, (-80, 400, 480, 760)),
+    "wide": (0xFF11, 930, (-50, 100, 990, 380)),
+    "dash": (0x2013, 520, (-100, 240, 610, 340)),
+    "quote": (0x201C, 430, (-60, 480, 520, 740)),
+    "dots": (0x2026, 870, (-110, -60, 960, 60)),
+    "star": (0x2605, 780, (-80, 60, 870, 640)),
+    "euro": (0x20AC, 560, (-40, 60, 640, 560)),
+}
+# Each kind of pair has a lookup of its own, since versions of fontTools share out the pairs of one differently.
+SIGNS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+lookup letters { pos [A b] [dash quote dots star raised wide] 210; } letters;
+lookup signs { pos [dash quote dots star raised wide] [A b] 210; } signs;
+lookup digits { pos one [dash quote dots star raised] -130; } digits;
+feature kern { lookup letters; lookup signs; lookup digits; } kern;
+"""
+
+
+def signs_font_bytes():
+    return font_bytes(SIGNS, SIGNS_GLYPHS, SIGNS_FEATURES, unicode=0b11 | 1 << 31, pages=0b1)
+
+
 def syllabics_font_bytes():
     return font_bytes(SYLLABICS, SYLLABICS_GLYPHS, SYLLABICS_FEATURES, unicode=0b1, pages=0b1)
 
@@ -1775,6 +1806,7 @@ FILES = {
     "thaana.ttf": thaana_font_bytes,
     "plain-thaana.ttf": plain_thaana_font_bytes,
     "astral.ttf": astral_font_bytes,
+    "signs.ttf": signs_font_bytes,
     "turned-arabic.ttf": turned_arabic_font_bytes,
     "turned-deletion.ttf": turned_deletion_font_bytes,
     "turned-alternate.ttf": turned_alternate_font_bytes,

@@ -150,6 +150,8 @@ class _Run:
     mixed_run: bool = False
     # Whether the paper of the run begins where its ink does if that is before the run.
     covers_ink: bool = False
+    # Whether the language pack draws the run in several items: its paper then begins where the run does.
+    in_items: bool = False
     # Whether the run is a part of one that holds Arabic, see ``TextPreparation.plain_text``.
     part: bool = False
     # Whether the face's advances are whole pixels (``FontFace.whole_advances``).
@@ -814,7 +816,7 @@ class _Run:
         extra so, and a run whose extent is floored is not.
         """
         start = self.start_x
-        widened = (
+        widened = not self.in_items and (
             self.advances or self.spaced or not self.measured and (self.device_run or self.ansi_run or self.covers_ink)
         )
         if self.raster or not widened or self._ignores_ink:
