@@ -90,6 +90,7 @@ import sign_item_cases
 import stock_font_cases
 import stretched_text_cases
 import stroke_tip_fixtures
+import text_edge_cases
 import text_path_fixtures
 import text_spacing_cases
 import text_width_fixtures
@@ -468,6 +469,7 @@ def drawings():
     yield from vertical_text_cases.emf_cases()
     yield from text_spacing_cases.emf_cases()
     yield from sign_item_cases.emf_cases()
+    yield from text_edge_cases.emf_cases()
     yield from centred_text_cases.emf_cases()
     yield from turned_text_cases.emf_cases()
     yield from level_text_cases.emf_cases()

@@ -292,7 +292,7 @@ class RasterFont(RealizedFont):
         # The pixels that the glyph touches before bold is simulated.
         slope = slant / 0x10000 * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
-        plain_start, plain_end = floor(min(xs) / 64), ceil(max(xs) / 64)
+        plain_end = ceil(max(xs) / 64)
         if bold and cleartype:
             # With ClearType, those that its samples cover.
             plain_end = cleartype_end(Fraction(max(xs)) / 64)
@@ -345,8 +345,8 @@ class RasterFont(RealizedFont):
             # With ClearType it starts at the first pixel that samples of the plain ink cover.
             first_column = cleartype_start(Fraction(min(xs)) / 64) if cleartype else bearing[0]
         if bold:
-            # Simulated bold has room for a pixel more than the pixels that the plain glyph covers.
-            last_column = max(plain_start, 0) + plain_end - plain_start + 1
+            # Simulated bold has room for a pixel more than the plain glyph, at its end.
+            last_column = plain_end + 1
         else:
             last_column = bearing[0] + size[0] - 1 if sampled_end is None else sampled_end
         # The points between the ends of PostScript curves don't count.

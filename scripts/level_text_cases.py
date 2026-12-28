@@ -114,6 +114,32 @@ SPACED = (
     ("! ! !", 10, (80, 70), WHOLE, 4, LEFT, (2, 2), 0),
     ("A!iB", 10, (50, 70), KERNED_WHOLE, 5, LEFT | BASELINE, (0, 0), 1),
 )
+# Text in gray whose em GDI rounds to whole pixels: its size, window, font, justification, weight and italic. Letters as
+# wide as the unrounded em asks for would reach other pixels.
+GRAY = (
+    ("A i B", 7, (50, 130), KERNED_WHOLE, (0, 0), 400, 1),
+    ("lA", 6, (110, 100), KERNED_WHOLE, (0, 0), 700, 0),
+    ("il A.B", 7, (90, 50), KERNED_WHOLE, (1, 3), 400, 0),
+    ("il A.B", 6, (60, 50), KERNED_WHOLE, (0, 0), 400, 1),
+    ("lA", 7, (140, 120), KERNED_WHOLE, (0, 0), 400, 0),
+    ("A i B", 6, (80, 100), WHOLE, (0, 0), 700, 1),
+    ("A B AB", 6, (130, 70), KERNED_WHOLE, (0, 0), 400, 1),
+    ("il A.B", 7, (80, 90), KERNED_WHOLE, (0, 0), 400, 1),
+    ("A B AB", 8, (50, 130), KERNED_WHOLE, (0, 0), 400, 1),
+    ("il A.B", 7, (80, 130), WHOLE, (0, 0), 700, 1),
+    ("il A.B", 6, (60, 110), KERNED_WHOLE, (0, 0), 700, 0),
+    ("BA.", 7, (120, 150), WHOLE, (0, 0), 700, 1),
+    ("lA", 8, (90, 110), KERNED_WHOLE, (0, 0), 700, 0),
+    ("BA.", 6, (60, 90), WHOLE, (0, 0), 700, 1),
+    ("BA.", 8, (50, 50), WHOLE, (0, 0), 700, 1),
+    ("il A.B", 7, (80, 140), KERNED_WHOLE, (1, 3), 400, 0),
+    ("il A.B", 6, (100, 130), KERNED_WHOLE, (1, 4), 700, 0),
+    ("A!iB", 6, (90, 90), KERNED_WHOLE, (0, 0), 400, 0),
+    ("lA", 7, (80, 150), KERNED_WHOLE, (0, 0), 700, 0),
+    ("A!iB", 7, (110, 120), WHOLE, (0, 0), 700, 1),
+    ("il A.B", 8, (110, 140), KERNED_WHOLE, (0, 0), 700, 0),
+    ("BA.", 7, (90, 140), WHOLE, (0, 0), 700, 1),
+)
 CODED_ALIGNMENTS = LEFT, UPDATE, UPDATE, UPDATE | RIGHT
 SCRIPT_WINDOWS = (
     *((100, 60), (110, 150), (120, 100), (90, 150), (90, 110), (80, 110), (120, 60), (150, 70)),
@@ -167,6 +193,13 @@ def _spaced():
         yield replace(run, alignment=alignment, justification=justification, extra=extra)
 
 
+def _gray():
+    for text, size, window, family, justification, weight, italic in GRAY:
+        font = {"quality": 4, "weight": weight, "italic": italic}
+        run = Run(text, turn=0, family=family, size=size, window=window, length=24, font=font)
+        yield replace(run, justification=justification)
+
+
 def _rows(runs, columns, top, height):
     """The runs in rows, each around the middle of its place."""
     for number, run in enumerate(runs):
@@ -178,6 +211,7 @@ def _rows(runs, columns, top, height):
 
 
 def cases():
+    yield "text-gray-proportions", wmf(_rows(_gray(), 4, 1, 21))
     yield "text-spaced-lines", wmf(_rows(_spaced(), 4, 0, 16))
 
 
