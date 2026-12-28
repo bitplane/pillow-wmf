@@ -27,10 +27,23 @@ ITU-T T.4 and T.6, with the long makeup codes in both colours.
 - The row where the decoder finds damage, and all rows after it in its strip
   or tile, are 1. Rows decode in the same way at any place of their strip,
   and each strip or tile begins again with a white row to refer to.
+
+Pillow is much faster, but does not tell of damage and reads it otherwise. Its
+picture of a strip is taken only if it encodes to the same codes again.
 """
 
+import struct
+from io import BytesIO
+
+from PIL import Image
+
+from ..binary import ResourceLimitError
+from .decoding import DAMAGED, open_image
+from .decoding import decoded as picture
+from .pixels import UnreadableImage
+
 MODIFIED_HUFFMAN, GROUP_3, GROUP_4 = 2, 3, 4
-TWO_DIMENSIONS, UNCOMPRESSED = 1, 2  # Of the options of Group 3 and Group 4.
+TWO_DIMENSIONS, UNCOMPRESSED, FILLED = 1, 2, 4  # Of the options of Group 3 and Group 4.
 
 # Codes of runs in order of their length: 0 to 63, then the makeup codes of 64 to 1728, then 1792 to 2560.
 WHITE_CODES = (
@@ -66,6 +79,10 @@ MODE_CODES |= {"000010": -2, "0000010": -3}
 CODE_BITS, MODE_BITS, AHEAD = 13, 7, 8
 WHITE, BLACK = 1, 0
 INVERTED = bytes(range(255, -1, -1))
+NAMES = {MODIFIED_HUFFMAN: "tiff_ccitt", GROUP_3: "group3", GROUP_4: "group4"}
+END_OF_BLOCK = 0x001001  # The 24 bits after the last row of Group 4.
+SHORT = 500  # Bytes of a strip that is read here before Pillow has opened it.
+MOST_COUNTED = 0xFFFF  # Pixels of a row whose runs are counted in 16 bits.
 
 
 class _Damaged(Exception):
@@ -263,6 +280,40 @@ def _row_bits(runs: list[int], width: int) -> bytes:
     return bytes(out.ljust(size, b"\0"))
 
 
+def _by_pillow(strip: bytes, rows: int, width: int, compression: int, options: int) -> bytes | None:
+    """The rows of a strip as ``decoded`` gives them, or None if its codes are not those that Pillow writes for them,
+    which have no damage and nothing else that Windows reads in its own way."""
+    chosen = {292: options & (TWO_DIMENSIONS | FILLED)} if compression == GROUP_3 else {}
+    tags = {256: width, 257: rows, 258: 1, 259: compression, 262: 1, 273: 8, 277: 1, 278: rows, 279: len(strip)}
+    listed = [struct.pack("<HHII", tag, 4, 1, value) for tag, value in (tags | chosen).items()]
+    file = b"II*\0" + struct.pack("<I", 8 + len(strip)) + strip + struct.pack("<H", len(listed)) + b"".join(listed)
+    try:
+        image = picture(open_image(file + bytes(4), "TIFF")).copy()  # Without its tags.
+        # Of rows in two dimensions, every second or fourth is in one, by the resolution.
+        for dots in (100, 300) if options & TWO_DIMENSIONS and chosen else (100,):
+            if strip.startswith(_encoded(image, compression, chosen, dots)):
+                return image.tobytes("raw", "1;I").translate(INVERTED)  # With ones after the width.
+    except (UnreadableImage, ResourceLimitError, *DAMAGED):
+        pass  # Damage, or a Pillow without these codes.
+    return None
+
+
+def _encoded(image: Image.Image, compression: int, tags: dict[int, int], dots: int) -> bytes:
+    """The codes of all rows as Pillow writes them, without the end of Group 4, which some files leave out."""
+    file = BytesIO()
+    image.save(file, "TIFF", compression=NAMES[compression], strip_size=1 << 31, dpi=(dots, dots), tiffinfo=tags)
+    stored = open_image(file.getvalue(), "TIFF").tag_v2
+    (start,), (count,) = stored[273], stored[279]
+    codes = file.getvalue()[start : start + count]
+    if compression != GROUP_4:
+        return codes
+    # It begins with more zeros than fill a byte.
+    last = int.from_bytes(codes[-4:])
+    if last // (last & -last) & 0xFFFFFF != END_OF_BLOCK:
+        raise ValueError("Group 4 without its end")
+    return codes[:-3]
+
+
 def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, options: int = 0) -> bytes:
     """The rows of ``strips`` or tiles of ``rows`` rows each and ``width`` pixels, one bit for each pixel and fax
     black as 1, as Windows reads them."""
@@ -271,6 +322,11 @@ def decoded(strips: list[bytes], rows: list[int], width: int, compression: int, 
     two_dimensions = compression == GROUP_3 and options & TWO_DIMENSIONS
     out = bytearray()
     for strip, count in zip(strips, rows, strict=True):
+        if len(strip) > SHORT and width <= MOST_COUNTED:
+            read = _by_pillow(strip, count, width, compression, options)
+            if read is not None:
+                out += read
+                continue
         bits = _Bits(strip)
         reference, older = [width & 0xFFFF, 0], [0]
         end = len(out) + size * count

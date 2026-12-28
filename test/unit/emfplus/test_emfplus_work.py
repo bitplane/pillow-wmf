@@ -127,6 +127,53 @@ def test_a_pixel_costs_the_same_in_every_format(file):
     assert 1 <= used / (FILTERED_PIXEL_WORK * side**2) < 1.1
 
 
+def many_scans(side, count, between=b""):
+    """A progressive JPEG file whose last scan is there so many times."""
+    with BytesIO() as output:
+        Image.new("L", (side, side), 80).save(output, "JPEG", progressive=True)
+        data = output.getvalue()
+    last = data.rindex(b"\xff\xda")
+    return data[:last] + count * (between + data[last:-2]) + data[-2:]
+
+
+def jpeg_in_tiff(jpeg, side):
+    with BytesIO() as output:
+        Image.new("L", (side, side)).save(output, "TIFF", compression="jpeg", strip_size=1 << 31)
+        data = output.getvalue()
+    found = tiff_files.directory(data)
+    changes = {
+        tiff_files.STRIP_OFFSETS: [len(data)],
+        tiff_files.STRIP_COUNTS: [len(jpeg)],
+        tiff_files.JPEG_TABLES: None,
+    }
+    return tiff_files.rewritten(data + jpeg, found, changes)
+
+
+@pytest.mark.parametrize("between", [b"", b"\xff\1\xff\xd1"], ids=["", "marker without a length"])
+@pytest.mark.parametrize("file", [lambda jpeg, side: jpeg, jpeg_in_tiff])
+def test_scans_of_a_jpeg_image_beyond_the_usual_ones_count(file, between):
+    side = 64  # In a TIFF, libtiff reads up to 100 scans.
+    bitmap = Bitmap.from_file(file(many_scans(side, 88, between), side))
+    with pytest.raises(ResourceLimitError, match="Bitmap work"), GeometryBudget(0, bitmap_work=64 * side**2).activate():
+        load_image(bitmap, side**2)
+    with GeometryBudget(0, bitmap_work=100 * side**2).activate():
+        load_image(bitmap, side**2)
+
+
+@pytest.mark.parametrize("mode", ["L", "RGB", "CMYK"])
+def test_the_scans_of_an_ordinary_progressive_image_cost_nothing(mode):
+    left = []
+    for progressive in (False, True):
+        with BytesIO() as output:
+            Image.new(mode, (64, 64)).save(output, "JPEG", progressive=progressive)
+            bitmap = Bitmap.from_file(output.getvalue())
+        budget = GeometryBudget(0)
+        with budget.activate():
+            load_image(bitmap, 64**2)
+        left.append(budget.bitmap_work)
+    assert left[0] == left[1]
+
+
 def test_the_pixels_of_a_tile_beyond_the_picture_are_charged():
     side = 160
     with BytesIO() as output:

@@ -5,6 +5,7 @@ emfplus-images-tiff-ccitt-damaged-*, emfplus-images-tiff-fax-kinds and
 emfplus-images-tiff-fax-others Windows drew.
 """
 
+import random
 import runpy
 from io import BytesIO
 from pathlib import Path
@@ -46,6 +47,68 @@ def windows(data):
 def test_whole_strips_decode_as_libtiff_does(sheets, compression):
     data = sheets["ccitt_page"](compression)
     assert windows(data) == pillow(data)
+
+
+def fax_strip(image, compression, dots=100, options=0):
+    """The codes of a picture in one strip."""
+    chosen = {"tiffinfo": {292: options}} if compression == fax_files.GROUP_3 else {}
+    with BytesIO() as output:
+        kind = fax_files.NAMES[compression]
+        image.save(output, "TIFF", compression=kind, strip_size=1 << 31, dpi=(dots, dots), **chosen)
+        data = output.getvalue()
+    (strip,) = tiff_files.layout(data, tiff_files.directory(data)).stored
+    return strip
+
+
+@pytest.fixture
+def pillow_only(monkeypatch):
+    """Without the decoder that reads runs one by one."""
+    monkeypatch.setattr(fax_files, "SHORT", 0)
+    monkeypatch.setattr(fax_files, "_Bits", None)
+
+
+@pytest.fixture
+def noise():
+    return Image.frombytes("1", (203, 40), random.Random(7).randbytes(26 * 40))  # Of a width in no whole bytes.
+
+
+@pytest.mark.parametrize(
+    ("compression", "dots", "options"),
+    [(2, 100, 0), (3, 100, 0), (3, 100, 1), (3, 300, 1), (3, 100, 4), (3, 300, 5), (4, 100, 0)],
+)
+def test_pillow_reads_sound_strips_of_every_kind_alike(noise, compression, dots, options, monkeypatch, pillow_only):
+    strip = fax_strip(noise, compression, dots, options)
+    read = fax_files.decoded([strip], [40], 203, compression, options)
+    monkeypatch.undo()
+    monkeypatch.setattr(fax_files, "_by_pillow", lambda *_: None)
+    assert read == fax_files.decoded([strip], [40], 203, compression, options)
+
+
+def test_pillow_reads_group_4_without_its_end(noise, pillow_only):
+    strip = fax_strip(noise, 4)
+    assert fax_files.decoded([strip[:-3]], [40], 203, 4) == fax_files.decoded([strip], [40], 203, 4)
+
+
+@pytest.mark.parametrize("compression", [2, 3, 4])
+def test_damaged_strips_are_not_those_of_pillow(noise, compression, monkeypatch):
+    strip = bytearray(fax_strip(noise, compression))
+    strip[len(strip) // 2 : len(strip) // 2 + 3] = bytes(3)
+    damaged = [fax_files.decoded([bytes(strip)], [40], 203, compression)]
+    monkeypatch.setattr(fax_files, "_by_pillow", lambda *_: None)
+    damaged.append(fax_files.decoded([bytes(strip)], [40], 203, compression))
+    assert damaged[0] == damaged[1]
+    assert damaged[0].endswith(b"\xff" * 26 * 10)
+
+
+def test_strips_decode_without_the_codes_in_pillow(noise, monkeypatch):
+    strip = fax_strip(noise, 4)
+    expected = fax_files.decoded([strip], [40], 203, 4)
+
+    def refused(*_):
+        raise OSError("decoder libtiff not available")
+
+    monkeypatch.setattr(Image.Image, "load", refused)
+    assert fax_files.decoded([strip], [40], 203, 4) == expected
 
 
 def test_group_3_in_two_dimensions_and_with_fill_bits(sheets):
