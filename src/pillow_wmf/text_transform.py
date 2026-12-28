@@ -262,11 +262,11 @@ def run_length(font, letters, spacing):
     _, (ux, uy) = unit_vector(*matrix_column(font, 0))
     x = y = Fraction(1, 2)
     for (drawn, index), extra in zip(letters, spacing, strict=True):
-        a, _, c, d = drawn._device_matrix()
+        a, _, _, d = drawn._device_matrix()
         units = drawn.design_advances.get(index, 0)
         extra += 16 if drawn.widened and units else 0
         if a or d:
-            dx, dy = (Fraction(float32(units * float32(16 * value))) for value in (a, c))
+            dx, dy = (Fraction(float32(units * float32(16 * value))) for value in drawn.advance_column())
         else:
             # A quarter turn keeps whole pixels.
             dx, dy = (drawn.glyph_advance(index, bold=False)[0] * Fraction(value) for value in (ux, uy))

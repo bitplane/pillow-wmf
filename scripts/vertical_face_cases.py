@@ -403,6 +403,12 @@ HEIGHTS = tuple(
     for height in heights
 )
 
+# A sign that its font leaves blank before an ideograph, on paper at angles that run back over the page.
+BLANK = tuple((27, 19, OVER_CURVED, True, 12, 1810 + 20 * i, COMMA + IDEOGRAPH, 5, 400, 0) for i in range(16))
+
+# Simulated bold of so few pixels that the 16.16 matrix of the driver changes how wide it is.
+SMALL_BOLD = tuple((16, 16, OUTLINES, True, 8 + i // 4, 450 + 900 * (i % 4), "A" + COMMA, 5, 700, 0) for i in range(16))
+
 
 def _slanted(cells):
     return _clipped(
@@ -504,6 +510,8 @@ def emf_cases():
         "slanted-samples": _slanted(SLANTED_SAMPLES),
         "slanted-ties": _slanted(SLANTED_TIES),
         "slanted-curves": _slanted(CURVES),
+        "slanted-blank": _slanted(BLANK),
+        "slanted-bold": _slanted(SMALL_BOLD),
         "signs": _slanted(SIGNS),
         "heights": _slanted(HEIGHTS),
     }
