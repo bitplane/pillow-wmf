@@ -1109,6 +1109,22 @@ def test_painting_has_a_cumulative_allowance():
         solid.pat_blt(0, 0, 64, 64, 0xF00021)  # Rows of one colour take less.
 
 
+def test_the_width_of_a_pen_in_32_bits_decides_whether_its_line_fits():
+    """Windows fills a picture with a dot a little wider than 2**27 pixels. One a little narrower is too wide for it."""
+
+    def drawn(pixels):
+        dc = RasterContext(8, 8)
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(pixels, 0.0, 0.0, pixels, 4.0, 4.0)
+        dc.select_object(dc.create_pen(0, 1, 0x0000FF))
+        dc.move_to(0, 0)
+        dc.line_to(0, 0)
+        return dc.image.convert("RGB").getcolors()
+
+    assert drawn(2.0**26) == drawn(2.0**27 + 138816) == [(64, (255, 0, 0))]
+    assert drawn(2.0**27 - 8) == [(64, (255, 255, 255))]
+
+
 def test_pens_a_quarter_pixel_across_or_less_are_thickened_to_half_a_pixel():
     def pen(world, width=3, geometric=True):
         mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
