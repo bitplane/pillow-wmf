@@ -379,14 +379,12 @@ class Text:
 
     def measured(self) -> bool:
         """Whether the cells of upright glyphs are measured from the glyphs as simulated styles draw them: those of
-        PostScript outlines that are fitted to the grid."""
-        simulated = self.bold or self.italic
-        return bool(simulated and not self.face.truetype and self.straight())
-
-    def straight(self) -> bool:
-        """Whether the baseline is along an axis of the device."""
-        matrix = self.baseline
-        return not (matrix.m12 or matrix.m21) or not (matrix.m11 or matrix.m22)
+        PostScript outlines that are fitted to the grid, on a baseline along an axis of the device."""
+        if self.face.truetype or not (self.bold or self.italic):
+            return False
+        # DirectWrite looks for a zero in the 16.16 matrix, where what sine and cosine leave of a right angle is gone.
+        em, _ = raster_em(self.size, sideways(self.em_linear(self.baseline)), whole=True)
+        return not all(em)
 
     def drawn(self) -> bool:
         """Whether GDI+ draws text of this size through these transforms at all."""
