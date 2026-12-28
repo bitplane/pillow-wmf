@@ -26,7 +26,7 @@ SPOOL_VERSION = 0x00010000
 SPOOL_HEADER = struct.Struct("<4I")
 
 SPOOL_LIST_HEADER_SIZE = 8
-# What the record is, a byte that is said to be always 2, and the size of the whole record.
+# What the record is, a byte that is always 2, and the size of the whole record.
 SPOOL_LIST_RECORD = struct.Struct("<3sBI")
 DEVMODE, START_DOCUMENT, START_PAGE, METAFILE, END_PAGE, END = b"\5\0\0", b"STD", b"STP", b"FTM", b"ENP", b"END"
 SPOOL_LIST_KINDS = frozenset((DEVMODE, START_DOCUMENT, START_PAGE, METAFILE, END_PAGE, END))
