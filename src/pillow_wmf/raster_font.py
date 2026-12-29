@@ -17,7 +17,6 @@ from .font_scaler import OBLIQUE, lines_per_em, scaler
 from .freetype_face import (
     FREETYPE,
     Face,
-    dropout_control,
     hinting_target,
     load_fitted,
     load_placed,
@@ -45,6 +44,7 @@ from .postscript_outline import (
     whole_advance,
 )
 from .postscript_scan import ScanRules
+from .scan_control import UNASKED, dropout_control
 from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import most_pixels
@@ -388,14 +388,12 @@ class RasterFont(RealizedFont):
         if (box.xMax - box.xMin) * (box.yMax - box.yMin) > min(max_pixels, most_pixels(self.smoothing)) << 12:
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        source = self.path_outlines
-        across, italic = self.font.size.x_ppem, self.synthetic_italic
-        stretched = italic or not self.square_em
         if self.postscript:
             stems = self.standard_stems.stated(index)
             rules = ScanRules(self._driver_matrix(), self.font.units_per_EM, stems)
             return {"postscript": rules, "touched": self._touched()}
-        return dropout_control(source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched)
+        italic = self.synthetic_italic
+        return dropout_control(self._asked(index), ppem, rotated=italic, stretched=italic or not self.square_em)
 
     def _smoothed(self, index, samples, ppem, max_pixels, repeats):
         """What draws the smoothed mask of the glyph in the slot, which it doesn't need any more."""
@@ -492,13 +490,26 @@ class RasterFont(RealizedFont):
 
     def _fitted(self, index, smoothing, styled) -> Fitted | None:
         """A glyph as its instructions fit it; None without any that run."""
+        fitting = self._fitting(smoothing, styled)
+        if fitting is None or smoothing == "cleartype" and not self.fits_cleartype:
+            return None
+        return self.instructions.fitted(index, *fitting, bold=self.synthetic_bold)
+
+    def _asked(self, index) -> int | tuple:
+        """What the font's programs ask of the scan of a glyph."""
+        fitting = self._fitting(self.smoothing)
+        if fitting is None:
+            return UNASKED
+        own = None if self.smoothing == "cleartype" and not self.fits_cleartype else index
+        return self.instructions.asked(own, *fitting, bold=self.synthetic_bold)
+
+    def _fitting(self, smoothing, styled=True) -> tuple | None:
+        """The size, the kind and the grids that instructions fit glyphs for; None without any."""
         whole = self.scaled_widths is not None and self.scaled_widths.whole_pixels
         scale = self._driver_scaler(whole=whole, styled=styled) if self.instructions is not None else None
         if scale is None:
             return None
         cleartype = smoothing == "cleartype"
-        if cleartype and not self.fits_cleartype:
-            return None
         kind = Kind(
             cleartype=cleartype,
             gray=smoothing == "gray",
@@ -506,7 +517,7 @@ class RasterFont(RealizedFont):
             symmetric=cleartype and self.cleartype_rows > 1,
             stretched=not self.square_em,
         )
-        return self.instructions.fitted(index, scale.per_em, kind, self._offset_grids(), bold=self.synthetic_bold)
+        return scale.per_em, kind, self._offset_grids()
 
     def _offset_grids(self) -> tuple[int, int]:
         """What offsets of parts are rounded to, for ClearType's ink also where the glyph is fitted without it."""

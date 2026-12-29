@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontFace
-from pillow_wmf.font_queries import controls_scan, deciding
-from pillow_wmf.freetype_face import dropout_control
+from pillow_wmf.components import WHOLE
+from pillow_wmf.instructions import Kind
 from pillow_wmf.outline_scan import covered_runs, scan_contours, scan_outline, smoothed_mask
 from pillow_wmf.postscript_scan import ScanRules
+from pillow_wmf.scan_control import dropout_control
 from pillow_wmf.smoothing import GRAY_SAMPLES
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -30,6 +31,13 @@ SQUARE_PIXELS = {(0, 0), (4, 4)}
 ROOM = [(100, 100)]
 
 
+def asked(data, glyph, across, down, **turned):
+    """The dropout control that a font asks for at pixels per em across and down."""
+    kind = Kind(cleartype=False, **turned)
+    programs = FontFace(data).instructions
+    return dropout_control(programs.asked(glyph, (across << 16, down << 16), kind, (WHOLE, WHOLE)), down, **turned)
+
+
 def rows(glyph):
     """A glyph's pixels as text, a line for each row."""
     width, height = glyph.size
@@ -39,43 +47,35 @@ def rows(glyph):
 @pytest.mark.parametrize("em", [(12, 12), (4, 13), (3, 9), (12, 40)])
 def test_a_font_can_leave_out_the_tips_at_every_size(em):
     for glyph in (A, E, F, G):
-        assert dropout_control(PLAIN, 0, glyph, *em) == NO_TIPS
+        assert asked(PLAIN, glyph, *em) == NO_TIPS
 
 
 @pytest.mark.parametrize(
     ("em", "control"), [((10, 10), TIPS), ((11, 11), NO_TIPS), ((13, 13), NO_TIPS), ((14, 14), OFF), ((40, 40), OFF)]
 )
 def test_a_font_can_choose_by_size(em, control):
-    assert dropout_control(SIZED, 0, A, *em) == control
+    assert asked(SIZED, A, *em) == control
 
 
 def test_a_font_is_asked_at_the_pixels_of_each_axis():
     # The program compares the pixels per em across with 11.
-    assert dropout_control(SIZED, 0, A, 4, 12) == TIPS
-    assert dropout_control(SIZED, 0, A, 12, 12) == NO_TIPS
+    assert asked(SIZED, A, 4, 12) == TIPS
+    assert asked(SIZED, A, 12, 12) == NO_TIPS
 
 
 @pytest.mark.parametrize("em", [(4, 12), (12, 12), (15, 15), (40, 40)])
 def test_a_glyphs_own_program_comes_last(em):
-    assert dropout_control(SIZED, 0, F, *em) == TIPS
-    assert dropout_control(SIZED, 0, G, *em) == NO_TIPS
-
-
-def test_a_glyphs_own_program_is_not_the_next_ones():
-    for em, control in (((7, 12), TIPS), ((12, 12), NO_TIPS), ((21, 21), OFF)):
-        for own in (F, G):
-            dropout_control.cache_clear()
-            dropout_control(SIZED, 0, own, *em)
-            assert dropout_control(SIZED, 0, H, *em) == control
+    assert asked(SIZED, F, *em) == TIPS
+    assert asked(SIZED, G, *em) == NO_TIPS
 
 
 def test_a_font_can_ask_for_smart_dropout_control():
-    assert dropout_control(SMART, 0, A, 10, 10) == SMART_TIPS
-    assert dropout_control(SMART, 0, A, 11, 11) == SMART_NO_TIPS
+    assert asked(SMART, A, 10, 10) == SMART_TIPS
+    assert asked(SMART, A, 11, 11) == SMART_NO_TIPS
 
 
 def test_each_kind_of_dropout_control():
-    kinds = [dropout_control(SMART, 0, glyph, 12, 12) for glyph in KINDS]
+    kinds = [asked(SMART, glyph, 12, 12) for glyph in KINDS]
     assert kinds == [TIPS, NO_TIPS, OFF, OFF, SMART_TIPS, SMART_NO_TIPS, OFF, OFF]
 
 
@@ -93,11 +93,7 @@ def test_each_kind_of_dropout_control():
 def test_a_glyph_says_for_which_sizes_and_turns_it_has_dropout_control(em, kind, letters):
     """See ``TURNS_ON`` and ``TURNS_OFF`` in ``stub_font.py``."""
     names = "ijklmnopqrstuvwxyz"
-    has = "".join(
-        name
-        for name, glyph in zip(names, TURNS, strict=True)
-        if dropout_control(SMART, 0, glyph, *em, **kind)["dropout"]
-    )
+    has = "".join(name for name, glyph in zip(names, TURNS, strict=True) if asked(SMART, glyph, *em, **kind)["dropout"])
     assert has == letters
 
 
@@ -112,14 +108,16 @@ def test_simulated_italic_is_rotated_and_stretched():
 
 def test_programs_can_see_the_size_of_the_em_in_font_units():
     """Dropout control still goes up to the size on the device that they name."""
-    for em, control in ((9, NO_TIPS), (13, NO_TIPS), (14, OFF)):
-        assert dropout_control(SIZED, 0, A, em, em, sized=False) == control
-    assert dropout_control(SIZED, 0, F, 14, 14, sized=False) == TIPS
+    programs = FontFace(SIZED).instructions
+    em = programs.units_per_em << 16
+    for glyph, pixels, control in ((A, 9, NO_TIPS), (A, 13, NO_TIPS), (A, 14, OFF), (F, 14, TIPS)):
+        numbers = programs.asked(glyph, (em, em), Kind(cleartype=False), (WHOLE, WHOLE))
+        assert dropout_control(numbers, pixels) == control
 
 
 @pytest.fixture
 def changed(load_script):
-    """A function that gives the first font with other programs, and with glyph A made of the other letters named."""
+    """A function that gives a font with other programs, and with glyph A made of the other letters named."""
     from io import BytesIO
 
     from fontTools.ttLib import TTFont
@@ -127,9 +125,10 @@ def changed(load_script):
 
     factory = load_script("stub_font.py")
 
-    def change(prep, *components, own=None):
-        with TTFont(BytesIO(PLAIN)) as font:
-            font["prep"].program = factory["program"](prep)
+    def change(prep, *components, own=None, font=PLAIN):
+        with TTFont(BytesIO(font)) as font:
+            if prep is not None:
+                font["prep"].program = factory["program"](prep)
             if components:
                 font["glyf"]["A"] = glyph = Glyph()
                 glyph.numberOfContours, glyph.components = -1, []
@@ -150,46 +149,40 @@ def changed(load_script):
 @pytest.mark.parametrize("components", [(), ("E",), ("E", "F")])
 def test_the_program_of_a_glyph_with_and_without_components(changed, components):
     data = changed("PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]", *components, own="PUSHW[] 524 SCANCTRL[]")
-    assert dropout_control(data, 0, A, 12, 12) == OFF
-    assert dropout_control(data, 0, A, 12, 12, rotated=True, stretched=True) == NO_TIPS
-    assert dropout_control(data, 0, E, 12, 12) == NO_TIPS
+    assert asked(data, A, 12, 12) == OFF
+    assert asked(data, A, 12, 12, rotated=True, stretched=True) == NO_TIPS
+    assert asked(data, E, 12, 12) == NO_TIPS
 
 
 def test_the_highest_bit_is_no_sign(changed):
     # 0xC10C, whose two highest bits mean nothing.
     data = changed("PUSHW[] -16116 SCANCTRL[] PUSHB[] 1 SCANTYPE[]")
-    assert dropout_control(data, 0, A, 12, 12) == NO_TIPS
-    assert dropout_control(data, 0, A, 13, 13) == OFF
+    assert asked(data, A, 12, 12) == NO_TIPS
+    assert asked(data, A, 13, 13) == OFF
 
 
-def test_a_font_without_programs_is_left_alone():
-    for name in ("layout.ttf", "cff.otf"):
-        data = (FONTS / name).read_bytes()
-        assert deciding(data, rotated=True, stretched=True, sized=True) is None
+def test_a_font_that_does_not_ask_has_it_up_to_32_pixels():
+    data = (FONTS / "layout.ttf").read_bytes()
+    assert asked(data, 1, 40, 32) == TIPS
+    assert asked(data, 1, 12, 33) == OFF
 
 
-@pytest.mark.parametrize("name", ["layout.ttf", "cff.otf"])
-def test_a_font_that_does_not_ask_has_it_up_to_32_pixels(name):
-    data = (FONTS / name).read_bytes()
-    assert not controls_scan(data)
-    assert dropout_control(data, 0, 1, 40, 32) == TIPS
-    assert dropout_control(data, 0, 1, 12, 33) == OFF
+def test_a_font_that_asks_only_at_other_sizes_has_it_up_to_32_pixels(changed):
+    data = changed("MPPEM[] PUSHB[] 7 GTEQ[] IF[] PUSHW[] 1 511 SCANCTRL[] SCANTYPE[] EIF[]")
+    assert asked(data, A, 5, 12) == TIPS
+    assert asked(data, A, 5, 33) == OFF
+    assert asked(data, A, 7, 33) == NO_TIPS
 
 
-def test_a_number_that_a_program_pushes_does_not_ask(load_script):
-    from io import BytesIO
-
-    from fontTools.ttLib import TTFont
-
-    factory = load_script("stub_font.py")
-    assert controls_scan(PLAIN)
-    with TTFont(BytesIO(PLAIN)) as font:
-        # SCANCTRL is 0x85.
-        font["prep"].program = factory["program"]("PUSHB[] 133 POP[] PUSHW[] 133 POP[]")
-        stream = BytesIO()
-        font.save(stream)
-    assert not controls_scan(stream.getvalue())
-    assert dropout_control(stream.getvalue(), 0, A, 12, 12) == TIPS
+def test_the_parts_of_a_glyph_decide_together(changed):
+    """One part is enough for dropout control and for tips, and the first says whether it is smart. ``a`` to ``f`` ask
+    for the kinds that ``test_each_kind_of_dropout_control`` lists."""
+    kinds = {
+        "ab": TIPS, "ba": TIPS, "bc": TIPS, "cb": TIPS, "bb": NO_TIPS, "cc": OFF,
+        "ea": SMART_TIPS, "ae": TIPS, "ff": SMART_NO_TIPS, "bf": NO_TIPS,
+    }  # fmt: skip
+    for parts, kind in kinds.items():
+        assert asked(changed(None, *parts, font=SMART), A, 12, 12) == kind
 
 
 def test_upright_letters_lose_the_tips_that_their_font_leaves_out():

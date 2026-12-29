@@ -9,7 +9,7 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .components import UNROUNDED, offset_grids, scaled_offsets
 from .embolden import embolden, turned_contours
-from .freetype_face import FREETYPE, Face, design_contours, dropout_control
+from .freetype_face import FREETYPE, Face, design_contours
 from .glyph import Glyph, pixel_mask
 from .numeric import half_away
 from .outline_scan import (
@@ -20,6 +20,7 @@ from .outline_scan import (
     spread,
 )
 from .postscript_scan import ScanRules
+from .scan_control import dropout_control
 
 
 @dataclass
@@ -82,16 +83,12 @@ class OutlineFont:
         scale = self._glyph_scaler(index)
         # A simulated italic counts as both.
         rotated = self.oblique or bool((a or d) and (b or c))
-        return dropout_control(
-            self.data,
-            self.index,
-            index,
-            scale.pixels_across,
-            scale.pixels_per_em,
-            rotated=rotated,
-            stretched=self.oblique or not (a == -d > 0 and not b and not c),
-            sized=self._grid_fitted(),
-        )
+        stretched = self.oblique or not (a == -d > 0 and not b and not c)
+        return dropout_control(self._asked(index), scale.pixels_per_em, rotated=rotated, stretched=stretched)
+
+    def _asked(self, index) -> int | tuple:
+        """What the font's programs ask of the scan of a glyph."""
+        raise NotImplementedError
 
     def _scan_rules(self, index) -> ScanRules:
         """How a glyph with PostScript outlines is scanned."""
@@ -111,10 +108,6 @@ class OutlineFont:
 
     def _strength(self) -> int:
         """The whole pixels simulated bold adds vertically; it adds one more horizontally."""
-        raise NotImplementedError
-
-    def _grid_fitted(self) -> bool:
-        """Whether instructions see the size on the device."""
         raise NotImplementedError
 
     def _cleartype(self) -> bool:
