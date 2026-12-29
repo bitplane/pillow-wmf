@@ -102,7 +102,7 @@ from .character_scripts import (
     script_beside,
     script_of,
 )
-from .characters import JOINERS, WORD_JOINER, ZERO_WIDTH_SPACE
+from .characters import JOINERS, VARIATION_SELECTORS, WORD_JOINER, ZERO_WIDTH_SPACE
 from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
 from .joining import joining_type
 from .mapping import rounded
@@ -241,6 +241,8 @@ def has_complex(characters, face, spaced=False):
             if _is_mark(character) or character in SARA_AM:
                 return True
             others.add(script)
+    if others and not VARIATION_SELECTORS.isdisjoint(characters):
+        return True
     ruled = face.outline and any(ENGINES[script].tag in face.substituted_scripts for script in others & SARA_AM_SCRIPTS)
     if ZERO_WIDTH_SPACE in characters and (ruled or "THAI" in others):
         return True
@@ -1078,6 +1080,8 @@ class ComplexRun:
         if script == HANGUL:
             strike = self._hangul
             return strike if strike and strike.cmap.get(ord(character)) else False
+        if character in VARIATION_SELECTORS:
+            return False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
 
     def _shape(self, backward, script, missing, indices):
@@ -1154,8 +1158,16 @@ class ComplexRun:
 
     @staticmethod
     def _shape_with(engine, shaper, strike, text, indices, backward):
-        """An item that a script's engine shapes, by cached widths and the face's GPOS table."""
-        shaped, starts = engine.glyphs(strike, shaper, text, backward)
+        """An item that a script's engine shapes, by cached widths and the face's GPOS table.
+
+        The selector of a variation that the face lacks goes with the character before it, and leaves no trace.
+        """
+        kept = [
+            at for at, one in enumerate(text) if not at or one not in VARIATION_SELECTORS or strike.cmap.get(ord(one))
+        ]
+        shaped, starts = engine.glyphs(strike, shaper, "".join(text[at] for at in kept), backward)
+        if len(kept) < len(text):
+            starts = [starts[bisect_right(kept, at) - 1] for at in range(len(text))]
         glyphs = [glyph.glyph for glyph in shaped]
         widths, offsets = [strike.width(glyph) for glyph in glyphs], None
         if shaper and engine.joins and shaper.positioner:

@@ -3800,7 +3800,6 @@ def variation_selectors(d):
     rows = []
     for name, letter, mark, other in (
         ("Thai", "\u0e01", "\u0e48", "\u0e01"),
-        ("Plain Thai", "\u0e01", "\u0e48", "\u0e01"),
         ("Lao", "\u0e81", "\u0ec8", "\u0e82"),
         ("Hebrew", "\u05d0", "", "\u05d1"),
         ("Thaana", "\u0780", "\u07a6", "\u0781"),
