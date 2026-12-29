@@ -258,7 +258,7 @@ class GlyphSource(OutlineFont):
     def _fitted_glyph(self, index: int, width: int, height: int, grids) -> Fitted | None:
         """A glyph as its instructions fit it, which they do for gray text as in ClearType; None without any that run.
 
-        They hear nothing of a size that is not the same across and up.
+        They hear nothing of text that is turned, nor of a size that is not the same across and up.
         """
         return self.instructions.fitted(index, *self._fitting(width, height), grids, bold=self.embolden)
 
@@ -276,7 +276,6 @@ class GlyphSource(OutlineFont):
         kind = Kind(
             cleartype=smoothed,
             compatible=self.compatible,
-            rotated=bool(xx and xy),
             vertical=smoothed and not (xx or yy),
         )
         return (max(1, width), max(1, height)), kind
