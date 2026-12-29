@@ -37,6 +37,7 @@ from .font_requests import (
 )
 from .font_weight import mapper_class_cost, mapper_slant_cost, mapper_weight_cost, usual_place
 from .glyph import Glyph
+from .linked_font import cell_growth, link_request
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
 from .numeric import Linear, Number, Scale
@@ -407,18 +408,9 @@ class FontCollection:
             if shaping is not None or not links:
                 missing = self._language_pack_face(request, face, strike, scale, shaping)
             return FontRun(strike, links, control_fallback, missing)
-        options = {"missing_glyph": self.missing_glyph, "advanced": advanced, "aspect": aspect, "reflect": reflect}
-        primary = face.realize(request, scale, **options)
+        options = {"advanced": advanced, "aspect": aspect, "reflect": reflect}
         faces = self._linked_faces(request, face)
-        em = Fraction(primary.pixels_per_em) / abs(scale[1])
-        # A link has the em of the font, also where that was asked for by the height of its cell.
-        same = replace(request, height=-em) if request.height > 0 else request
-        linked = tuple(
-            f.realize(same, scale, **options)
-            if _shapes(f)
-            else f.realize(replace(request, height=em, width=0), scale, missing_glyph=self.missing_glyph)
-            for f in faces
-        )
+        primary, linked = self._realize_linked(request, face, faces, scale, **options)
         fallback_faces = [f for f in faces if _shapes(f)]
         control_fallback = FontRun(primary) if faces else None
         if fallback_faces:
@@ -463,6 +455,20 @@ class FontCollection:
             if cost is not None:
                 costs.append((cost, order, candidate))
         return min(costs)[2] if costs else None
+
+    def _realize_linked(self, request, face, faces, scale, **options):
+        """An outline ``face`` and the ``faces`` linked to it, realized."""
+        plain = {"missing_glyph": self.missing_glyph}
+        primary = face.realize(request, scale, **plain, **options)
+        cell = primary.alignment_cell or (primary.ascent, primary.descent)
+        cell = Fraction(sum(cell)) / abs(scale[1])
+        # The em before hinting rounds it to pixels.
+        em = abs(face.em_height(request.height)) or Fraction(primary.pixels_per_em) / abs(scale[1])
+        linked = (
+            (link, link_request(request, face, link, cell, em, named=self.named_links), options if link.outline else {})
+            for link in faces
+        )
+        return primary, tuple(link.realize(asked, scale, **plain, **more) for link, asked, more in linked)
 
     def _linked_faces(self, request, face):
         """The faces configured to fill a face's gaps. GDI links outline, symbol and vector faces, not raster ones."""
@@ -1226,7 +1232,8 @@ class FontRun:
                 # GDI's linked-font lookup rejects zero-advance candidates,
                 # even when their cmap contains the requested character.
                 if glyph.advance:
-                    return glyph
+                    # The cell of a stand-in isn't that of the font which GDI would link.
+                    return self._aligned(glyph, fallback) if self.named_links else glyph
         if replacement is not None:
             # Raw GDI output retries the linking chain with the default link
             # character (Katakana middle dot) before using the base .notdef.
@@ -1237,6 +1244,17 @@ class FontRun:
                     if glyph.advance:
                         return glyph
         return self.primary.glyph(character, max_pixels)
+
+    def _aligned(self, glyph, link):
+        """The glyph of a link moved to where the font's cell begins, as GDI draws it if both cells are as high."""
+        if not (isinstance(self.primary, RasterFont) and isinstance(link, RasterFont)):
+            return glyph
+        own, other = (font.alignment_cell or (font.ascent, font.descent) for font in (self.primary, link))
+        growth = cell_growth(own, other)
+        if any(growth):
+            return replace(glyph, growth=growth)
+        # The two cells are as high, or the link's is within the font's and stays on the baseline.
+        return glyph.lowered(int(other[0] - own[0])) if sum(own) == sum(other) else glyph
 
 
 def _text_run_kind(character):

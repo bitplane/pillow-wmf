@@ -1709,7 +1709,7 @@ class ComplexRun:
                     return strike  # GDI finds a linked letter by itself.
                 key = link.family, eastern
                 if key not in self._letters:
-                    request = replace(self.context.link_request(strike.request, face), face_name=link.family)
+                    request = replace(self.context.link_request(strike.request, face, link), face_name=link.family)
                     self._letters[key] = Strike(self.context, request, link, True, strike)
                 return self._letters[key]
         return self._other(character) or strike

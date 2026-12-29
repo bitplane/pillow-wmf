@@ -254,7 +254,9 @@ def test_fallback_fills_only_missing_glyphs_and_preserves_base_metrics(face):
     fonts = FontCollection([base, face], fallbacks={base.family: (face.family,)})
     run = fonts.realize(request, base, (1, 1))
     assert run.glyph("A", 10000) is run.primary.glyph("A", 10000)
-    assert run.glyph("\xe9", 10000) is face.realize(request, (1, 1)).glyph("\xe9", 10000)
+    # The link's cell is as high as the font's em.
+    link = face.realize(replace(request, height=24, weight=0), (1, 1))
+    assert run.glyph("\xe9", 10000) is link.glyph("\xe9", 10000)
     assert (run.ascent, run.descent, run.break_character) == (22, 7, 32)
     with pytest.raises(UnsupportedOperation, match="Missing glyph"):
         FontCollection([base, face], missing_glyph="error").realize(request, base, (1, 1)).glyph("\xe9", 10000)

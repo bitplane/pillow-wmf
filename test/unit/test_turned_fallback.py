@@ -1,5 +1,7 @@
 """Turned and mirrored text takes the glyphs its face lacks from the faces that fill its gaps, as upright text does."""
 
+from dataclasses import replace
+from functools import cache
 from io import BytesIO
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from pillow_wmf.constants import ETO_GLYPH_INDEX, ETO_IGNORELANGUAGE, GM_ADVANCE
 from pillow_wmf.emf.recorder import Recorder
 from pillow_wmf.font import WHOLE_ADVANCE_CHARACTERS
 from pillow_wmf.gdi import UnsupportedOperation
+from pillow_wmf.linked_font import link_request, linked_height
 from pillow_wmf.objects import GlyphIndices, UnicodeText
 
 FONTS = Path(__file__).parents[1] / "fonts"
@@ -31,12 +34,46 @@ TRANSFORMS = {
 QUALITIES = (3, 4, 5)
 
 
+@cache
+def _font(name):
+    """A font whose cell, and box, are as high as its em: letters that it lends or borrows are then as large as asked."""
+    data = BytesIO()
+    with TTFont(FONTS / name, recalcBBoxes=False) as font:
+        ascent = font["head"].unitsPerEm * 4 // 5
+        descent = font["head"].unitsPerEm - ascent
+        font["hhea"].ascent, font["hhea"].descent, font["hhea"].lineGap = ascent, -descent, 0
+        font["head"].yMin, font["head"].yMax = -descent, ascent
+        font["OS/2"].usWinAscent, font["OS/2"].usWinDescent = ascent, descent
+        font.save(data)
+    return data.getvalue()
+
+
 def _face(name):
-    return FontFace.from_path(FONTS / name)
+    return FontFace(_font(name))
 
 
-def _linked(link="fallback-link.ttf", **options):
-    base, link = _face("fallback.ttf"), _face(link)
+def _celled(ascent, descent, name="fallback.ttf"):
+    """A font with another cell, given in thousandths of the em."""
+    data = BytesIO()
+    with TTFont(BytesIO(_font(name)), recalcBBoxes=False) as font:
+        ascent, descent = (part * font["head"].unitsPerEm // 1000 for part in (ascent, descent))
+        font["hhea"].ascent, font["hhea"].descent = ascent, -descent
+        font["head"].yMin, font["head"].yMax = -descent, ascent
+        font["OS/2"].usWinAscent, font["OS/2"].usWinDescent = ascent, descent
+        font.save(data)
+    return data.getvalue()
+
+
+@pytest.fixture
+def installed(tmp_path):
+    paths = [tmp_path / name for name in ("fallback.ttf", "fallback-link.ttf")]
+    for path in paths:
+        path.write_bytes(_font(path.name))
+    return SystemFontCollection(paths=paths)
+
+
+def _linked(link="fallback-link.ttf", *, base=None, **options):
+    base, link = base or _face("fallback.ttf"), _face(link)
     return FontCollection([base, link], fallbacks={base.family: (link.family,)}, **options)
 
 
@@ -72,12 +109,11 @@ def _same(first, second):
 
 @pytest.mark.parametrize("quality", QUALITIES)
 @pytest.mark.parametrize("transform", TRANSFORMS.values(), ids=TRANSFORMS)
-def test_a_missing_character_is_the_linked_faces_own(transform, quality):
+def test_a_missing_character_is_the_linked_faces_own(transform, quality, installed):
     """On the run's baseline, at the request's size, in either sort of collection."""
     alone = _picture(_linked(), KANA, transform, family=LINK, quality=quality)
     assert alone.getbbox() and not _same(alone, _picture(_linked(), "\u3044", transform, quality=quality))
     assert _same(_picture(_linked(), KANA, transform, quality=quality), alone)
-    installed = SystemFontCollection(paths=[FONTS / "fallback.ttf", FONTS / "fallback-link.ttf"])
     assert _same(_picture(installed, KANA, transform, quality=quality), alone)
     assert [(s.requested, s.selected, s.reason) for s in installed.substitutions] == [(BASE, LINK, "glyph coverage")]
 
@@ -119,7 +155,7 @@ def test_the_runs_rules_span_another_faces_glyphs(transform, alignment):
     It has no layout for them either, with which letters would lie at the other end of explicit advances.
     """
     plain = BytesIO()
-    with TTFont(FONTS / "hebrew.ttf") as font:
+    with TTFont(BytesIO(_font("hebrew.ttf")), recalcBBoxes=False) as font:
         for table in ("GDEF", "GPOS", "GSUB"):
             if table in font:
                 del font[table]
@@ -184,28 +220,101 @@ def test_a_run_justifies_at_another_faces_space():
 def test_a_glyph_taller_than_the_runs_cell_shows_whole(transform):
     fonts = FontCollection([_face("state.ttf"), _face("hebrew.ttf")], fallbacks={STATE: (HEBREW,)})
     lamed = "\u05dc"
-    alone = _picture(fonts, lamed, transform, family=HEBREW, height=-90)
-    drawn = _picture(fonts, lamed, transform, family=STATE, height=-90)
+    alone = _picture(fonts, lamed, transform, family=HEBREW, height=-80)
+    drawn = _picture(fonts, lamed, transform, family=STATE, height=-80)
     assert _same(_together(drawn, alone), drawn)
 
 
-def test_a_symbol_link_is_as_large_as_upright():
-    """Its cell is as high as the run's em, so its A is half an em wide."""
+def test_a_symbol_link_is_as_large_as_another():
+    """Its cell is as high as the run's em, and it is as wide as the run, both fonts' averages being the same."""
     fonts = FontCollection(
         [_face("encoding.ttf"), _face("symbols.ttf")], fallbacks={"Pillow WMF Encoding": ("Pillow WMF Symbols",)}
     )
     run = {"family": "Pillow WMF Encoding", "height": -40, "width": 30, "at": (-20, 0)}
-    alone = run | {"family": "Pillow WMF Symbols", "height": 40, "width": 0, "charset": 2}
+    alone = run | {"family": "Pillow WMF Symbols", "charset": 2}
     turned = TRANSFORMS["turned"]
     assert _same(_picture(fonts, "\uf041", turned, **run), _picture(fonts, "\uf041", turned, **alone))
 
 
-def test_a_width_applies_to_every_face_by_its_own_average():
+def test_a_width_stretches_a_link_as_much_as_the_font():
+    """The link's average character is 28/17 as wide as the font's."""
     turned = TRANSFORMS["turned"]
     fonts = _linked()
-    wide = _picture(fonts, KANA, turned, width=25)
-    assert _same(wide, _picture(fonts, KANA, turned, family=LINK, width=25))
-    assert not _same(wide, _picture(fonts, KANA, turned, width=12))
+    wide = _picture(fonts, KANA, turned, width=17)
+    assert _same(wide, _picture(fonts, KANA, turned, family=LINK, width=28))
+    assert not _same(wide, _picture(fonts, KANA, turned))
+
+
+@pytest.mark.parametrize(
+    "cell, em, height",
+    ((20, 17, 17), (17, 20, 14), (17, 17, 17), (11, 11, 11), (12, 11, 12), (14, 13, 13), (15, 13, 15), (10, 20, 0)),
+)
+def test_a_link_is_asked_for_by_what_the_leading_leaves_of_the_cell(cell, em, height):
+    """GDI takes off the difference either way, and avoids two heights."""
+    assert linked_height(cell, em) == height
+
+
+def test_a_link_of_a_monospaced_font_is_as_wide_and_a_bold_one_is_emboldened():
+    base, link = _face("fallback.ttf"), _face("fallback-link.ttf")
+    request = Font(height=-30, weight=700)
+    assert link_request(request, base, link, 30, 30) == replace(request, height=30, width=0, weight=1000)
+    base.pitch_and_family = base.pitch_and_family & ~3 | 1
+    # 0.442 em; and as asked for.
+    assert link_request(request, base, link, 30, 30).width == 13
+    assert link_request(replace(request, width=9), base, link, 30, 30).width == 9
+    assert link_request(replace(request, weight=400), base, link, 30, 30).weight == 0
+
+
+@pytest.mark.parametrize("transform", ((1, 0, 0, 1), *(TRANSFORMS[name] for name in ("quarter", "half", "down"))))
+def test_a_link_hangs_from_the_top_of_a_cell_as_high_as_its_own(transform):
+    """Its ascent is 6 pixels more than the font's, by which its letters lie lower than on the baseline."""
+    base, link = _face("fallback.ttf"), _face("fallback-link.ttf")
+    low = FontCollection([FontFace(_celled(600, 400)), link], fallbacks={BASE: (LINK,)})
+    even = FontCollection([base, link], fallbacks={BASE: (LINK,)})
+    assert _same(_picture(low, KANA, transform), _picture(even, KANA, transform, at=(0, 6)))
+
+
+@pytest.mark.parametrize(
+    ("transform", "moved"),
+    [
+        ((1, 0, 0, 1), (0, -9, 0, 0)),
+        (TRANSFORMS["quarter"], (0, 0, 9, 0)),
+        (TRANSFORMS["half"], (0, 0, 0, 9)),
+        # Up the letters, which lean by 0.6 and 0.8.
+        (TRANSFORMS["turned"], (0, -7, 5, 0)),
+    ],
+)
+def test_the_paper_covers_what_a_links_cell_has_above_the_fonts(transform, moved):
+    """The font's cell is 15 pixels above the baseline and 21 below, that of the link 24 and 6."""
+
+    def setup(context):
+        context.set_background_mode(OPAQUE)
+        context.set_background_color(0x80FF80)
+
+    fonts = _linked(base=FontFace(_celled(500, 700)))
+    plain, linked = (
+        ImageChops.invert(_picture(fonts, text, transform, setup=setup, advances=(30, 30))).getbbox()
+        for text in ("  ", f" {KANA}")
+    )
+    assert tuple(b - a for a, b in zip(plain, linked, strict=True)) == moved
+
+
+@pytest.mark.parametrize("options", (0, ETO_IGNORELANGUAGE))
+@pytest.mark.parametrize("transform", ((1, 0, 0, 1), *TRANSFORMS.values()))
+def test_an_installed_font_with_a_high_cell_draws_missing_letters_as_large_as_others(transform, options, tmp_path):
+    """The user didn't link it, so its cell says nothing about the size and paper that the linked font would have."""
+
+    def setup(context):
+        context.set_background_mode(OPAQUE)
+        context.set_background_color(0x80FF80)
+
+    def picture(name, ascent, descent):
+        paths = [tmp_path / f"{name}-{file}" for file in ("fallback.ttf", "fallback-link.ttf")]
+        paths[0].write_bytes(_font("fallback.ttf"))
+        paths[1].write_bytes(_celled(ascent, descent, "fallback-link.ttf"))
+        return _picture(SystemFontCollection(paths=paths), f"A{KANA}", transform, setup=setup, options=options)
+
+    assert _same(picture("high", 1160, 290), picture("square", 800, 200))
 
 
 def test_text_in_a_path_takes_the_outlines_of_another_face():
@@ -223,13 +332,12 @@ def test_text_in_a_path_takes_the_outlines_of_another_face():
     assert filled(LINK).getbbox() and _same(filled(BASE), filled(LINK))
 
 
-def test_what_no_face_has_is_the_missing_glyph_and_reported():
+def test_what_no_face_has_is_the_missing_glyph_and_reported(installed):
     turned, box = TRANSFORMS["turned"], GlyphIndices((0,))
     missing = _picture(_linked(), box, turned, options=ETO_GLYPH_INDEX)
     # Neither a glyph index nor a link's glyph without an advance falls back.
     assert _same(_picture(_linked(), "\u4e00", turned), missing)
     assert _same(_picture(_linked("gaps.ttf"), "\u07a6", turned), missing)
-    installed = SystemFontCollection(paths=[FONTS / "fallback.ttf", FONTS / "fallback-link.ttf"])
     assert _same(_picture(installed, box, turned, options=ETO_GLYPH_INDEX), missing)
     assert not installed.substitutions
     assert _same(_picture(installed, "\u4e00", turned), missing)
@@ -240,18 +348,19 @@ def test_what_no_face_has_is_the_missing_glyph_and_reported():
 def test_only_a_named_link_lends_characters_for_private_use(transform, tmp_path):
     """An installed font that covers such a character means something else by it, even one that lends the run others."""
     icon, icons = "\uf090", tmp_path / "icons.ttf"
-    with TTFont(FONTS / "fallback-link.ttf") as font:
+    with TTFont(BytesIO(_font("fallback-link.ttf")), recalcBBoxes=False) as font:
         for table in font["cmap"].tables:
             table.cmap[ord(icon)] = table.cmap[ord(KANA)]
         font.save(icons)
     base, link = _face("fallback.ttf"), FontFace.from_path(icons)
+    (tmp_path / "fallback.ttf").write_bytes(_font("fallback.ttf"))
     missing = _picture(FontCollection([base]), icon, transform)
     kana = _picture(_linked(), KANA, transform)
     assert not _same(missing, kana)
     named = FontCollection([base, link], fallbacks={BASE: (LINK,)})
     assert _same(_picture(named, icon, transform), kana)
 
-    installed = SystemFontCollection(paths=[FONTS / "fallback.ttf", icons])
+    installed = SystemFontCollection(paths=[tmp_path / "fallback.ttf", icons])
     assert _same(_picture(installed, icon, transform), missing)
     assert [s.reason for s in installed.substitutions] == ["missing glyph"]
     beside = _picture(installed, icon + KANA, transform)

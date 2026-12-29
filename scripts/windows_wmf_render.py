@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import ctypes
 import os
+import shutil
 import struct
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from pathlib import Path
 
@@ -79,6 +80,56 @@ def private_fonts(paths, refusable=(), refused=None):
     finally:
         for path in reversed(loaded):
             check(remove(path, 0x10, None), "RemoveFontResourceExW")
+
+
+@contextmanager
+def gdi_links(links, paths):
+    """Link families for GDI while the context lasts, as Windows' registry key ``FontLink\\SystemLink`` does.
+
+    ``links`` maps a family to the files and families that it links to, in order, and ``paths`` has the files. GDI
+    reads that key only when a session starts, but takes links from a process too, from files in Windows' font folder.
+    Private fonts must be loaded afterwards, as GDI looks for their links only then: see ``check_links``.
+    """
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    names = wintypes.LPCWSTR, wintypes.LPCWSTR
+    link = bind(gdi, "EudcLoadLinkW", wintypes.BOOL, *names, ctypes.c_int, ctypes.c_int)
+    unlink = bind(gdi, "EudcUnloadLinkW", wintypes.BOOL, *names)
+    files = {path.name: path for path in paths}
+    folder = Path(os.environ["SYSTEMROOT"]) / "Fonts"
+    linked = []
+    try:
+        for family, targets in links.items():
+            for name, _ in targets:
+                copy = folder / f"pillow-wmf-{name}"
+                if not copy.exists():
+                    shutil.copy(files[name], copy)
+                # Below 0 the link goes after the others, else before them.
+                check(link(family, copy.name, -1, 0), f"EudcLoadLinkW({family}, {name})")
+                linked.append((family, copy))
+        yield
+    finally:
+        for family, copy in linked:
+            print(f"unlinked {copy.name} from {family}: {unlink(family, copy.name)}", flush=True)
+        for copy in {copy for _, copy in linked}:
+            with suppress(OSError):  # Windows may keep the file open.
+                copy.unlink()
+
+
+def check_links(families):
+    """Make sure that GDI has a link for each of these families."""
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    ptr, integer = ctypes.c_void_p, ctypes.c_int
+    create = bind(gdi, "CreateFontW", ptr, *(integer,) * 5, *(wintypes.DWORD,) * 8, wintypes.LPCWSTR)
+    select = bind(gdi, "SelectObject", ptr, ptr, ptr)
+    is_linked = bind(gdi, "FontIsLinked", wintypes.BOOL, ptr)
+    with reference_surface(1, 1) as (_, dc, _bits):
+        for family in families:
+            font = check(create(-20, 0, 0, 0, 400, *(0,) * 8, family), "CreateFontW")
+            previous = select(dc, font)
+            result = is_linked(dc)
+            select(dc, previous)
+            bind(gdi, "DeleteObject", wintypes.BOOL, ptr)(font)
+            check(result, f"FontIsLinked({family})")
 
 
 @contextmanager

@@ -689,6 +689,9 @@ class _Run:
         font, baseline = self.font, self.baseline
         start, offsets, rises = self.rounded_pens
         above, below = font.opaque_cell or font.alignment_cell or (font.ascent, font.descent)
+        if getattr(font, "fallbacks", ()):
+            above += max((glyph.growth[0] for glyph in self.glyphs), default=0)
+            below += max((glyph.growth[1] for glyph in self.glyphs), default=0)
         left, top, right, bottom = self._cell_left(), baseline - above, self._cell_right(), baseline + below
         if self.filtered and not self.escapement % 1800:
             left, right = left - 1, right + 1
