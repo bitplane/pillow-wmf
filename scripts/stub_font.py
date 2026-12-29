@@ -6,8 +6,11 @@ above; its letters F and G have programs of their own, which ask for it with and
 asks for smart dropout control, with the tips up to 10 pixels per em (``SCANTYPE`` 4 and 5). Its small letters are a
 thin stem on a foot, each with a program of its own that changes one thing about that (``ASKED``). ``stubs-slivers.ttf``
 leaves out the tips too, smartly for its capitals; its letters A to F can lie between two columns or rows of pixels
-as a whole, and its round ones have most of their points off the curve. No program moves a point, and all fonts ask for gray smoothing at every size. The geometry and programs are original and dedicated to the
-public domain under CC0 1.0.
+as a whole, and its round ones have most of their points off the curve. ``stubs-asking.ttf`` asks for nothing below 10
+pixels per em across; from there it turns dropout control on, without the tips, only if it is told that text is turned.
+Its other letters are made of two that ask for something of their own (``PARTS``). No program moves a point, and all
+fonts ask for gray smoothing at every size. The geometry and programs are original and dedicated to the public domain
+under CC0 1.0.
 """
 
 from io import BytesIO
@@ -17,11 +20,13 @@ FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/stubs.ttf"
 SIZED_PATH = FONT_PATH.with_name("stubs-sized.ttf")
 SMART_PATH = FONT_PATH.with_name("stubs-smart.ttf")
 SLIVERS_PATH = FONT_PATH.with_name("stubs-slivers.ttf")
+ASKING_PATH = FONT_PATH.with_name("stubs-asking.ttf")
 FAMILIES = {
     FONT_PATH: "Pillow WMF Stubs",
     SIZED_PATH: "Pillow WMF Stubs Sized",
     SMART_PATH: "Pillow WMF Stubs Smart",
     SLIVERS_PATH: "Pillow WMF Stubs Slivers",
+    ASKING_PATH: "Pillow WMF Stubs Asking",
 }
 GRIDFIT, DOGRAY = 1, 2
 # Widths asked of GDI are in fractions of the average width: those of 800 give ems of whole 64ths of a pixel.
@@ -276,6 +281,8 @@ PROGRAMS = {
     SIZED_PATH: "PUSHW[] 269 SCANCTRL[] PUSHB[] 1 SCANTYPE[] MPPEM[] PUSHB[] 11 LT[] IF[] PUSHB[] 0 SCANTYPE[] EIF[]",
     SMART_PATH: "PUSHW[] 511 SCANCTRL[] PUSHB[] 5 SCANTYPE[] MPPEM[] PUSHB[] 11 LT[] IF[] PUSHB[] 4 SCANTYPE[] EIF[]",
     SLIVERS_PATH: "PUSHW[] 511 SCANCTRL[] PUSHB[] 5 SCANTYPE[]",
+    ASKING_PATH: "MPPEM[] PUSHB[] 10 GTEQ[] IF[] PUSHB[] 2 GETINFO[] IF[] PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[] "
+    "ELSE[] PUSHB[] 0 SCANCTRL[] EIF[] EIF[]",
 }
 STEM = [(0, 0), (0, 90), (172, 90), (172, 520), (187, 520), (187, 90), (250, 90), (250, 0)]
 # What the small letters ask: a kind of dropout control, or when to turn it on or off, at up to 12 pixels per em.
@@ -289,6 +296,10 @@ ASKED = {
     **{letter: f"PUSHW[] {flags} 0 SCANCTRL[] SCANCTRL[]" for letter, flags in TURNS_ON.items()},
     **{letter: f"PUSHW[] {flags} SCANCTRL[]" for letter, flags in TURNS_OFF.items()},
 }
+# The letters of two parts, small ones that ask for the kinds of dropout control in ``KINDS``. The last two have
+# programs of their own: what the font asks for anyway below 10 pixels per em, and something else.
+PARTS = dict(zip("0123456789xy", ("ab", "ba", "bc", "cb", "ea", "ae", "be", "eb", "ff", "cc", "cc", "cc"), strict=True))
+ALL_SIZES = {letter: f"PUSHW[] 511 SCANCTRL[] PUSHB[] {KINDS[letter]} SCANTYPE[]" for letter in "abcef"}
 # Programs of letters' own.
 OWN = {
     FONT_PATH: {},
@@ -298,6 +309,8 @@ OWN = {
     },
     SMART_PATH: ASKED,
     SLIVERS_PATH: {letter: "PUSHB[] 1 SCANTYPE[]" for letter in SLIVERS if letter.islower()},
+    ASKING_PATH: ALL_SIZES
+    | {"x": "PUSHW[] 288 SCANCTRL[] PUSHB[] 0 SCANTYPE[]", "y": "PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]"},
 }
 
 
@@ -325,6 +338,19 @@ def outline(contours):
     return glyph
 
 
+def together(parts):
+    """A glyph of two others, the second to the right of the first."""
+    from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
+
+    glyph = Glyph()
+    glyph.numberOfContours, glyph.components = -1, []
+    for number, name in enumerate(parts):
+        part = GlyphComponent()
+        part.glyphName, part.x, part.y, part.flags = name, 330 * number, 0, 0
+        glyph.components.append(part)
+    return glyph
+
+
 def font_bytes(path=FONT_PATH):
     from fontTools.fontBuilder import FontBuilder
     from fontTools.ttLib import newTable
@@ -332,12 +358,16 @@ def font_bytes(path=FONT_PATH):
     family = FAMILIES[path]
     letters = {**LETTERS, **{letter: [STEM] for letter in ASKED}} if path == SMART_PATH else LETTERS
     letters = SLIVERS if path == SLIVERS_PATH else letters
+    if path == ASKING_PATH:
+        letters = {**LETTERS, **{letter: [STEM] for letter in (*ALL_SIZES, *PARTS)}}
     names = [".notdef", "space", *letters]
     builder = FontBuilder(EM, isTTF=True)
     builder.setupGlyphOrder(names)
     builder.setupCharacterMap({32: "space", **{ord(name): name for name in letters}})
     glyphs = {name: outline(letters.get(name, ())) for name in names}
     glyphs[".notdef"] = outline(LETTERS["D"])
+    if path == ASKING_PATH:
+        glyphs |= {letter: together(parts) for letter, parts in PARTS.items()}
     builder.setupGlyf(glyphs)
     lefts = {name: min((x for contour in letters.get(name, ()) for x, *_ in contour), default=0) for name in names}
     builder.setupHorizontalMetrics({name: (ADVANCE, lefts[name]) for name in names})

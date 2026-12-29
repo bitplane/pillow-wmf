@@ -44,6 +44,7 @@ from .outline_scan import (
 )
 from .postscript_outline import covering_samples, paints_touched, path_commands, postscript_contours, whole_advance
 from .postscript_scan import ScanRules
+from .scan_control import UNASKED
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
 
@@ -626,6 +627,8 @@ class TransformedFont(OutlineFont):
         return None if fitted is None else fitted.contours()
 
     def _asked(self, index):
+        if self.instructions is None:
+            return UNASKED
         own = None if self._cleartype() and not self.fits_cleartype else index
         return self.instructions.asked(own, *self._fitting(index, self._glyph_scaler(index)), bold=self.embolden)
 
