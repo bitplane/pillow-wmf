@@ -16,8 +16,9 @@ from kerning_font import font_bytes
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation
 from pillow_wmf.constants import ETO_IGNORELANGUAGE, ETO_PDY
+from pillow_wmf.emf import Recorder
 from pillow_wmf.font_requests import substitutions_drawn
-from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.objects import GlyphIndices, PolyText, UnicodeText
 from pillow_wmf.wmf.objects import Font
 
 NATIVE = json.loads(Path(__file__).with_name("letter_fallback.json").read_text())
@@ -184,3 +185,13 @@ def test_beside_an_arrow_a_font_of_whole_advances_loses_the_letters_it_lacks_too
     ours = FontFace(font_bytes("Ours", LACKING | glyphs, "", unicode=1, pages=1))
     other = FontFace(font_bytes(TEXT, LACKING | letter, ""))
     assert (advances(context(ours, other, height=-1000), UnicodeText(text))[0] == 2000) == taken
+
+
+@pytest.mark.parametrize(("text", "options"), (("A", 0), ("b", ETO_IGNORELANGUAGE), ("\u2192", ETO_IGNORELANGUAGE)))
+def test_a_replay_of_a_poly_text_takes_no_letters_from_another_face(faces, system, text, options):
+    """PolyTextOut never does, but a replay draws its records as ExtTextOut."""
+    face = faces["spaced"]
+    recorder = Recorder(fonts=FontCollection([face, *system]))
+    recorder.select_object(recorder.create_font(Font(face_name=face.family.encode(), height=24, quality=3)))
+    recorder.poly_text_out([PolyText(4, 4, UnicodeText(text), 0, None, ())])
+    assert [one.options for one in recorder.metafile().records if type(one).__name__ == "ExtTextOutW"] == [options]

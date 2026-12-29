@@ -3,6 +3,7 @@
 Text turned and slanted, the positions that centred and right-aligned text leaves, and lines under runs of two scripts.
 """
 
+from dataclasses import replace
 from itertools import product
 from math import cos, radians, sin
 
@@ -12,6 +13,7 @@ from vertical_text_cases import (
     BIDI,
     CENTER,
     LEFT,
+    OUTLINE,
     OVER,
     READING,
     RIGHT,
@@ -26,9 +28,12 @@ from vertical_text_cases import (
     wmf,
 )
 
+from pillow_wmf.constants import TA_RTLREADING
+
 HEBREW_TEXT, ARABIC_TEXT, THAI_TEXT = "A\u05d0\u05d1", "\u0628\u0628 A", "\u0e01\u0e1b"
 PAGES = *WINDOWS, (60, 90), (130, 70)
-CHARSETS = {ARABIC: 178, THAI: 222, BIDI: 177, READING: 177, STROKED: 177}
+UPRIGHT = "Pillow WMF Upright"  # Its rules for Latin move glyphs, but replace none.
+CHARSETS = {OUTLINE: 0, UPRIGHT: 0, ARABIC: 178, THAI: 222, BIDI: 177, READING: 177, STROKED: 177}
 
 
 def _run(text, family, font=None, **fields):
@@ -101,6 +106,50 @@ def _slanted():
             yield _run(text, family, turn=turn, window=window, alignment=alignment, advances=advances, size=14, at=at)
 
 
+GOING_ON = (
+    ("AB", OUTLINE),
+    ("AB", BIDI),
+    ("\u05d0\u05d1", BIDI),
+    (HEBREW_TEXT, BIDI),
+    ("AB", UPRIGHT),
+    (THAI_TEXT, THAI),
+    ("\u0628\u0628", ARABIC),
+    (ARABIC_TEXT, ARABIC),
+)
+READ_FROM_THE_RIGHT = (
+    ("AB", OUTLINE),
+    ("A", OUTLINE),
+    ("  ", OUTLINE),
+    ("A B", OUTLINE),
+    ("AB", UPRIGHT),
+    ("  ", UPRIGHT),
+    ("AB", BIDI),
+    ("BA", OUTLINE),
+)
+
+
+def _going_on(texts, alignment=UPDATE | BASELINE):
+    """Each text twice in a row with a letter after it, on pages where these end between units and pixels.
+
+    One that goes as characters goes on from there, and one that goes as glyphs or in parts from a whole unit.
+    """
+    for (row, (text, family)), (column, (lined, window)) in product(
+        enumerate(texts), enumerate(product((0, 1), WINDOWS))
+    ):
+        run = _run(
+            text,
+            family,
+            {"underline": lined},
+            turn=0,
+            window=window,
+            alignment=alignment,
+            size=7,
+            at=(2 + column * 32, 10 + row * 16),
+        )
+        yield run
+        yield replace(run, follows=True)
+
+
 def emf_cases():
     yield "emf-text-shaped-turned-advanced", emf(turned(mode=2))
     yield "emf-text-shaped-moving", emf(_moving())
@@ -109,3 +158,5 @@ def emf_cases():
 
 def cases():
     yield "text-shaped-slanted", wmf(_slanted())
+    yield "text-shaped-going-on", wmf(_going_on(GOING_ON))
+    yield "text-shaped-going-on-rtl", wmf(_going_on(READ_FROM_THE_RIGHT, UPDATE | BASELINE | TA_RTLREADING))

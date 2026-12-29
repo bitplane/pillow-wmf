@@ -304,8 +304,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 self._state.use_transform(call.name)
                 if call.name in TEXT_CALLS:
                     self._state.realize_font(self._font_xform)
-                    if self._state.text_state.alignment & TA_UPDATECP and self.language_pack_draws(call.kwargs):
-                        self._state.invert_transform()  # It asks for the current position.
+                    if self._state.text_state.alignment & TA_UPDATECP and self.language_pack_shapes(call.kwargs):
+                        self._state.invert_transform()  # It maps the widths of its glyphs back.
                 handler(call, prepared, result)
                 if call.name == "arc_to":
                     self._state.transform_changed = False  # Used once the line to the arc has its start.
@@ -1069,6 +1069,9 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def language_pack_draws(self, args: dict[str, Any]) -> bool:
         return self._text_preparation().language_pack_draws(args)
+
+    def language_pack_shapes(self, args: dict[str, Any]) -> bool:
+        return self._text_preparation().language_pack_shapes(args)
 
     def measure_text(
         self, args: dict[str, Any], *, spaced: bool = False
