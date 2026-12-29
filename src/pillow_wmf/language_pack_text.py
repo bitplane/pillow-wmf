@@ -9,9 +9,10 @@ from fractions import Fraction
 from itertools import accumulate, compress, groupby, pairwise
 from operator import add, sub
 
-from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
+from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
 from .bitmap_font import is_control
-from .complex_text import HANGUL, SIGN, itemize_letters
+from .character_scripts import CONTROL, HANGUL, SIGN
+from .complex_text import text_items
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
@@ -106,27 +107,26 @@ def script_runs(face, characters):
     without shaping them, such as Latin beside Greek, are one.
     """
     apart, runs, joins = _drawn_apart(face), [], False
-    for _, clusters, control in level_runs(characters, False):
-        members = [index for cluster in clusters for index in cluster.indices]
-        for script, indices in [(None, members)] if control else itemize_letters(characters, members):
-            text = "".join(characters[index] for index in indices)
-            # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
-            # A formatting character among western letters needs none.
-            shaped = script == HANGUL or any(
-                language_flags(character) == COMPLEX and not zero_width(character) for character in text
-            )
-            # A vertical face's characters get their glyphs from GDI, which knows its other forms.
-            # Signs of no script go as glyphs in any outline face.
-            glyphs = (
-                shaped
-                or face.turned is None
-                and (script == SIGN and face.outline or _substitutes(face, script) and not apart(text, False, control))
-            )
-            joined, joins = joins, glyphs and not shaped and not control
-            if joined and joins:
-                runs[-1] = replace(runs[-1], indices=runs[-1].indices + tuple(indices))
-            else:
-                runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
+    for script, indices, _ in text_items(characters):
+        control = script == CONTROL
+        text = "".join(characters[index] for index in indices)
+        # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
+        # A formatting character among western letters needs none.
+        shaped = script == HANGUL or any(
+            language_flags(character) == COMPLEX and not zero_width(character) for character in text
+        )
+        # A vertical face's characters get their glyphs from GDI, which knows its other forms.
+        # Signs of no script go as glyphs in any outline face.
+        glyphs = (
+            shaped
+            or face.turned is None
+            and (script == SIGN and face.outline or _substitutes(face, script) and not apart(text, False, control))
+        )
+        joined, joins = joins, glyphs and not shaped and not control
+        if joined and joins:
+            runs[-1] = replace(runs[-1], indices=runs[-1].indices + tuple(indices))
+        else:
+            runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
     return runs
 
 
@@ -185,7 +185,7 @@ class LanguagePackText(TextRuns):
         face, characters, advances = run.face, run.characters, run.advances
         if reorders(characters, reversed_reading):
             found, whole = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
-            advances = self._fitted_advances(run, found)
+            advances = self._fitted_advances(run, reversed_reading)
             order = [index for one in found for index in one.indices]
             advances = tuple(advances[index] for index in order) if advances else advances
             swapped = _read_characters(characters, found)
@@ -202,8 +202,7 @@ class LanguagePackText(TextRuns):
         if any(zero_width(character) or combining(character) for character in characters):
             # Left to right, formatting characters keep only an explicit advance.
             if advances and fitted:
-                found, _ = visual_runs(characters, False)
-                advances = self._fitted_advances(run, found)
+                advances = self._fitted_advances(run, False)
             if face.outline and not advances:
                 # GDI measures them, so they stay for ``_reading_widths``.
                 return run, False
@@ -233,7 +232,7 @@ class LanguagePackText(TextRuns):
             return replace(run, characters=" " + run.characters, advances=(lead, *steps))
         return replace(run, advances=tuple(steps))
 
-    def _fitted_advances(self, run, runs):
+    def _fitted_advances(self, run, reversed_reading):
         """Explicit advances as Uniscribe shares them out among a run's glyphs.
 
         A combining mark's advance goes to the character it joins, less the
@@ -242,13 +241,9 @@ class LanguagePackText(TextRuns):
         the item; after the last one, a positive rest goes to the last glyph.
         """
         advances, fitted = run.advances, list(run.advances)
-        items = []
-        for one in runs if advances else ():
-            if one.backward:
-                items.append(sorted(one.indices))
-            elif not one.control:
-                items += [indices for _, indices in itemize_letters(run.characters, sorted(one.indices))]
-        for indices in items:
+        for script, indices, _ in text_items(run.characters, reversed_reading) if advances else ():
+            if script == CONTROL:
+                continue
             base, passed = None, 0
             for index in indices:
                 character = run.characters[index]

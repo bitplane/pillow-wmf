@@ -16,18 +16,8 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, SystemFontCollection
-from pillow_wmf.bidi import level_runs
-from pillow_wmf.complex_text import (
-    ARABIC,
-    COMMON,
-    CONTROL,
-    NEUTRAL,
-    NUMBER,
-    WESTERN,
-    ComplexRun,
-    itemize,
-    itemize_letters,
-)
+from pillow_wmf.character_scripts import ARABIC, COMMON, CONTROL, NEUTRAL, NUMBER, SYRIAC, WESTERN
+from pillow_wmf.complex_text import ComplexRun, text_items
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
@@ -154,18 +144,18 @@ def test_calls_match_windows(row):
         # Presentation forms are western glyphs.
         ("\u0628\ufe8e", [(ARABIC, "\u0628"), (WESTERN, "\ufe8e")]),
         ("\u0628\n+", [(ARABIC, "\u0628"), (CONTROL, "\n"), (NEUTRAL, "+")]),
+        # Letters of two scripts that read from the right are apart, and so are characters that stand for nothing.
+        ("\u0781\u07a6\u0712", [("THAANA", "\u0781\u07a6"), (SYRIAC, "\u0712")]),
+        ("\u05d0\u0378", [("HEBREW", "\u05d0"), ("unassigned", "\u0378")]),
+        # A small digit takes a sign of money along, and a letter the selector of its variation.
+        ("\xb2\u20ac", [("raised DIGITS", "\xb2\u20ac")]),
+        ("\u0e01\ufe0e", [("THAI", "\u0e01\ufe0e")]),
     ],
 )
 def test_items_divide_by_script(text, items):
     """The items Uniscribe's itemizer gives a right-to-left paragraph."""
-    found = []
-    for _, clusters, control in level_runs(text):
-        if control:
-            found.append((CONTROL, [index for cluster in clusters for index in cluster.indices]))
-        else:
-            found += itemize(text, clusters)
-    found.sort(key=lambda item: item[1])
-    assert [(script, "".join(text[index] for index in members)) for script, members in found] == items
+    found = sorted(text_items(text, True), key=lambda item: item[1])
+    assert [(script, "".join(text[index] for index in members)) for script, members, _ in found] == items
 
 
 @pytest.mark.parametrize(
@@ -176,10 +166,12 @@ def test_items_divide_by_script(text, items):
         ("\uac00 BA", ["\uac00 ", "BA"]),
         ("\uac00\uac00.", ["\uac00\uac00", "."]),
         ("A\u0301\uac00", ["A\u0301", "\uac00"]),
+        # Digits of India are apart from western letters.
+        ("\u0967A", ["\u0967", "A"]),
     ],
 )
 def test_letters_read_left_to_right_divide_by_script(text, items):
-    found = [members for _, members in itemize_letters(text, range(len(text)))]
+    found = [members for _, members, _ in text_items(text)]
     assert ["".join(text[index] for index in members) for members in found] == items
 
 

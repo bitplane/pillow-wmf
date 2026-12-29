@@ -6,7 +6,7 @@ import pytest
 from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace
-from pillow_wmf.complex_text import ComplexRun, has_complex, itemize_letters, lacking
+from pillow_wmf.complex_text import ComplexRun, has_complex, lacking, text_items
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text_layout import TextRun
@@ -323,7 +323,7 @@ def test_items_among_other_text(face, text, glyphs):
     ],
 )
 def test_dandas_and_digits(text, scripts):
-    assert [script for script, _ in itemize_letters(text, list(range(len(text))))] == scripts
+    assert [script for script, _, _ in text_items(text)] == scripts
 
 
 def test_from_right_to_left_a_sign_comes_before_its_letter():

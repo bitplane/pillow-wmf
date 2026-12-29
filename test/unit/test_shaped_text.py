@@ -27,7 +27,7 @@ from PIL import ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
-from pillow_wmf.complex_text import ComplexRun, is_one_item, itemize_letters, lacking
+from pillow_wmf.complex_text import ComplexRun, is_one_item, lacking, text_items
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.scripts import KHMER
@@ -196,7 +196,7 @@ def test_thai_lao_and_hangul_lie_where_windows_has_them(name):
 
 def test_hangul_keeps_the_spaces_beside_it_and_leaves_signs_to_items_of_their_own():
     native = NATIVE["items"]
-    assert {text: [members[0] for _, members in itemize_letters(text, range(len(text)))] for text in native} == native
+    assert {text: sorted(members[0] for _, members, _ in text_items(text)) for text in native} == native
 
 
 @pytest.mark.parametrize(
@@ -217,7 +217,7 @@ def test_hangul_keeps_the_spaces_beside_it_and_leaves_signs_to_items_of_their_ow
     ],
 )
 def test_signs_as_wide_as_ideographs_are_items_apart_from_letters(text, items):
-    assert [members[0] for _, members in itemize_letters(text, range(len(text)))] == items
+    assert [members[0] for _, members, _ in text_items(text)] == items
     assert is_one_item(text) == (len(items) == 1)
 
 
