@@ -202,6 +202,8 @@ text-smoothed-curves
 text-turned-whole-em
 text-stretched-whole
 text-shaped-slanted
+text-shaped-going-on
+text-shaped-going-on-rtl
 text-turned-curves
 text-turned-smoothing
 text-gray-colors

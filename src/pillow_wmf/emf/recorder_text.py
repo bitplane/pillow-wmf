@@ -336,7 +336,7 @@ class Texts(RecorderBase):
             context = self._text_context(state)
             if state.recording_path:
                 follow_text(Call("ext_text_out", tuple(measured.items())), state, self._text_context)
-            if context.language_pack_draws(measured | {"options": options}):
+            if context.language_pack_shapes(measured | {"options": options}):
                 options |= ETO_IGNORELANGUAGE
             units, advances, box, position, fixed_position = context.measure_text(measured)
             if options & ETO_PDY and len(advances) < 2 * len(units):

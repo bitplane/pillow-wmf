@@ -424,11 +424,6 @@ def _sign_faces(character, face):
     return (SYMBOL_FACE,) if code in SYMBOLIC and not face.whole_advances and not zero_width(character) else ()
 
 
-def leaves_signs(characters, face):
-    """Whether the language pack looks through a text for the signs that Windows does not draw in an outline ``face``."""
-    return face.outline and any(_sign_faces(one, face) for one in whole_characters(characters))
-
-
 def _lacking_digits(character, face):
     zero = ord(character) - unicodedata.digit(character, 0)
     if zero not in _ALL_TEN or all(face.cmap.get(digit) for digit in range(zero, zero + 10)):

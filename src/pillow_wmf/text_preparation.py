@@ -26,7 +26,7 @@ from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .geometry import DevicePath
-from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
+from .language_pack_text import LanguagePackText, blank_positions, drawn_runs, script_runs, with_blanks, without_blanks
 from .limits import CHARACTER_BYTES
 from .mapping import rounded
 from .objects import EncodedText, GlyphIndices, UnicodeText
@@ -169,9 +169,38 @@ class TextPreparation(LanguagePackText):
         return self.mapping.fixed_point(*origin) if self._starts_whole(args) else point
 
     def _starts_whole(self, args):
+        """Whether a text that updates the current position starts at whole logical units, as those are what GDI tells
+        the language pack. One that it passes on goes on from the exact position, and so does a recording DC."""
+        if self.measuring or not self.language_pack_draws(args):
+            return False
+        return self._selected()[1].outline and not self._passed_on(args)
+
+    def language_pack_shapes(self, args):
+        """Whether the language pack draws a call's text otherwise than GDI would."""
+        if not self.language_pack_draws(args):
+            return False
+        request, face, _ = self._selected()
+        characters, _, advances, _ = self._text(args, request, face)
+        return not self._passed_on(args) or self._shaped(request, face, characters, bool(advances))
+
+    def _shaped(self, request, face, characters, explicit):
+        """Whether characters need an engine of the language pack or another font."""
+        return self._analysed(face) and (
+            has_complex(characters, face, explicit)
+            or takes_signs(characters, request, face, self.fonts)
+            or takes_letters(characters, request, face, self.fonts)
+            or self._takes_default(characters, request, face)
+        )
+
+    def _passed_on(self, args):
+        """Whether the language pack passes a text on to GDI as it is, in one part, in its order and as characters."""
         request, face, _ = self._selected()
         characters = self._text(args, request, face)[0]
-        return self._language_pack(args.get("options", 0), characters, face)[0] and not self.measuring and face.outline
+        if blank_positions(face, characters):
+            return False
+        _, reversed_reading = self._language_pack(args.get("options", 0), characters, face)
+        runs = drawn_runs(face, characters, reversed_reading)
+        return len(runs) == 1 and not runs[0].glyphs and not runs[0].backward
 
     def _layout(self, args, alignment):
         """Lay out a call's run; ``UnrealizedFont`` where GDI cannot realize its font."""
@@ -188,9 +217,7 @@ class TextPreparation(LanguagePackText):
             charge_bitmap_work(CHARACTER_WORK * len(characters or glyph_indices or ()))
         explicit = bool(advances)
         language_pack, reversed_reading = self._language_pack(options, characters, face)
-        if language_pack and not self.measuring and face.outline:
-            # It asks for the current position and starts there; GDI gives it whole logical units.
-            # A recording DC goes on from the exact one.
+        if alignment.updates and self._starts_whole(args):
             fixed_origin = self.mapping.fixed_point(*origin)
         run = TextRun(
             request,
@@ -209,13 +236,7 @@ class TextPreparation(LanguagePackText):
             by_item=language_pack,
         )
         analysed = language_pack and self._analysed(face)
-        shaped = analysed and (
-            has_complex(characters, face, explicit)
-            or takes_signs(characters, request, face, self.fonts)
-            or takes_letters(characters, request, face, self.fonts)
-            or self._takes_default(characters, request, face)
-        )
-        if shaped:
+        if language_pack and self._shaped(request, face, characters, explicit):
             return self._complex_text(args, run, reversed_reading)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(run, reversed_reading)
@@ -226,7 +247,7 @@ class TextPreparation(LanguagePackText):
         if analysed and self.measuring and explicit:
             # The language pack draws blanks for these, whatever glyphs the font has for them.
             run = replace(run, characters=with_blanks(run.characters, blank_positions(face, run.characters)))
-        if analysed and self.measuring and not explicit:
+        if analysed and self.measuring and not explicit and not self._passed_on(args):
             # A recording DC bounds what the language pack draws.
             background = replace(self, measuring=False)._layout(args, alignment).background
             layout = self._single_text(run, general)

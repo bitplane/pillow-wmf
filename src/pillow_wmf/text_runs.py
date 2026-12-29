@@ -11,7 +11,7 @@ from operator import add
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .bitmap_font import CodedGlyphs, font_codepage
-from .complex_text import is_one_item, lacks_letters, leaves_signs
+from .complex_text import is_one_item
 from .constants import (
     ETO_GLYPH_INDEX,
     ETO_IGNORELANGUAGE,
@@ -21,6 +21,7 @@ from .constants import (
     GM_ADVANCED,
 )
 from .face_metrics import character_glyph
+from .font import WHOLE_ADVANCE_CHARACTERS
 from .font_scaler import driver_matrix, without_traces
 from .freetype_face import UnrealizedFont
 from .linked_font import paper_of_links, tops_aligned
@@ -53,14 +54,14 @@ def substitutes_latin(face):
     return face.outline and "latn" in face.substituted_scripts
 
 
-def has_latin_rules(face):
-    """Whether the language pack takes western text of ``face``: one of its layout tables has a Latin script."""
-    return face is not None and face.outline and "latn" in face.layout_scripts
+def has_western_letters(face):
+    """Whether GDI draws western text of ``face`` itself: it has the letters d, M and r and the quotation mark.
 
-
-def spaceless(face):
-    """Whether a raster face of a charset the language pack shapes has no code as low as the space."""
-    return face.raster and face.scripted and min(strike.first_char for strike in face.strikes) > 0x20
+    It hands any text of another face to the language pack.
+    """
+    if face.outline:
+        return face.whole_advances
+    return all(one.first_char <= code <= one.last_char for one in face.strikes for code in WHOLE_ADVANCE_CHARACTERS)
 
 
 def _opened_by_space(layout, lay, font, characters, advances, scale):
@@ -96,14 +97,8 @@ class TextRuns(TextRealization):
         It does unless the run is glyph indices, paired advances or carries
         character extra, and then only when a character needs it: complex
         characters always, ASCII digits with ETO_NUMERICSLOCAL, and neutrals
-        when the DC's mirroring differs from the reading order. A raster face
-        of a single-byte charset whose codes start past the space hands it
-        every run. So does an outline face, unless its advances are whole
-        pixels, as those of Windows' own text fonts are; that shows where the
-        face has layout rules for Latin or the run is of several items, which
-        are measured one by one. Any other outline face hands it a run that
-        has characters it lacks, or signs that Windows draws in a font of its
-        own.
+        when the DC's mirroring differs from the reading order. A face that
+        lacks one of a few letters hands it every run.
         The language pack reads the run right to left exactly when the DC's
         mirroring and the reading order differ.
         """
@@ -119,17 +114,8 @@ class TextRuns(TextRealization):
             COMPLEX | (DIGIT if options & ETO_NUMERICSLOCAL else 0) | (NEUTRAL if reading != self.mapping.rtl else 0)
         )
         flags = (language_flags(character) for character in characters)
-        if (
-            any(COMPLEX if flag is None else flag & tested for flag in flags)
-            or spaceless(face)
-            or (
-                face is not None
-                and face.outline
-                and not face.whole_advances
-                and ((has_latin_rules(face) and face.turned is None) or not is_one_item(characters))
-            )
-            or (face is not None and (lacks_letters(characters, face) or leaves_signs(characters, face)))
-        ):
+        needed = any(COMPLEX if flag is None else flag & tested for flag in flags)
+        if needed or (face is not None and not has_western_letters(face)):
             return True, reading != self.mapping.rtl
         return False, False
 

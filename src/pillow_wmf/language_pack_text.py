@@ -100,6 +100,13 @@ def _substitutes(face, script):
     return tag is None or tag in face.substituted_scripts
 
 
+def drawn_runs(face, characters, reversed_reading):
+    """The runs in which the language pack draws a text, from left to right."""
+    if reorders(characters, reversed_reading):
+        return visual_runs(characters, reversed_reading, apart=_drawn_apart(face))[0]
+    return script_runs(face, characters)
+
+
 def script_runs(face, characters):
     """The runs that the language pack draws ``characters`` in, left to right, each in its own part.
 
