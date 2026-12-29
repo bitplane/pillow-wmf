@@ -20,7 +20,7 @@ from itertools import accumulate, pairwise
 from math import ceil, floor
 
 from .bitmap_font import BitmapRaster
-from .complex_text import itemize_letters
+from .complex_text import text_items
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
@@ -271,7 +271,7 @@ class _Run:
         """
         if self.ansi_run or self.part or self.extra or not self.outline or not any(self.rounded_spaces):
             return ()
-        return {indices[-1] + 1 for _, indices in itemize_letters(self.characters, range(len(self.characters)))}
+        return {indices[-1] + 1 for _, indices, _ in text_items(self.characters)}
 
     @property
     def box_pens(self):

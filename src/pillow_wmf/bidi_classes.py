@@ -245,6 +245,7 @@ def _table():
     return starts, [int(kind, 36) for kind, _, _ in runs]
 
 
+@lru_cache(4096)
 def kind_of(code):
     """The index in ``KINDS`` of a code point's class."""
     starts, kinds = _table()

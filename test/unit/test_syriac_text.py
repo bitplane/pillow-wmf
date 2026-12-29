@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
-from pillow_wmf.bidi import level_runs
 from pillow_wmf.bitmap_font import BitmapFontFace
-from pillow_wmf.complex_text import ARABIC, SYRIAC, ComplexRun, itemize
+from pillow_wmf.character_scripts import ARABIC, SYRIAC
+from pillow_wmf.complex_text import ComplexRun, text_items
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text_layout import TextRun
@@ -56,13 +56,11 @@ def test_arabic_marks_that_begin_a_text_have_a_circle_each():
 
 
 def test_letters_of_the_supplement_join_nothing():
-    """The face has forms of both scripts, but U+0860 beside their letters is an item of its own."""
+    """The face has forms of its letters, which U+0860 beside them doesn't change."""
     fonts = collection("syriac-arabic.ttf")
-    for letter in (BETH, BEH):
-        alone = run(letter, "Pillow WMF Syriac Arabic", fonts).items[0].glyphs
-        beside = run(letter + "\u0860" * 2 + letter, "Pillow WMF Syriac Arabic", fonts)
-        nya = beside.strike.cmap[0x860]
-        assert [item.glyphs for item in beside.items] == [alone, [nya, nya], alone]
+    alone = run(BETH, "Pillow WMF Syriac Arabic", fonts).items[0].glyphs
+    (item,) = (beside := run(BETH + "\u0860" * 2 + BETH, "Pillow WMF Syriac Arabic", fonts)).items
+    assert item.glyphs == [*alone, *[beside.strike.cmap[0x860]] * 2, *alone]
 
 
 @pytest.mark.parametrize("installed", [False, True])
@@ -81,7 +79,7 @@ def test_a_face_without_layout_draws_its_own_letters_and_says_so(installed):
 def test_scripts_of_one_text_have_items_of_their_own():
     """Letters that join do so only within a script, whose marks go with them."""
     text = BETH + PTHAHA + BEH + FATHA + ALAPH + BEH
-    scripts = [script for _, clusters, _ in level_runs(text, False) for script, _ in itemize(text, clusters)]
+    scripts = [script for script, _, _ in text_items(text)]
     assert scripts == [SYRIAC, ARABIC, SYRIAC, ARABIC]
 
 

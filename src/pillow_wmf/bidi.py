@@ -35,12 +35,14 @@ decides it: numbers rise a level or two, neutrals take the direction around
 them, else the embedding's.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import NamedTuple
 
 from .bidi_classes import COMMON, KINDS, LATIN, SELECTOR, SELF, TERMINATOR, Shape, Trait, kind_of
 from .bidi_mirrors import MIRRORS
+from .character_scripts import COMMON as COMMON_SCRIPT
+from .character_scripts import NUMBER, SHARED_SIGNS, SPACES, WESTERN, script_beside, script_of
 from .characters import FORMATTING, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, ZERO_WIDTH_SPACE
 
 _LTR, _RTL = "L", "R"
@@ -124,6 +126,7 @@ class _Token:
     kind: int
     # The kind of the last strong character as the token began.
     strong: int
+    script: str = WESTERN
     direction: str = ""
 
     @property
@@ -147,7 +150,9 @@ def _code_points(characters):
 def _tokenize(codes, every):
     """The tokens of a run, whose characters' kinds are ``every``."""
     tokens, count = [], len(codes)
-    start, kind, strong, recent = 0, LATIN, LATIN, LATIN
+    classes = [(kind, script_of(chr(code))) for kind, code in zip(every, codes, strict=True)]
+    western = LATIN, WESTERN
+    start, held, strong, recent = 0, western, LATIN, western
     # What the open token may take next: nothing is open yet, it has a
     # letter, it ends in a space, or it ends in a joiner.
     empty, letters, spaced, joined = range(4)
@@ -156,48 +161,55 @@ def _tokenize(codes, every):
     def close(end):
         nonlocal start
         if start < end:
-            tokens.append(_Token(start, kind, strong))
+            tokens.append(_Token(start, held[0], strong, held[1]))
             start = end
+
+    def based(kind, script):
+        """What a token of a class becomes with a mark on it, or the class of the letters that a mark goes with."""
+        base = KINDS[kind].base
+        script = COMMON_SCRIPT if base == COMMON else WESTERN if base == LATIN else script
+        return kind if base == SELF else base, script
 
     index = 0
     while index < count:
-        own = every[index]
-        traits = KINDS[own].traits
+        own = classes[index]
+        if codes[index] in SHARED_SIGNS:
+            own = own[0], script_beside(codes[index], recent[1])
+        traits = KINDS[own[0]].traits
         # Some characters take the class of a Syriac or Thaana letter before them.
         if traits & Trait.RESETS:
             recent = own
-        elif not KINDS[recent].traits & Trait.SYRIAC:
-            if KINDS[own].direction in ("L", "AL", "R"):
+        elif not KINDS[recent[0]].traits & Trait.SYRIAC:
+            if KINDS[own[0]].direction in ("L", "AL", "R"):
                 recent = own
         elif traits & Trait.STICKY:
             own = recent
-            traits = KINDS[own].traits
-        _, shape, base, _ = KINDS[own]
-        base = own if base == SELF else base
+            traits = KINDS[own[0]].traits
+        shape = KINDS[own[0]].shape
         end = index + 1
         if not traits & (Trait.OPEN | Trait.CLOSE):
-            while end < count and every[end] == own:
+            while end < count and classes[end] == classes[index]:
                 end += 1
         if traits & Trait.SINGLE and end - index > 1:
-            own = _REPEATED[own]
-            _, shape, base, traits = KINDS[own]
+            own = _REPEATED[own[0]], own[1]
+            _, shape, _, traits = KINDS[own[0]]
         if traits & Trait.SPLIT:
             close(index)
-            kind, strong = own, recent
+            held, strong = own, recent[0]
             for position in range(index + 1, end + 1):
                 close(position)
-            kind, phase = LATIN, empty
+            held, phase = western, empty
         elif traits & Trait.SELECTOR:
             # One variation selector belongs to the character before it.
             first = index + (2 if codes[index] >= 0x10000 else 1) if index else index
             if first != end:
                 close(first)
-                kind = strong = SELECTOR
+                held, strong = own, SELECTOR
                 close(end)
         elif shape == Shape.SPACE:
             if phase != spaced:
                 close(index)
-                kind, strong, phase = own, recent, spaced
+                held, strong, phase = own, recent[0], spaced
         elif shape == Shape.JOINER:
             if phase == letters:
                 phase = joined
@@ -209,35 +221,36 @@ def _tokenize(codes, every):
         elif phase == spaced:
             if shape == Shape.LETTER:
                 close(index)
-                strong = recent
+                strong = recent[0]
             else:
                 # A mark takes the space before it along.
                 close(index - 1)
-            kind, phase = own if shape == Shape.LETTER else base, letters
+            held, phase = own if shape == Shape.LETTER else based(*own), letters
         elif shape == Shape.LETTER:
             if phase == empty:
-                kind, strong = own, recent
-            elif own != kind or phase == letters and traits & (Trait.OPEN | Trait.CLOSE):
-                if phase == joined or not (traits & Trait.DIGIT_TAIL and KINDS[kind].traits & Trait.ARABIC_DIGIT):
+                held, strong = own, recent[0]
+            elif own != held or phase == letters and traits & (Trait.OPEN | Trait.CLOSE):
+                if phase == joined or not (traits & Trait.DIGIT_TAIL and KINDS[held[0]].traits & Trait.ARABIC_DIGIT):
                     close(index)
-                kind, strong = own, recent
+                held, strong = own, recent[0]
             phase = letters
         elif shape == Shape.MARK:
             if phase == empty:
-                kind, strong = own, recent
-            elif phase == letters and KINDS[kind].shape != Shape.MARK:
-                kind = KINDS[kind].base if KINDS[kind].base != SELF else kind
+                held, strong = own, recent[0]
+            elif phase == letters and KINDS[held[0]].shape != Shape.MARK:
+                held = based(*held)
             phase = letters
         else:
-            if phase == letters and base not in (kind, COMMON):
+            base = based(*own)
+            if phase == letters and base != held and base[0] != COMMON:
                 if not _on_placeholder(codes, index):
                     close(index)
-                kind = base
-            elif phase == joined and base != kind:
+                held = base
+            elif phase == joined and base != held:
                 close(index)
-                kind = base
+                held = base
             elif phase == empty:
-                kind = base
+                held = base
             phase = letters
         index = end
     close(count)
@@ -263,7 +276,7 @@ class _Analysis:
     paragraph: int
     # One ``(level, leftward, digits)`` per settled token: its embedding level,
     # whether the text that follows it lies to its left, and for one counting
-    # as part of a number the last digits it was settled with, if any.
+    # as part of a number the token of the last digits it was settled with, if any.
     placed: list = field(default_factory=list)
     # The embedding level, which the settled text follows, and its depth
     # counting embeddings too deep to take effect.
@@ -285,7 +298,7 @@ class _Analysis:
         return self.level + _RISE[odd][how], how in (_RIGHTWARD, _ARABIC_NUMBER)
 
     def settle(self, how, control, digits=None):
-        """Settle the next token as ``how``, in a number with the kind ``digits`` unless that is None.
+        """Settle the next token as ``how``, in a number with the token ``digits`` unless that is None.
 
         A control character acts on the embedding instead if ``control``.
         """
@@ -294,7 +307,7 @@ class _Analysis:
             self.placed.append((*self._control(self.characters[token.start], how), None))
             return
         level, leftward = self._place(how)
-        numeric = token.traits | (0 if digits is None else KINDS[digits].traits)
+        numeric = token.traits | (0 if digits is None else digits.traits)
         self.placed.append((level, leftward or bool(self.last and numeric & Trait.NUMERIC), digits))
 
     def settle_lone(self):
@@ -507,12 +520,12 @@ def _analyse(characters, reversed_reading):
     paragraph = 1 if reversed_reading else 0
     codes = _code_points(characters)
     every = [kind_of(code) for code in codes]
-    if not paragraph and not any(KINDS[kind].traits & Trait.COMPLEX for kind in every):
-        controls = [bool(KINDS[kind].traits & Trait.CONTROL) for kind in every]
-        starts = [index for index in range(len(every)) if not index or controls[index] != controls[index - 1]]
-        tokens = [_Token(index, every[index] if controls[index] else LATIN, LATIN) for index in starts]
-        return [*tokens, _Token(len(characters), TERMINATOR, LATIN)], [(0, False, None)] * len(tokens)
     tokens = _tokenize(codes, every)
+    if not paragraph and not any(KINDS[kind].traits & Trait.COMPLEX for kind in every):
+        if len(tokens) > 1 and tokens[0].script == SPACES and not tokens[1].traits & Trait.CONTROL:
+            # A space that the text starts with goes with what follows, which elsewhere it doesn't with digits.
+            tokens[:2] = [replace(tokens[1], start=0)]
+        return [*tokens, _Token(len(characters), TERMINATOR, LATIN)], [(0, False, None)] * len(tokens)
     # The paragraph's end takes part as a separator.
     tokens.append(_Token(len(characters), TERMINATOR, LATIN))
     analysis = _Analysis(characters, tokens, paragraph)
@@ -535,12 +548,12 @@ def _analyse(characters, reversed_reading):
                 how = _ARABIC_NUMBER
             else:
                 how = _NUMBER_AFTER_EVEN if placed and not placed[-1][0] & 1 else _NUMBER
-            digits = DIGITS
+            digits = _Token(0, DIGITS, LATIN, NUMBER)
             while len(placed) < end:
                 # A terminator or separator counts with the number before it.
                 token = tokens[len(placed)]
                 if token.direction in ("EN", "AN"):
-                    digits = token.kind
+                    digits = token
                 analysis.settle(how, token.direction in ("B", "BN"), digits)
         if settle & 0xF0:
             end = mark if settle & _TO_MARK else index
@@ -569,10 +582,10 @@ def resolved_levels(characters, reversed_reading=True):
 
 
 class Cluster(NamedTuple):
-    """Consecutive characters the analysis keeps together, and the kind of character they count as."""
+    """Consecutive characters the analysis keeps together, and the script they count as."""
 
     indices: range
-    kind: int
+    script: str
 
 
 def _spans(characters, reversed_reading):
@@ -585,7 +598,7 @@ def _spans(characters, reversed_reading):
     spans = []
     for token, after, (level, leftward, digits) in zip(tokens, tokens[1:], placed, strict=False):
         control = bool(token.traits & Trait.CONTROL)
-        cluster = Cluster(range(token.start, after.start), token.kind if digits is None else digits)
+        cluster = Cluster(range(token.start, after.start), (digits or token).script)
         if spans and not control and spans[-1][2:5] == [level, leftward, False]:
             spans[-1][1] = after.start
             spans[-1][5].append(cluster)
