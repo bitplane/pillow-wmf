@@ -3795,6 +3795,25 @@ def loose_accents(d):
     script_cells(d, [((face, row), (face, row, SPACED)) for row in rows])
 
 
+def variation_selectors(d):
+    """The selector of a variation after a letter and after a mark, in scripts that have no variations."""
+    rows = []
+    for name, letter, mark, other in (
+        ("Thai", "\u0e01", "\u0e48", "\u0e01"),
+        ("Plain Thai", "\u0e01", "\u0e48", "\u0e01"),
+        ("Lao", "\u0e81", "\u0ec8", "\u0e82"),
+        ("Hebrew", "\u05d0", "", "\u05d1"),
+        ("Thaana", "\u0780", "\u07a6", "\u0781"),
+        ("Arabic", "\u0628", "\u064e", "\u0628"),
+        ("Syriac", "\u0712", "\u0730", "\u0712"),
+        ("Devanagari", "\u0915", "\u0941", "\u0924"),
+        ("Loose Accents", "A", "\u0301", "V"),
+    ):
+        string = f"{letter}\ufe0f{other}{mark}\ufe0e{letter}"
+        rows.append(((f"Pillow WMF {name}", string), (f"Pillow WMF {name}", string, SPACED)))
+    script_cells(d, rows)
+
+
 def hebrew_bitmaps(d):
     """Hebrew with points in a bitmap font and in one of strokes, of the Hebrew code page.
 
@@ -4957,6 +4976,7 @@ FEATURES = (
     ("points-beside", points_beside, (128,)),
     ("signs-alone", signs_alone, (128,)),
     ("loose-accents", loose_accents, (128,)),
+    ("variation-selectors", variation_selectors, (128,)),
     ("hebrew-bitmaps", hebrew_bitmaps, (128,)),
     ("beside-scripts", beside_scripts, (128, 51)),
     ("fitted-hebrew", fitted_hebrew, (128,)),
