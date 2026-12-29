@@ -9,6 +9,10 @@ letters again.
 ``text-slivers`` is GDI's text in the font whose letters can miss every pixel's centre as a whole, and whose arcs meet
 between points off the curve: capitals, which ask for smart dropout control, and small letters at 8 to 15 pixels to the
 em, then round ones up to 23, at uneven sizes, upside down and smoothed.
+``text-asked-strokes`` is GDI's text in the font that asks for dropout control only at some sizes and turns, and whose
+letters have parts that ask for something else each: at 9 to 14 pixels to the em, at uneven sizes, turned and smoothed.
+``emfplus-text-asked-strokes`` is that font in EMF+, fitted to the grid on the left and not on the right, level and
+turned, and below in ClearType and in gray.
 """
 
 import sys
@@ -20,13 +24,27 @@ if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
 from emfplus_fixtures import picture
-from emfplus_text_fixtures import CHARACTERS, FITTED, UNFITTED, Sheet
-from stub_font import FAMILIES, FONT_PATH, KINDS, LETTERS, SIZED_PATH, SLIVERS_PATH, SMART_PATH, TURNS_OFF, TURNS_ON
+from emfplus_text_fixtures import CHARACTERS, CLEAR, FITTED, SMOOTH, UNFITTED, Sheet
+from stub_font import (
+    ASKING_PATH,
+    FAMILIES,
+    FONT_PATH,
+    KINDS,
+    LETTERS,
+    PARTS,
+    SIZED_PATH,
+    SLIVERS_PATH,
+    SMART_PATH,
+    TURNS_OFF,
+    TURNS_ON,
+)
 from verbatim_recorder import EagerRecorder as Recorder
 
 from pillow_wmf.wmf.objects import Font
 
-PLAIN, SIZED, SMART, SLIVERS = (FAMILIES[path] for path in (FONT_PATH, SIZED_PATH, SMART_PATH, SLIVERS_PATH))
+PLAIN, SIZED, SMART, SLIVERS, ASKING = (
+    FAMILIES[path] for path in (FONT_PATH, SIZED_PATH, SMART_PATH, SLIVERS_PATH, ASKING_PATH)
+)
 CAPITALS = "".join(LETTERS)
 # Without curves, which are sampled apart.
 STRAIGHT = "CDEFH"
@@ -80,6 +98,24 @@ def slivers():
     text((79, 126), "ABDEF", 9, quality=5, advance=4)
     text((122, 118), "ABDEF", 9, turn=1800, advance=4)
     text((101, 126), "ABDEF", 10, 5, advance=4)
+    return recorder
+
+
+def asked():
+    recorder, text = writer(ASKING)
+    letters, parts = CAPITALS, "".join(PARTS)
+    # Of which 800 parts of 1000 are the average width.
+    for height, width, y in ((9, 0, 9), (13, 0, 21), (14, 7, 34), (9, 12, 43)):
+        text((2, y), letters, height, width, advance=8)
+        text((68, y), parts[:7], height, width, advance=8)
+    text((2, 54), parts, 9, advance=6)
+    text((2, 65), parts, 12, advance=8)
+    text((98, 73), "AD", 34, 7, advance=9)
+    for turn, height, x, y in ((300, 13, 14, 122), (300, 9, 72, 122), (900, 13, 126, 124)):
+        text((x, y), letters, height, turn=turn, advance=8)
+    text((30, 124), parts, 12, turn=300, advance=8)
+    text((4, 92), "ADGxy", 13, turn=300, quality=4, advance=8)
+    text((46, 84), "ADG", 13, turn=300, quality=5, advance=8)
     return recorder
 
 
@@ -137,5 +173,27 @@ def emfplus():
     return picture(sheet)
 
 
+def emfplus_asked():
+    sheet, letters = Sheet(), "ACDFG"
+
+    def text(at, characters, size, hint, turn=0, step=8):
+        sheet.hint(hint)
+        sheet.text(characters, at, size, options=CHARACTERS, matrix=turned(turn), step=(step, 0), family=ASKING)
+
+    for hint, x in ((FITTED, 2), (UNFITTED, 66)):
+        text((x, 9), letters, 9.0, hint)
+        text((x, 21), letters, 13.0, hint)
+        text((x, 31), "".join(PARTS), 9.0, hint, step=5)
+        text((x, 43), "".join(PARTS)[:7], 12.0, hint)
+        text((x + 2, 57), letters, 13.0, hint, turn=30)
+        text((x + 2, 74), "".join(PARTS)[2:7], 12.0, hint, turn=30)
+    for hint, x in ((CLEAR, 2), (SMOOTH, 66)):
+        text((x, 88), letters, 9.0, hint)
+        text((x + 2, 103), letters, 13.0, hint, turn=30)
+        text((x + 2, 121), "0269x", 13.0, hint, turn=30)
+    return picture(sheet)
+
+
 def emf_cases():
     yield "emfplus-text-strokes", emfplus()
+    yield "emfplus-text-asked-strokes", emfplus_asked()

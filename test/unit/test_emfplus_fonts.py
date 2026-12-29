@@ -205,6 +205,7 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         "-slanted-limits",
         "-upright-untabled-cff",
         "-sheared-advances",
+        "-asked-strokes",
     )
     for name, source in fixtures:
         if name.endswith(smooth):

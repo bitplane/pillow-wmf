@@ -44,6 +44,7 @@ from .outline_scan import (
 )
 from .postscript_outline import covering_samples, paints_touched, path_commands, postscript_contours, whole_advance
 from .postscript_scan import ScanRules
+from .scan_control import UNASKED
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
 
@@ -514,9 +515,6 @@ class TransformedFont(OutlineFont):
         _, b, _, d = self.matrix
         return bold_strength(pixels_per_em(b, d, self.units_per_em))
 
-    def _grid_fitted(self) -> bool:
-        return True
-
     def _bolder(self, contours):
         # PostScript outlines are bold as bitmaps only.
         return contours if self.postscript else super()._bolder(contours)
@@ -623,9 +621,20 @@ class TransformedFont(OutlineFont):
 
     def _fitted_contours(self, index, scale) -> list | None:
         """The upright outline as instructions fit it, None where they don't run."""
-        cleartype = self._cleartype()
-        if cleartype and not self.fits_cleartype:
+        if self._cleartype() and not self.fits_cleartype:
             return None
+        fitted = self.instructions.fitted(index, *self._fitting(index, scale), bold=self.embolden)
+        return None if fitted is None else fitted.contours()
+
+    def _asked(self, index):
+        if self.instructions is None:
+            return UNASKED
+        own = None if self._cleartype() and not self.fits_cleartype else index
+        return self.instructions.asked(own, *self._fitting(index, self._glyph_scaler(index)), bold=self.embolden)
+
+    def _fitting(self, index, scale) -> tuple:
+        """The size, the kind and the grids that instructions fit a glyph for."""
+        cleartype = self._cleartype()
         kind = Kind(
             cleartype=cleartype,
             gray=self.smoothing == "gray",
@@ -634,11 +643,7 @@ class TransformedFont(OutlineFont):
             symmetric=cleartype and self.cleartype_rows > 1,
             **self._kind(index),
         )
-        grids = offset_grids(scale.turn, cleartype=cleartype)
-        fitted = self.instructions.fitted(index, scale.per_em, kind, grids, bold=self.embolden)
-        if fitted is None:
-            return None
-        return fitted.contours()
+        return scale.per_em, kind, offset_grids(scale.turn, cleartype=cleartype)
 
     def _shift(self, index) -> tuple:
         """By the height of the glyph's cell above its baseline, and the font's descent across the run.

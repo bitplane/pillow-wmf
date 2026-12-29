@@ -22,6 +22,7 @@ text-aligned-extents
 text-stubs
 text-smart-strokes
 text-slivers
+text-asked-strokes
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments

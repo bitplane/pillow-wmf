@@ -31,6 +31,7 @@ from .components import (
 )
 from .font_scaler import axis_scale, divide, fine_scales, fix_div, fix_mul
 from .numeric import int32
+from .scan_control import UNASKED
 
 # A 2.14 vector's whole.
 ONE = 0x4000
@@ -91,6 +92,8 @@ class Fitted:
     ends: list[int]
     # Before it is rounded.
     advance: int
+    # What programs asked of the scan; see ``dropout_control``.
+    asked: int | tuple = UNASKED
 
     def contours(self) -> list[list[tuple[int, int, int]]]:
         """Its contours of (x, y, on-curve) points."""
@@ -260,6 +263,8 @@ class GraphicsState:
     flips: bool = True
     delta_base: int = 9
     delta_shift: int = 3
+    # The numbers of SCANTYPE and SCANCTRL; see ``dropout_control``.
+    asked: int = UNASKED
 
 
 class _Size:
@@ -282,8 +287,8 @@ class _Size:
         self.twilight = Zone(blank, blank)
         # By INSTCTRL: whether glyphs have no instructions, start anew, and take ClearType as it is.
         self.off = self.anew = self.native = False
-        state = GraphicsState()
         for code in (font.font_program, font.control_program):
+            state = GraphicsState()
             run = _Run(self, self.twilight, state, self.storage, self.controls)
             run.start(code)
         self.state = GraphicsState() if self.anew else state
@@ -310,7 +315,7 @@ class _Size:
         across = -to_grid(origin, SIXTEENTHS if self.kind.cleartype else WHOLE)
         count = len(zone.on)
         points = [(x + across, y) for x, y in zip(zone.x[:count], zone.y, strict=False)]
-        return Fitted(points, zone.on, zone.ends, end - origin)
+        return Fitted(points, zone.on, zone.ends, end - origin, part.asked)
 
     def _part(self, index, ratio, grids, shared, depth, matrix=None) -> "_Part":
         """A glyph as itself or as a part of another, whose ``matrix`` is its own scale with those of the glyphs that
@@ -328,8 +333,11 @@ class _Size:
             if 0 in ems:
                 raise ProgramError("A part without a size")
             scales = [axis_scale(em, self.font.units_per_em) for em in ems]
+        asked = self.state.asked
         if components:
-            outline, scaled, lent = self._assembled(components, ems, scales, ratio, grids, shared, depth, matrix)
+            outline, scaled, lent, of_parts = self._assembled(
+                components, ems, scales, ratio, grids, shared, depth, matrix
+            )
         else:
             outline, lent = simple_outline(data), None
             scaled = [list(map(scale, axis)) for scale, axis in zip(scales, (outline.x, outline.y), strict=True)]
@@ -356,13 +364,16 @@ class _Size:
                 run.composite = bool(components)
                 run.start(data[first:last])
                 run.finish()
+                asked = run.state.asked
+        if components and asked == self.state.asked:
+            asked = of_parts  # The glyph's own program left it alone.
         metrics = (zone.x[count], zone.x[count + 1]) if lent is None else lent
-        return _Part(zone, metrics, ems)
+        return _Part(zone, metrics, ems, asked)
 
     def _assembled(self, components, ems, scales, ratio, grids, shared, depth, matrix):
-        """The parts of a glyph put together: their outline in font units, its scaled points, and the origin and the end
-        of the width that one of them lends the glyph."""
-        whole, x, y, lent = Outline([], [], [], []), [], [], None
+        """The parts of a glyph put together: their outline in font units, its scaled points, the origin and the end of
+        the width that one of them lends the glyph, and what they ask of the scan."""
+        whole, x, y, lent, asked = Outline([], [], [], []), [], [], None, []
         for component in components:
             own, combined = component.transform, matrix
             if own is not None and (own[1] or own[2] or not abs(own[0]) == abs(own[3]) == 0x10000):
@@ -394,9 +405,10 @@ class _Size:
             whole.x += zone.ux[:count]
             whole.y += zone.uy[:count]
             whole.on += zone.on
+            asked.append(part.asked)
             x += [value + dx for value in xs]
             y += [value + dy for value in ys]
-        return whole, [x, y], lent
+        return whole, [x, y], lent, tuple(asked)
 
     def _transformed(self, xs, ys, matrix, sizes):
         """Points through a part's scale. Between two ``sizes``, those that it was fitted at and is wanted at, they go
@@ -424,6 +436,7 @@ class _Part:
     metrics: tuple[int, int]
     # Its size, which a scale changes.
     ems: tuple[int, int]
+    asked: int | tuple
 
 
 def _product(first, second) -> tuple[int, int, int, int]:
@@ -842,8 +855,8 @@ class _Run:
     def pop(self, _):
         self.stack.pop()
 
-    # DEBUG aside, those that pop a value which means nothing here: SCANCTRL and SCANTYPE have ``dropout_control``.
-    for _opcode in (0x7E, 0x7F, 0x85, 0x8D):
+    # DEBUG aside, those that pop a value which means nothing.
+    for _opcode in (0x7E, 0x7F):
         _handles(_opcode)(pop)
     del _opcode
 
@@ -1173,6 +1186,15 @@ class _Run:
             elif which == 3:
                 self.size.native = bool(value & 4)
                 self._aim()
+
+    @_handles(0x85)
+    def ask_for_dropout_control(self, _):
+        # A negative number also sets all the bits of SCANTYPE's.
+        self.state.asked = self.state.asked & -0x10000 | self.stack.pop()
+
+    @_handles(0x8D)
+    def set_scan_type(self, _):
+        self.state.asked = self.stack.pop() << 16 | self.state.asked & 0xFFFF
 
     @_handles(0x4B, (1, 64))
     def size_of_em(self, units):
@@ -1648,6 +1670,18 @@ class FontPrograms:
                 )
             except FAILURES:
                 return None
+
+    def asked(self, index: int | None, ems: tuple[int, int], kind: Kind, grids, *, bold: bool = False) -> int | tuple:
+        """What programs ask of the scan of a glyph that they fit; see ``dropout_control``.
+
+        The control value program decides alone for None, and where the glyph's own fails.
+        """
+        fitted = None if index is None else self.fitted(index, ems, kind, grids, bold=bold)
+        if fitted is not None:
+            return fitted.asked
+        with self._lock:
+            size = self._size(ems, kind)
+        return UNASKED if size is None else size.state.asked
 
     def _fit(self, index, ems, kind, grids, bold) -> int:
         """The width of a glyph without smoothing, as a share in 16.16 of its width in the font."""

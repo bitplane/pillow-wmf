@@ -258,17 +258,27 @@ class GlyphSource(OutlineFont):
     def _fitted_glyph(self, index: int, width: int, height: int, grids) -> Fitted | None:
         """A glyph as its instructions fit it, which they do for gray text as in ClearType; None without any that run.
 
-        They hear nothing of a size that is not the same across and up.
+        They hear nothing of text that is turned, nor of a size that is not the same across and up.
         """
+        return self.instructions.fitted(index, *self._fitting(width, height), grids, bold=self.embolden)
+
+    def _asked(self, index):
+        em = self.units_per_em << 16
+        size = self._em_size() if self.fitted else (em, em)
+        # A glyph without a program has what the font's own leaves.
+        own = index if self.hinted else None
+        return self.instructions.asked(own, *self._fitting(*size), self._offset_grids(self.em), bold=self.embolden)
+
+    def _fitting(self, width: int, height: int) -> tuple:
+        """The size and the kind that instructions fit glyphs for."""
         xx, xy, _, yy = self.em
         smoothed = self.smoothing is not Smoothing.NONE
         kind = Kind(
             cleartype=smoothed,
             compatible=self.compatible,
-            rotated=bool(xx and xy),
             vertical=smoothed and not (xx or yy),
         )
-        return self.instructions.fitted(index, (max(1, width), max(1, height)), kind, grids, bold=self.embolden)
+        return (max(1, width), max(1, height)), kind
 
     def _instructed(self, index, scale, contours, *, arcs):
         """An outline that is not fitted to the grid of its size, as instructions fit it with a pixel per font unit."""
@@ -328,9 +338,6 @@ class GlyphSource(OutlineFont):
         if self._smeared():
             return 0
         return bold_strength(self._pixels_down() if self.fitted else self.units_per_em)
-
-    def _grid_fitted(self) -> bool:
-        return self.fitted
 
     def _touched(self) -> bool:
         """Larger PostScript letters paint every sample that they touch, bold ones before others."""

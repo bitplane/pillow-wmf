@@ -11,11 +11,8 @@ import freetype as ft
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from .binary import FormatError
 from .components import shift_outline, sized_offsets
-from .font_queries import controls_scan, deciding
 from .font_scaler import fix_mul
-from .font_tables import FONT_ERRORS, reading_font
 from .gdi import UnsupportedOperation
 from .outline_scan import raw_contours
 
@@ -197,54 +194,6 @@ def _scale_once(outline, parts, x_scale, y_scale) -> None:
             across, up = part.exact(x, y)
             data.points[point].x += fix_mul(across, x_scale) - applied[0]
             data.points[point].y += fix_mul(up, y_scale) - applied[1]
-
-
-@lru_cache(maxsize=4096)
-def dropout_control(data, index, glyph, across, down, *, rotated=False, stretched=False, sized=True) -> dict[str, bool]:
-    """Whether a glyph has dropout control, whether that fills the tips of its strokes, and whether it is "smart":
-    the arguments of ``scan_outline`` and ``smoothed_mask``.
-
-    The face's programs and the glyph's own decide, by the pixels per em ``across`` and ``down``, and for glyphs whose
-    axes are not the device's (``rotated``), or that are not upright with equal scales (``stretched``). Where they leave
-    it to the rasterizer, glyphs have it up to 32 pixels per em, tips included.
-    """
-    unasked = {"dropout": down <= 32, "stubs": True, "smart": False}
-    try:
-        with FREETYPE:
-            face = _deciding(data, index, rotated, stretched, sized)
-            if face is None:
-                return unasked
-            # Sized for each glyph, so that the face's programs run again: FreeType 2.14 leaves a glyph that has no
-            # program with what the one of the glyph before asked for.
-            face.set_char_size(max(1, across) * 64, max(1, down) * 64, 72, 72)
-            face.load_glyph(glyph, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
-            flags = face.glyph.outline.flags
-    except ft.FT_Exception:
-        return unasked
-    if flags & ft.FT_OUTLINE_IGNORE_DROPOUTS:
-        # FreeType's default, too, where no program asks.
-        return {**unasked, "dropout": False} if _controls_scan(data, index) else unasked
-    stubs, smart = (bool(flags & flag) for flag in (ft.FT_OUTLINE_INCLUDE_STUBS, ft.FT_OUTLINE_SMART_DROPOUTS))
-    return {"dropout": True, "stubs": stubs, "smart": smart}
-
-
-@lru_cache(maxsize=32)  # One for each font of a document, most often.
-def _deciding(data, index, rotated, stretched, sized):
-    """A face for ``dropout_control`` alone, whose lock guards it, or None if no program asks for dropout control."""
-    try:
-        with reading_font():
-            copy = deciding(data, index, rotated=rotated, stretched=stretched, sized=sized)
-    except FormatError:
-        return Face.outlines(data, index)
-    return None if copy is None else Face.outlines(copy)
-
-
-@lru_cache(maxsize=32)
-def _controls_scan(data, index):
-    try:
-        return controls_scan(data, index)
-    except FONT_ERRORS:
-        return False
 
 
 @lru_cache(maxsize=8)
