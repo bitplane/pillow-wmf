@@ -11,6 +11,8 @@ between points off the curve: capitals, which ask for smart dropout control, and
 em, then round ones up to 23, at uneven sizes, upside down and smoothed.
 ``text-asked-strokes`` is GDI's text in the font that asks for dropout control only at some sizes and turns, and whose
 letters have parts that ask for something else each: at 9 to 14 pixels to the em, at uneven sizes, turned and smoothed.
+``emfplus-text-asked-strokes`` is that font in EMF+, fitted to the grid on the left and not on the right, level and
+turned, and below in ClearType and in gray.
 """
 
 import sys
@@ -22,7 +24,7 @@ if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
 from emfplus_fixtures import picture
-from emfplus_text_fixtures import CHARACTERS, FITTED, UNFITTED, Sheet
+from emfplus_text_fixtures import CHARACTERS, CLEAR, FITTED, SMOOTH, UNFITTED, Sheet
 from stub_font import (
     ASKING_PATH,
     FAMILIES,
@@ -171,5 +173,27 @@ def emfplus():
     return picture(sheet)
 
 
+def emfplus_asked():
+    sheet, letters = Sheet(), "ACDFG"
+
+    def text(at, characters, size, hint, turn=0, step=8):
+        sheet.hint(hint)
+        sheet.text(characters, at, size, options=CHARACTERS, matrix=turned(turn), step=(step, 0), family=ASKING)
+
+    for hint, x in ((FITTED, 2), (UNFITTED, 66)):
+        text((x, 9), letters, 9.0, hint)
+        text((x, 21), letters, 13.0, hint)
+        text((x, 31), "".join(PARTS), 9.0, hint, step=5)
+        text((x, 43), "".join(PARTS)[:7], 12.0, hint)
+        text((x + 2, 57), letters, 13.0, hint, turn=30)
+        text((x + 2, 74), "".join(PARTS)[2:7], 12.0, hint, turn=30)
+    for hint, x in ((CLEAR, 2), (SMOOTH, 66)):
+        text((x, 88), letters, 9.0, hint)
+        text((x + 2, 103), letters, 13.0, hint, turn=30)
+        text((x + 2, 121), "0269x", 13.0, hint, turn=30)
+    return picture(sheet)
+
+
 def emf_cases():
     yield "emfplus-text-strokes", emfplus()
+    yield "emfplus-text-asked-strokes", emfplus_asked()
