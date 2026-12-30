@@ -519,15 +519,6 @@ class TextRuns(TextRealization):
             fixed_position = tuple(map(add, run.fixed_origin, alignment.onward(placed.advance)))
             position = self.mapping.text_end(fixed_position)
 
-        # Logical extents take the em width as realized in 28.4 device units
-        # along the device baseline, converted back to logical units.
-        def extent_em(drawn):
-            column = (drawn.advance_matrix or drawn.matrix)[::2]
-            length = math.hypot(*map(float, column)) * drawn.units_per_em
-            if not length or not logical_length:
-                return abs(em_width)
-            return Fraction(round_half_away(Fraction(length) * 16), 16) * Fraction(logical_length)
-
         glyph_scale, length = scale, None
         if font.advance_matrix is not None:
             reaches, length = escapement_extents(font, letters, baseline, spaces)
@@ -537,10 +528,7 @@ class TextRuns(TextRealization):
         else:
             if b or c:  # Upside down a run is as long as its last extent, like a level one.
                 length = run_length(font, letters, spaces)
-            # A scale-only run in GM_ADVANCED takes its extents from the em it asks for, others, and those on
-            # the pages in metric units or under a right-to-left layout, from the font driver.
-            driven = rotating or self._compatible_text() or self._upward_page() or self.mapping.rtl
-            extents = logical_extents(letters, spaces, scale, em=None if driven else extent_em, rotating=rotating)
+            extents = logical_extents(letters, spaces, scale, rotating=rotating)
         widths = tuple(
             Fraction(drawn.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and drawn.widened else 0))
             / Fraction(glyph_scale)

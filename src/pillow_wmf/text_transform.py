@@ -615,31 +615,17 @@ def own_advances(font, letters, spaces, baseline, unit, logical_length, *, rotat
     return {"advances": turned_advances(letters, spaces, logical_length), "spaces": None}
 
 
-def logical_extents(letters, spacings, scale, *, em, rotating):
+def logical_extents(letters, spacings, scale, *, rotating):
     """The logical length of a run up to the end of each glyph, rounded half up.
 
-    It follows the 28.4 device advances with ``em`` None, and otherwise the
-    notional widths at the em, in logical units, that ``em`` gives for a
-    glyph's font. ``spacings`` are the 28.4 lengths added after each glyph.
+    It follows the 28.4 device advances. ``spacings`` are the 28.4 lengths added after each glyph.
     """
     scale, half = Fraction(scale), Fraction(1, 2)
-    extents, pixels, device, spaced, bold = [], 0, 0, 0, Fraction(0)
+    extents, device, bold = [], 0, 0
     for (font, index), spacing in zip(letters, spacings, strict=True):
-        width = font.design_advances.get(index, 0)
         # A rotating run adds simulated bold's pixel itself.
-        device += font.glyph_advance(index, bold=not rotating)[0]
-        spaced += spacing
-        if font.widened and width and (rotating or em is not None):
-            # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already.
-            bold += 16 / scale
-        if em is None:
-            extent = Fraction(device) / scale
-        else:
-            each = Fraction(em(font)) * scale / 16 / font.units_per_em
-            if not font.postscript:
-                # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
-                each = Fraction(half_away(each * 65536), 65536)
-            pixels += width * each
-            extent = pixels * 16 / scale
-        extents.append(floor(extent + Fraction(spaced) / scale + bold + half))
+        device += font.glyph_advance(index, bold=not rotating)[0] + spacing
+        if rotating and font.widened and font.design_advances.get(index, 0):
+            bold += 16
+        extents.append(floor(Fraction(device + bold) / scale + half))
     return extents
