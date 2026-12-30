@@ -110,7 +110,7 @@ def test_device_metrics_use_device_aspect_not_requested_glyph_width(face):
 
 
 @pytest.mark.parametrize("height,scale", [(-18, (1, 1)), (-9, (2, 2))])
-def test_control_fallback_preserves_cell_then_links_at_replacement_em(face, height, scale):
+def test_a_link_is_as_high_as_the_em_of_the_font(face, height, scale):
     root = Path(__file__).resolve().parents[1] / "fonts"
     base = FontFace.from_path(root / "layout.ttf")
     link = FontFace.from_path(root / "encoding.ttf")
@@ -119,20 +119,4 @@ def test_control_fallback_preserves_cell_then_links_at_replacement_em(face, heig
     assert run.primary.font.size.y_ppem == 18
     # The link's cell is as high as the base's em, and its own em 5/6 of that.
     assert run.fallbacks[0].font.size.y_ppem == 15
-    assert run.control_fallback.primary.font.size.y_ppem == 17
-    assert run.control_fallback.fallbacks[0].font.size.y_ppem == 17
     assert (run.ascent, run.descent) == (16, 5)
-
-
-def test_cell_fitting_scales_both_axes_and_linking_preserves_em_aspect(face):
-    root = Path(__file__).resolve().parents[1] / "fonts"
-    base = FontFace.from_path(root / "layout.ttf")
-    link = FontFace.from_path(root / "encoding.ttf")
-    fonts = FontCollection([base, face, link], fallbacks={base.family: (face.family, link.family)})
-    request = Font(height=-18, width=10, quality=3)
-    run = fonts.realize(request, base, (1, 1))
-    raw = run.control_fallback.primary
-    linear_em = 21 * face.units_per_em / (face.ascent + face.descent)
-    expected_width = 10 * face.units_per_em / face.average_width * 17 / linear_em
-    assert raw.em_width == pytest.approx(expected_width)
-    assert run.control_fallback.fallbacks[0].em_width == raw.em_width

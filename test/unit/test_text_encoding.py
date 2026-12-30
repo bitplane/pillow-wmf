@@ -342,8 +342,7 @@ def test_controls_covered_by_primary_do_not_trigger_raw_fallback(control_fonts):
 
 
 def test_raw_control_fallback_does_not_implicitly_enable_notdef(control_fonts):
-    strict = replace(control_fonts.fallbacks[0], missing_glyph="error")
-    run = replace(control_fonts, fallbacks=(strict, *control_fonts.fallbacks[1:]))
+    run = replace(control_fonts, primary=replace(control_fonts.primary, missing_glyph="error"))
     with pytest.raises(UnsupportedOperation, match="U\\+0081"):
         run.shape("\0\x81", 10000)
 
@@ -364,7 +363,7 @@ def test_linking_skips_zero_advance_candidates_and_retries_default_character(con
     undefined, null, trailing = run.shape("\x81\0\x81", 10000)
     assert undefined is replacement.glyph("\u30fb", 10000)
     assert null is null_face.glyph("\0", 10000)
-    assert trailing is fallback.glyph("\x81", 10000)
+    assert trailing is primary.glyph("\x81", 10000)
     assert zero_advance.glyph("\x81", 10000).advance == 0
 
 
@@ -383,12 +382,6 @@ def test_raw_replacement_tries_base_face_before_links(control_fonts):
     fallback = replace(control_fonts.fallbacks[0], cmap={0x30FB: 3}, _glyphs={})
     run = FontRun(control_fonts.primary, (fallback,))
     assert run.shape("\x81\0", 10000) == (fallback.glyph("\u30fb", 10000),) * 2
-
-
-def test_del_default_glyph_does_not_force_neighbouring_controls_to_raw_output(control_fonts):
-    delete, first, second = control_fonts.shape("\x7f\x81\x8d", 10000)
-    assert delete is control_fonts.fallbacks[0].glyph("\x7f", 10000)
-    assert [(g.pixels, g.advance) for g in (first, second)] == [(b"", 0), (b"", 0)]
 
 
 def test_paired_advances_do_not_blank_control_glyphs(control_fonts):

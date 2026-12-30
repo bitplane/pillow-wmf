@@ -43,6 +43,7 @@ from .text_encoding import (
     decode_codepage,
     decode_single_byte,
     glyph_code_character,
+    is_control,
 )
 from .winfnt import FntFont, read_fonts
 
@@ -420,11 +421,6 @@ def font_decorations(font):
     thickness = max(1, font.pixel_height // 12)
     descent = font.pixel_height - font.ascent
     return thickness, -min(thickness // 2 + 1, descent - 1), -(-(font.ascent - font.internal_leading) // 3)
-
-
-def is_control(character):
-    """Whether the language pack shapes a character as a control; the form feed counts as text."""
-    return character < " " and character != "\f" or "\x7f" <= character <= "\x9f"
 
 
 BLANK = Glyph((0, 0), (0, 0), b"", 0)

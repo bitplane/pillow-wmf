@@ -18,7 +18,6 @@ from .bitmap_font import (
     character_height,
     device_pixels,
     font_codepage,
-    is_control,
 )
 from .characters import WORD_JOINER
 from .constants import DEVICE_DEFAULT_FONT
@@ -52,6 +51,8 @@ from .text_encoding import (
     UTF8_CODEPAGE,
     blank_control,
     decode_codepage,
+    is_control,
+    lacked_controls,
     private_use,
 )
 from .wingdings import decode_wingdings
@@ -76,6 +77,8 @@ FIXED_SUBSTITUTES = {128: "MS Gothic", 129: "GulimChe", 134: "NSimSun", 136: "Mi
 DEFAULT_FACES = {"sans": "Arial", "serif": "Times New Roman", "mono": "Courier New"}
 # The face the language pack draws text in where the selected face and its links lack it.
 LANGUAGE_PACK_FACE = "Microsoft Sans Serif"
+# The first font linked to that, which has signs for the control characters.
+CONTROL_FACE = "MS UI Gothic"
 # The one it draws punctuation and letterlike signs in first, but not the hyphen and the space that do not break.
 SYMBOL_FACE = "Segoe UI Symbol"
 SYMBOLIC = frozenset((*range(0x2010, 0x205F), *range(0x2100, 0x2150))) - {0x2011, 0x202F}
@@ -411,28 +414,7 @@ class FontCollection:
         options = {"advanced": advanced, "aspect": aspect, "reflect": reflect}
         faces = self._linked_faces(request, face)
         primary, linked = self._realize_linked(request, face, faces, scale, **options)
-        fallback_faces = [f for f in faces if _shapes(f)]
-        control_fallback = FontRun(primary) if faces else None
-        if fallback_faces:
-            # Shaping fallback preserves the realized cell, not the original
-            # em request. Its GDI links follow the replacement's realized em.
-            cell = Fraction(primary.ascent + primary.descent) / scale[1]
-            raw_request = replace(request, height=cell)
-            raw = fallback_faces[0].realize(raw_request, scale, missing_glyph=self.missing_glyph)
-            raw_links = tuple(
-                f.at_size(
-                    raw.pixels_per_em,
-                    width=raw.em_width if request.width else None,
-                    quality=request.quality,
-                    missing_glyph=self.missing_glyph,
-                    escapement=request.escapement,
-                    synthetic_bold=f.emboldened(request.weight),
-                    synthetic_italic=bool(request.italic) and not f.italic,
-                )
-                for f in fallback_faces[1:]
-            )
-            control_fallback = FontRun(raw, raw_links)
-        return FontRun(primary, linked, control_fallback)
+        return FontRun(primary, linked)
 
     def nearest_strikes(
         self, request: FontRequest, face: BitmapFontFace, scale: Scale, *, square: bool = False
@@ -796,6 +778,14 @@ class FontCollection:
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
         return None
 
+    def control_face(self, request: FontRequest, face: FontFace) -> FontFace | None:
+        """The face that the language pack draws control characters in which an outline ``face`` lacks, if there is one.
+
+        That is the first link that shapes, else Windows' own for what others lack.
+        """
+        linked = next(filter(_shapes, self._linked_faces(request, face)), None)
+        return linked or self.installed_face(LANGUAGE_PACK_FACE, replace(request, charset=0))
+
     def filling_face(self, request: FontRequest, face: FontFace, codepoint: int) -> FontFace | None:
         """The link of an outline ``face``, or the fuller font of its family, that has a character it lacks.
 
@@ -1156,28 +1146,19 @@ class FontRun:
             if kind == "text":
                 glyphs.extend(self._linked_glyph(c, max_pixels) for c in run)
                 continue
-            cmap = self.primary.cmap
-            missing = [c for c in run if not blank_control(c, cmap) and not cmap.get(ord(c))]
-            fallback = self
-            if missing and self.fallbacks:
-                fallback = self.control_fallback or FontRun(self.fallbacks[0], self.fallbacks[1:])
-            # Uniscribe accepts DEL's default glyph; it does not make an
-            # otherwise shapeable control run switch to raw character output.
-            if any(c != "\x7f" for c in missing):
-                # GDI suppresses linking for a suffix made entirely of C1
-                # controls, not for a C1 character preceding another class.
-                link_end = len(run.rstrip(C1_CONTROLS))
+            if not lacked_controls(run, self.primary.cmap):
                 glyphs.extend(
-                    fallback._linked_glyph(c, max_pixels, replacement="\u30fb")
-                    if i < link_end
-                    else fallback.primary.glyph(c, max_pixels)
-                    for i, c in enumerate(run)
+                    BLANK if blank_control(c, self.primary.cmap) else self.primary.glyph(c, max_pixels) for c in run
                 )
-            else:
-                glyphs.extend(
-                    Glyph((0, 0), (0, 0), b"", 0) if blank_control(c, cmap) else fallback.primary.glyph(c, max_pixels)
-                    for c in run
-                )
+                continue
+            # GDI looks for no link for the C1 controls at the end of what it draws as characters.
+            link_end = len(run.rstrip(C1_CONTROLS))
+            glyphs.extend(
+                self._linked_glyph(c, max_pixels, replacement="\u30fb")
+                if i < link_end
+                else self.primary.glyph(c, max_pixels)
+                for i, c in enumerate(run)
+            )
         return tuple(glyphs)
 
     def _strike_glyphs(self, characters, max_pixels, raw):
