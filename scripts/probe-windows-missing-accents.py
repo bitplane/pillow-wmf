@@ -7,7 +7,8 @@ for the name, which its bytes tell, ``NAME.json.gz`` has the same and ``NAME.zip
 
 ``--kana`` asks about ``missing_kana_cases`` instead. Its marks and kana may come from a font that Windows links to
 its own, which ``windows.json.gz`` names. The last stand-in has a made-up font linked to it. ``--controls`` asks about
-``missing_control_cases``, with a second stand-in beside each, and ``--hangul`` about ``missing_hangul_cases``.
+``missing_control_cases``, with a second stand-in beside each, ``--hangul`` about ``missing_hangul_cases``, and
+``--outlines`` about ``outline_control_cases``.
 """
 
 import argparse
@@ -22,6 +23,7 @@ import missing_accent_cases as asked
 import missing_control_cases
 import missing_hangul_cases
 import missing_kana_cases
+import outline_control_cases
 from missing_accent_cases import SIDE, parts
 from PIL import Image
 from windows_wmf_render import bind, private_fonts, reference_surface
@@ -67,8 +69,9 @@ class Asking:
             self.api.GetTextMetricsW(self.dc, ctypes.byref(metric))
             tables = {tag: self.fonts.data(self.dc, int.from_bytes(tag.encode(), "little"), 0, None, 0) for tag in TAGS}
             letters = "ABe \u00e9\u0438\u0300\u0301\u0306\u0323\u304b\u3099\u309a\u304c\u4e00\u302a"
+            letters += getattr(asked, "CONTROLS", "")
             indices = (ctypes.c_uint16 * len(letters))()
-            self.fonts.numbers(self.dc, letters, len(letters), indices, 1)
+            self.fonts.numbers(self.dc, ctypes.create_unicode_buffer(letters), len(letters), indices, 1)
             boxes = {letter: self.fonts.glyph_metrics(ord(letter)) for letter in letters}
             return {
                 "face": face,
@@ -115,7 +118,8 @@ class Asking:
             self.justify(dc, *(breaks[0][::-1] if breaks else (0, 0)))
             self.space(dc, breaks[1] if breaks[1:] else 0)
             given = (ctypes.c_int * len(widths))(*widths) if widths else None
-            fonts.draw(dc, at, at, 0, None, text, len(text), given)
+            # A buffer, as a text can have a null.
+            fonts.draw(dc, at, at, 0, None, ctypes.create_unicode_buffer(text), len(text), given)
             return name.value
         finally:
             self.justify(dc, 0, 0)
@@ -205,11 +209,14 @@ def main():
     parser.add_argument("--kana", action="store_true")
     parser.add_argument("--controls", action="store_true")
     parser.add_argument("--hangul", action="store_true")
+    parser.add_argument("--outlines", action="store_true")
     arguments = parser.parse_args()
     output, others_beside = arguments.output, arguments.controls or arguments.hangul
-    kana = arguments.kana or others_beside
+    kana = arguments.kana or others_beside or arguments.outlines
     if arguments.hangul:
         asked = missing_hangul_cases
+    elif arguments.outlines:
+        asked = outline_control_cases
     elif kana:
         asked = missing_control_cases if arguments.controls else missing_kana_cases
     output.mkdir(parents=True, exist_ok=True)

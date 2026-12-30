@@ -1596,6 +1596,40 @@ def controls(sheet):
     sheet.string("\u05d0\u05d1\u00ad\u05d2\u05d0", (44, 122, 14, 0), 6.0, family=CONTROLS, flags=flags)
 
 
+def lacked_controls(sheet):
+    """Control characters that the font lacks: GDI+ leaves an em for U+0001, and nothing for the others.
+
+    From U+0082 on only those that have no sign in code page 1252 or none in Windows' fonts are here, as GDI+ draws
+    the signs of the others.
+    """
+    codes = *range(0x20), 0x7F, 0x80, 0x81, 0x85, 0x8D, 0x8F, 0x90, 0x95, 0x9D
+    codes = [chr(code) for code in codes if code not in (0x09, 0x0A, 0x0D, 0x01)]
+    plain = {"corners": False}
+    for row in range(5):
+        sheet.hint(HINTS[row % 2])
+        texts = codes[row * 8 : row * 8 + 8]
+        sheet.string("".join(f"A{one}" for one in texts) + "A", (0, 9 * row, 0, 0), 5.0 + 0.3 * row, **plain)
+    for row, size in enumerate((5.2, 7.4, 9.1, 11.0)):
+        sheet.hint(HINTS[row % 2])
+        sheet.string("A\x01A", (72, (0, 8, 18, 30)[row], 0, 0), size, **plain)
+        sheet.string("B\x01\x01\x07B", (0, (45, 54, 65, 78)[row], 0, 0), size * 0.95, family=KERNED, **plain)
+    sheet.string("A\x01A", (100, 0, 0, 0), 8.3, style=FontStyle.BOLD, **plain)
+    sheet.string("\x01A", (100, 12, 0, 0), 8.7, style=FontStyle.ITALIC, **plain)
+    # Tabs, tracking, both ends of a line, and where a line breaks.
+    sheet.string("A\x01\tA\x07\tA", (48, 45, 0, 0), 6.1, tracking=1.0, trimming=0, corners=False)
+    sheet.string("A\x01A", (48, 55, 0, 0), 6.3, tracking=1.4, trimming=0, corners=False)
+    sheet.string("\x01A\x01", (52, 66, 40, 10), 6.6, alignment=CENTER)
+    sheet.string("\x02A\x03", (52, 80, 40, 10), 6.8, alignment=FAR)
+    sheet.string("A\x01 A\x07A A\x01A", (100, 46, 26, 44), 7.0)
+    # Turned, down the page and as paths.
+    sheet.string("A\x01A\x07A", (3, 96, 12, 30), 7.7, flags=VERTICAL)
+    sheet.add(Save(0), SetWorldTransform((0.9, 0.4, -0.4, 0.9, 26, 94)))
+    sheet.string("A\x01A\x07A", (0, 0, 0, 0), 8.0, **plain)
+    sheet.add(Restore(0), Save(0), SetWorldTransform((0.02, 0.0, 0.0, 0.02, 72, 94)))
+    sheet.string("A\x01A\x07A", (0, 0, 0, 0), 600.0, **plain)
+    sheet.add(Restore(0))
+
+
 def returns(sheet):
     """Carriage returns without a line feed after them, in a font whose glyphs for them and for line feeds have boxes
     and advances, with and without the flag that shows formatting characters, and in a font without such glyphs.
@@ -3397,6 +3431,7 @@ SHEETS = {
     "overflow": overflow,
     "embeddings": embeddings,
     "controls": controls,
+    "lacked-controls": lacked_controls,
     "returns": returns,
     "marked": marked,
     "turned-arabic": turned_arabic,

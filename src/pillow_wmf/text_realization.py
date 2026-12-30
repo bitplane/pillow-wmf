@@ -6,7 +6,6 @@ import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
-from .bitmap_font import is_control
 from .budget import recall
 from .constants import (
     ASPECT_FILTERING,
@@ -22,7 +21,7 @@ from .mapping import CONVERSION_LIMIT, rounded
 from .numeric import float32
 from .raster_state import DrawingState
 from .text import FontCollection, goes_by
-from .text_encoding import private_use
+from .text_encoding import blank_control, private_use
 from .text_math import glyph_rotation
 from .transformed_font import (
     font_transform,
@@ -124,6 +123,11 @@ class TextRealization:
         if self.mapping.rotated:
             return self._linear_transform(), True
         return None, False
+
+    def runs_sideways(self, escapement):
+        """Whether a line of text is turned by a quarter on the device."""
+        m11, _, m21, _ = self._linear_transform()
+        return (m21 if escapement % 1800 == 900 else m11 if escapement % 1800 == 0 else 1) == 0
 
     def general_text(self, request):
         """GM_ADVANCED text whose transform is not a positive scale, page included, takes general placement.
@@ -470,11 +474,10 @@ class TextRealization:
         """The face drawing each character that an outline ``face`` lacks under a transform, and its font request.
 
         They are the ones upright text takes; see ``FontRun``. A character is
-        left out where none has it, as are control characters, for ``face``
-        to draw its missing glyph. No vector face stands in, as its strokes
+        left out where none has it, for ``face`` to draw its missing glyph. No vector face stands in, as its strokes
         have no ``TransformedFont``.
         """
-        missing = {c for c in characters if not is_control(c) and not character_glyph(face, c, None)}
+        missing = {c for c in characters if not blank_control(c, face.cmap) and not character_glyph(face, c, None)}
         found = {}
         fallbacks = self.fonts.fallback_faces(request, face, missing) if missing else ()
         if not self.fonts.named_links:

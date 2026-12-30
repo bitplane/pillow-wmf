@@ -65,7 +65,6 @@ from operator import add, itemgetter, sub
 from typing import NamedTuple
 
 from .bidi import VARIATIONS, combining, level_runs, mirrored, zero_width
-from .bitmap_font import is_control
 from .budget import charge_bitmap_work
 from .character_scripts import (
     ARABIC,
@@ -104,6 +103,7 @@ from .character_scripts import (
 )
 from .characters import JOINERS, VARIATION_SELECTORS, WORD_JOINER, ZERO_WIDTH_SPACE
 from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
+from .face_metrics import character_glyph
 from .joining import joining_type
 from .mapping import rounded
 from .numeric import float32, mul_div
@@ -111,7 +111,7 @@ from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, circled, clusters, joining_forms, marked_letters, syriac_forms, uncircled
 from .text import LANGUAGE_PACK_FACE, SYMBOL_FACE, SYMBOLIC
-from .text_encoding import blank_control, private_use
+from .text_encoding import C1_CONTROLS, blank_control, is_control, lacked_controls, private_use
 from .text_layout import TextAlignment, TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
@@ -120,6 +120,8 @@ from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kas
 ITEM_WORK = 60_000
 BASELINE = TextAlignment(vertical=TA_BASELINE)
 FALLBACK_FACE = LANGUAGE_PACK_FACE
+# The ascent and descent of that font and the width of its missing glyph, in ems.
+_FALLBACK_METRICS = Fraction(1888, 2048), Fraction(430, 2048), Fraction(580, 2048)
 ARABIC_CHARSET = 178
 # The fonts that Windows has for scripts, their digits and signs. It draws the others in ``FALLBACK_FACE``.
 _FACES = {
@@ -448,6 +450,8 @@ class FontChoice:
         font lacks, as the ordinary one.
         """
         face = self.face
+        if not face.symbol and lacked_controls(self.whole, face.cmap):
+            return True
         along = dict.fromkeys(zip(self.whole, self.scripts, strict=True))
         lacked = [(one, script) for one, script in along if _lacks(one, face)]
         left = face.symbol or face.turned is not None
@@ -976,7 +980,7 @@ class ComplexRun:
         items = []
         for script, members in itemize(self.characters, clusters):
             if script == CONTROL:
-                items.append(self._shape(backward, script, False, members))
+                items += self._control_items(backward, members)
             elif script == HANGUL and any(_is_foreign_mark(self.whole[index]) for index in members):
                 for _, word in groupby(members, key=lambda index: self.whole[index].isspace()):
                     word = list(word)
@@ -1020,7 +1024,12 @@ class ComplexRun:
                 pieces[-1][1].append(index)
             else:
                 pieces.append((missing or False, [index]))
-        return [self._shape(backward, script, *piece) for piece in pieces]
+        return [
+            self._shape_controls(backward, indices)
+            if missing == CONTROL
+            else self._shape(backward, script, missing, indices)
+            for missing, indices in pieces
+        ]
 
     def _missing(self, script, index):
         """Whether the fallback face draws a character, or the strike of another that does.
@@ -1032,6 +1041,8 @@ class ComplexRun:
             return None
         if lacking(character, script, self.strike.face):
             return self._other(character, script)
+        if self.strike.face.outline and lacked_controls(character, self.strike.cmap):
+            return CONTROL  # A form feed, which is text otherwise.
         if self.strike.face.turned and script in _EASTERN:
             return None if character in _EASTERN_MARKS else False
         if character == WORD_JOINER and not self.strike.face.outline:
@@ -1099,7 +1110,7 @@ class ComplexRun:
             return item
         if script == CONTROL:
             alone = not all(strike.cmap.get(ord(character)) for character in text)
-            if backward or not alone or all(map(zero_width, text)):
+            if strike.face.outline or backward or not alone or all(map(zero_width, text)):
                 return self._shape_plain(strike, text, indices, backward, control=True, alone=alone)
         elif (
             backward
@@ -1184,6 +1195,77 @@ class ComplexRun:
             width=sum(advances),
             openings=openings,
             rigid=engine.tag == "hang" and strike.face.turned is not None,
+        )
+
+    def _control_items(self, backward, indices):
+        """The items that control characters make: those that the run's face lacks come from another font."""
+        if not self.strike.face.outline:
+            return [self._shape(backward, CONTROL, False, indices)]
+        cmap, pieces = self.strike.cmap, []
+        for index in indices:
+            character = self.characters[index]
+            # One without a width goes along with those beside it.
+            lacked = None if blank_control(character, cmap) else bool(lacked_controls(character, cmap))
+            if pieces and (None in (lacked, pieces[-1][0]) or lacked == pieces[-1][0]):
+                pieces[-1] = pieces[-1][0] or lacked, [*pieces[-1][1], index]
+            else:
+                pieces.append((lacked, [index]))
+        return [
+            self._shape_controls(backward, piece) if lacked else self._shape(backward, CONTROL, False, piece)
+            for lacked, piece in pieces
+        ]
+
+    def _shape_controls(self, backward, indices):
+        """Control characters that the run's face lacks, from the font for what others lack.
+
+        That has the missing glyph for U+007F, but takes the others from the first link of it, as they are not in it
+        either. The link has signs half an em wide for them, and an empty one of an em for U+0001. Without these fonts
+        the characters are blank.
+        """
+        text = "".join(self.characters[index] for index in indices)
+        own, fonts = self.strike, self.context.fonts
+        face = fonts.control_face(own.request, own.face)
+        lacked = lacked_controls(text, face.cmap) if face else text
+        known = set(lacked) <= {"\x7f", *C1_CONTROLS}
+        if face and known:
+            return self._shape_plain(
+                self._lent(FALLBACK_FACE, face, 0), text, indices, backward, control=True, alone=True
+            )
+        if face:
+            whole = self._lent(FALLBACK_FACE, face, 0, whole=True)
+            links = fonts.fallback_faces(whole.request, face, lacked)
+            if all(any(one.cmap.get(ord(character)) for one in (face, *links)) for character in lacked):
+                return self._shape_raw(whole, text, indices)
+        character_glyph(own.face, lacked[0], fonts.missing_glyph)  # An error if the caller asked for that.
+        fonts.report_missing(own.request, own.face)
+        item = self._shape_plain(own, " " * len(text), indices, backward, alone=True)
+        item.advances = self._control_widths(text[::-1] if backward else text, known)
+        item.width = sum(item.advances)
+        return item
+
+    def _control_widths(self, text, scaled):
+        """The widths of control characters in Windows' own fonts for them, where these are not there."""
+        own, metrics, escapement = self.strike, _FALLBACK_METRICS, self.strike.request.escapement
+        level = not (self.context.mapping.rotated or escapement % 3600) and own.scale[1] > 0
+        em = Fraction(sum(own.cell)) / sum(metrics[:2])
+        if scaled:
+            size = abs(own.face.em_height(own.request.height)) or em
+            if level:
+                cell = [math.ceil(size * metric) for metric in metrics[:2]]  # As its hints and tables have it.
+            elif self.context.runs_sideways(escapement):
+                # Like the cell of any font that is turned by a quarter; see ``FontFace``.
+                sixteenths = (rounded(16 * size * (metric + Fraction(1, 64))) for metric in metrics[:2])
+                cell = [math.ceil(Fraction(one, 16)) for one in sixteenths]
+            else:
+                cell = [rounded(size * metric) for metric in metrics[:2]]
+            em = int(size * fallback_ratio(own.cell, cell) / 1024)
+            return [0 if blank_control(one, own.cmap) else rounded(em * metrics[2]) for one in text]
+        full = int(em) if level else rounded(em)  # Hinting makes some a pixel wider or narrower in level text.
+        half = rounded(Fraction(full, 2))
+        # The first of those fonts draws the last of these, which GDI looks for in no other.
+        last = len(text.rstrip(C1_CONTROLS))
+        return [full if one == "\x01" else half for one in text[:last]] + [rounded(em * metrics[2])] * (
+            len(text) - last
         )
 
     def _shape_plain(self, strike, text, indices, backward, control=False, alone=False):

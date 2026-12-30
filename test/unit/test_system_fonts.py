@@ -535,6 +535,27 @@ def test_a_character_for_private_use_has_no_covering_face(installed):
     assert not fonts.substitutions and not symbols.substitutions
 
 
+def test_control_characters_come_from_no_font_but_that_of_windows(installed):
+    others = installed("Symbols", keep={66})
+    with TTFont(others) as font:
+        for table in font["cmap"].tables:
+            table.cmap |= dict.fromkeys((1, 7, 12, 0x7F, 0x81), table.cmap[66])
+        font.save(others)
+    fonts = SystemFontCollection(paths=[others, installed("Microsoft Sans Serif", keep={65})])
+    face = fonts.resolve(request("Microsoft Sans Serif"))
+    controls = "\x01\x07\f\x7f\x81"
+    assert not fonts.fallback_faces(request(), face, controls)
+    named = installed("MS UI Gothic", keep={66})
+    with TTFont(named) as font:
+        for table in font["cmap"].tables:
+            table.cmap |= {7: table.cmap[66]}
+        font.save(named)
+    fonts = SystemFontCollection(paths=[named, others, installed("Microsoft Sans Serif", keep={65})])
+    assert [one.family for one in fonts.fallback_faces(request(), face, controls)] == ["MS UI Gothic"]
+    # Any other font takes none from there by itself.
+    assert not fonts.fallback_faces(request(), fonts.resolve(request("MS UI Gothic")), controls)
+
+
 def test_substitution_does_not_change_byte_encoding(installed):
     fonts = SystemFontCollection(paths=[installed("Arial", keep={65})])
     req = request(charset=204)

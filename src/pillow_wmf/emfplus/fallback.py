@@ -16,7 +16,17 @@ A ``FontCollection`` supplies the families: by name with ``installed_face``,
 its links in ``fallbacks``, and the substitute for "MS Shell Dlg" in
 ``aliases``. A face stands in for a character only if it has a glyph for it.
 Without such a face the character keeps the font's own glyph 0.
+
+Control characters have no ink, and no width but for U+0001: Windows finds that
+one in its default font, empty and an em wide. ``_blank_face`` is the same. But
+a font that it links to has the signs of code page 1252 at most codes from
+U+0082 to U+009F, which show in a text whose bytes were never decoded. Without
+that font ``spelled`` has the signs themselves.
 """
+
+import re
+from functools import cache
+from io import BytesIO
 
 from ..characters import NO_BREAK_SPACE
 from ..font import FontFace
@@ -42,7 +52,7 @@ from ..scripts import (
     TIBETAN,
     YI,
 )
-from ..text_encoding import private_use
+from ..text_encoding import is_control, private_use
 from .scripts import CONTROL
 from .text_engine import GENERIC_FAMILIES
 
@@ -81,10 +91,42 @@ LINKED_ONLY = range(BOPOMOFO, YI)
 DEFAULT_FAMILIES = {932: "MS UI Gothic", 949: "Gulim", 950: "PMingLiu", 936: "Simsun"}
 # Characters of the private use area that only end-user defined characters can have.
 END_USER = range(0xE7C7, 0xE865)
+# The control characters that Windows has signs for: those of code page 1252 but a few.
+SIGNS = {
+    code: bytes((code,)).decode("cp1252")
+    for code in (*range(0x82, 0x85), *range(0x86, 0x8D), *range(0x91, 0x95), *range(0x96, 0x9D), 0x9F)
+}
+_SIGNS = re.compile("[" + "".join(map(chr, SIGNS)) + "]")
 
 
 def has(face: FontFace | None, codepoint: int) -> bool:
     return face is not None and bool(face.cmap.get(codepoint, 0))
+
+
+@cache
+def _blank_face() -> FontFace:
+    """A face with a blank for each control character: one of an em for U+0001, the others without a width."""
+    from fontTools.fontBuilder import FontBuilder  # Few files have use for it.
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+
+    box = TTGlyphPen(None)
+    for point, draw in zip(((0, 0), (0, 128), (128, 128)), (box.moveTo, box.lineTo, box.lineTo), strict=True):
+        draw(point)
+    box.closePath()
+    builder = FontBuilder(256, isTTF=True)
+    builder.font.recalcTimestamp = False
+    builder.setupGlyphOrder([".notdef", "em", "none"])
+    codes = (code for code in range(0xA0) if is_control(chr(code)) or code == ord("\f"))
+    builder.setupCharacterMap({code: "em" if code == 1 else "none" for code in codes})
+    builder.setupGlyf({".notdef": box.glyph(), "em": TTGlyphPen(None).glyph(), "none": TTGlyphPen(None).glyph()})
+    builder.setupHorizontalMetrics({".notdef": (128, 0), "em": (256, 0), "none": (0, 0)})
+    builder.setupHorizontalHeader(ascent=220, descent=-36)
+    builder.setupNameTable({"familyName": "Control characters", "styleName": "Regular"}, mac=False)
+    builder.setupOS2(sTypoAscender=220, sTypoDescender=-36, usWinAscent=220, usWinDescent=36)
+    builder.setupPost()
+    data = BytesIO()
+    builder.save(data)
+    return FontFace(data.getvalue())
 
 
 class Fallback:
@@ -101,7 +143,20 @@ class Fallback:
             self._known[key] = self._find(codepoint, script)
         return self._known[key]
 
+    def spelled(self, text: str) -> str:
+        """The text with signs in place of the control characters that no font at hand has them for."""
+        if not _SIGNS.search(text):
+            return text
+        lacked = (code for code in SIGNS if not has(self.face, code) and not self._linked(code))
+        return text.translate({code: SIGNS[code] for code in lacked})
+
+    def replaces(self, face: FontFace) -> bool:
+        """Whether a face has other glyphs than Windows' own, unlike the blanks of control characters."""
+        return face is not _blank_face()
+
     def _find(self, codepoint: int, script: int) -> FontFace | None:
+        if codepoint < 0xA0 and is_control(chr(codepoint)) or codepoint == ord("\f"):
+            return codepoint in SIGNS and self._linked(codepoint) or _blank_face()
         if script in LINKED_ONLY:
             found = self._linked(codepoint)
         elif private_use(codepoint):

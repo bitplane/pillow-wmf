@@ -15,6 +15,7 @@ from re import findall
 import missing_control_cases
 import missing_hangul_cases
 import missing_kana_cases as cases
+import outline_control_cases
 import pytest
 from missing_accent_cases import SIDE, parts
 from PIL import Image
@@ -26,9 +27,9 @@ from pillow_wmf.constants import OPAQUE
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.system_fonts import SystemFontCollection
 
-NATIVE, CONTROLS, HANGUL = (
+NATIVE, CONTROLS, HANGUL, OUTLINES = (
     json.loads(gzip.decompress((Path(__file__).parent / f"missing_{name}.json.gz").read_bytes()))
-    for name in ("kana", "controls", "hangul")
+    for name in ("kana", "controls", "hangul", "outline_controls")
 )
 LEVELS = {"#": b"\0", ".": b"\x80", " ": b"\xff"}
 CENTER = SIDE // 2
@@ -70,6 +71,11 @@ def fonts(tmp_path_factory):
 @pytest.fixture(scope="module")
 def control_fonts(tmp_path_factory):
     return _collections(missing_control_cases, "signs", tmp_path_factory.mktemp("fonts"))
+
+
+@pytest.fixture(scope="module")
+def outline_fonts():
+    return FontCollection(map(FontFace, outline_control_cases.fonts().values()))
 
 
 @pytest.fixture(scope="module")
@@ -134,21 +140,27 @@ def test_the_letters_of_another_font_stand_where_windows_puts_them(stand_in, nat
     assert not wrong
 
 
+def _laid_out(asked, fonts, family, vertical, turn, name, alignment):
+    """The advances and the picture of a text."""
+    text, widths, *spacing = asked.TEXTS[name]
+    context = _context(fonts, family, vertical, turn, asked=asked)
+    context.set_text_alignment(alignment)
+    if spacing:
+        context.set_text_justification(*spacing[0])
+        context.set_text_character_extra(*spacing[1:] or (0,))
+    at = 0 if asked.TURNS[turn][1] else CENTER
+    given = {"advances": widths} if widths else {}
+    measured = context.measure_text({"x": at, "y": at, "text": UnicodeText(text), "options": 0, **given})[1]
+    context.ext_text_out(at, at, UnicodeText(text), options=0, **given)
+    return [*measured], context.image.convert("L").tobytes()
+
+
 def _differing(asked, fonts, native):
     """The texts whose advances or picture are not those of Windows."""
     wrong = []
     for _, family, vertical, turn, name, alignment, bounds, rest, advances in native:
-        text, widths, *spacing = asked.TEXTS[name]
-        context = _context(fonts, family, vertical, turn, asked=asked)
-        context.set_text_alignment(alignment)
-        if spacing:
-            context.set_text_justification(*spacing[0])
-            context.set_text_character_extra(*spacing[1:] or (0,))
-        at = 0 if asked.TURNS[turn][1] else CENTER
-        given = {"advances": widths} if widths else {}
-        measured = context.measure_text({"x": at, "y": at, "text": UnicodeText(text), "options": 0, **given})[1]
-        context.ext_text_out(at, at, UnicodeText(text), options=0, **given)
-        if [*measured] != advances or not _agrees(context.image.convert("L").tobytes(), bounds, rest):
+        measured, picture = _laid_out(asked, fonts, family, vertical, turn, name, alignment)
+        if measured != advances or not _agrees(picture, bounds, rest):
             wrong.append((name, alignment))
     return wrong
 
@@ -162,6 +174,23 @@ def _differing(asked, fonts, native):
 )
 def test_control_characters_that_a_bitmap_or_vector_font_lacks(stand_in, native, control_fonts):
     assert not _differing(missing_control_cases, control_fonts[stand_in], native)
+
+
+@pytest.mark.parametrize(
+    "native",
+    [pytest.param([*rows], id=" ".join(key)) for key, rows in groupby(OUTLINES, lambda row: row[:2])],
+)
+def test_control_characters_that_an_outline_font_lacks(native, outline_fonts):
+    """They leave the gaps of Windows' own fonts to a pixel, as those are not here, and all letters stand after them."""
+    near = lambda ours, theirs, most: all(abs(a - b) <= most for a, b in zip(ours, theirs, strict=True))  # noqa: E731
+    wrong = []
+    for family, turn, name, alignment, advances, letters in native:
+        measured, picture = _laid_out(outline_control_cases, outline_fonts, family, False, turn, name, alignment)
+        found = [bounds[:4] for bounds in parts(picture)[0]]
+        stand = len(found) == len(letters) and all(near(*two, 3) for two in zip(found, letters, strict=True))
+        if not (near(measured, advances, 1) and stand):
+            wrong.append((name, alignment))
+    assert not wrong
 
 
 @pytest.mark.parametrize(

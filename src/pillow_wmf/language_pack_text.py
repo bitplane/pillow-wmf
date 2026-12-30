@@ -10,7 +10,6 @@ from itertools import accumulate, compress, groupby, pairwise
 from operator import add, sub
 
 from .bidi import Piece, Run, combining, level_spans, mirrored, reorders, visual_runs, zero_width
-from .bitmap_font import is_control
 from .character_scripts import CONTROL, EMOJI, HANGUL, SIGN
 from .complex_text import itemize, text_items
 from .constants import (
@@ -20,7 +19,7 @@ from .constants import (
 )
 from .mapping import round_half_away, rounded
 from .numeric import float32, mul_div, round_away, unscaled
-from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
+from .text_encoding import COMPLEX, SEPARATORS, blank_control, is_control, language_flags
 from .text_layout import TextAlignment, TextLayout, carried_space
 from .text_math import glyph_spaces
 from .text_placement import break_places
@@ -489,9 +488,6 @@ class LanguagePackText(TextRuns):
                     ends.append(total if one.backward else round_away(round_away(total * page) / page))
                 if one.backward:
                     indices.reverse()
-                advances = [after - before for before, after in pairwise((0, *ends))]
-                spaces = self._break_shares(face, [characters[index] for index in indices], advances)
-                ends = [end + space for end, space in zip(ends, accumulate(spaces), strict=True)]
                 width += ends[-1]
             else:
                 text = "".join(characters[index] for index in indices)

@@ -48,6 +48,8 @@ from .gdi import UnsupportedOperation
 from .numeric import Linear, Number, Scale
 from .objects import FontRequest, FormatFont
 from .text import (
+    CONTROL_FACE,
+    LANGUAGE_PACK_FACE,
     FontCollection,
     FontRun,
     Relations,
@@ -62,7 +64,7 @@ from .text import (
     other_names,
     symbol_substitute,
 )
-from .text_encoding import decode_codepage, private_use
+from .text_encoding import blank_control, decode_codepage, private_use
 
 # Windows raster font modules and bare raster fonts.
 RASTER_SUFFIXES = {".fon", ".fnt"}
@@ -1040,11 +1042,15 @@ class SystemFontCollection(FontCollection):
     def fallback_faces(self, request: FontRequest, face: TextFace, characters: Iterable[str]) -> Sequence[TextFace]:
         """The installed faces that cover ``characters``, which ``face`` lacks, each reported, as are those none has.
 
-        Characters for private use mean something else in each font, so none covers them.
+        Characters for private use mean something else in each font, so none covers them, and so do control characters.
+        Windows takes the latter from the first font it links to the one for what others lack.
         """
         missing, faces = set(map(ord, characters)), []
-        private = set(filter(private_use, missing))
+        private = {code for code in missing if private_use(code) or code < 0x20 or 0x7F <= code < 0xA0}
         missing -= private
+        if private and face.family == LANGUAGE_PACK_FACE and (link := self.installed_face(CONTROL_FACE, request)):
+            faces.append(link)
+            private.difference_update(code for code, glyph in link.cmap.items() if glyph)
         if not face.symbol:
             for entry in self._ranked(request):
                 if not missing:
@@ -1085,7 +1091,7 @@ class SystemFontCollection(FontCollection):
             # Glyph indices address whichever face was realized, as natively,
             # even when it substitutes for the requested one.
             return self.realize(request, face, scale, advanced=advanced, aspect=aspect, reflect=reflect)
-        missing = {c for c in characters if ord(c) >= 32 and not face.cmap.get(ord(c))}
+        missing = {c for c in characters if not blank_control(c, face.cmap) and not face.cmap.get(ord(c))}
         faces = self.fallback_faces(request, face, missing)
         options = {"advanced": advanced, "aspect": aspect, "reflect": reflect}
         primary, linked = self._realize_linked(request, face, faces, scale, **options)

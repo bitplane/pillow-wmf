@@ -276,6 +276,8 @@ class ShapedLines(Layout):
         their glyphs. Those that it lacks from there on go to one face of the fallback, as far as it stays the same.
         """
         script = run.script
+        if self.fallback:
+            visible = self.stand_ins.spelled(visible)
         if script == NUMBER and self.format.digit_language & 0x3FF in ARABIC_DIGITS:
             script = ARABIC
         shape = lambda font, text: taken(  # noqa: E731
