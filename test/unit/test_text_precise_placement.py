@@ -14,13 +14,15 @@ from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import missing_accent_cases
 import pytest
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._c_m_a_p import cmap_format_4
 from PIL import ImageOps
 
-from pillow_wmf import FontCollection, FontFace, Recorder, render
+from pillow_wmf import FontCollection, FontFace, RasterContext, Recorder, render
 from pillow_wmf.constants import TA_BASELINE, TA_CENTER
+from pillow_wmf.objects import UnicodeText
 from pillow_wmf.text_transform import mirrored_advances
 from pillow_wmf.wmf.objects import Font
 
@@ -268,3 +270,25 @@ def test_an_em_whose_scales_the_driver_holds_alike_is_square(height, width, squa
     across, _, _, down = FontFace.from_path(FONTS / "layout.ttf").at_size(height, width=width).scan_masks.matrix
     whole = Fraction(round(height), 1000)
     assert -down == whole and (across == whole) is square
+
+
+@pytest.mark.parametrize(
+    ("world", "height", "extra", "native"),
+    [
+        *((world, -40, 0, (22, 25, 22, 25)) for world in ((1, 0, 0, -1), (-1, 0, 0, 1), (-1, 0, 0, -1))),
+        *((world, -40, 3, (25, 28, 25, 28)) for world in ((1, 0, 0, -1), (-1, 0, 0, 1), (-1, 0, 0, -1))),
+        ((1, 0, 0, -1), -9, 0, (5, 6, 5, 6)),
+        ((1, 0, 0, -1), -14, 0, (8, 9, 8, 9)),
+        ((1, 0, 0, -1), -21, 0, (11, 13, 11, 13)),
+        ((1, 0, 0, -1), -47, 3, (28, 32, 28, 32)),
+    ],
+)
+def test_mirrored_letters_are_measured_in_whole_pixels(world, height, extra, native):
+    """As Windows records them, with a font whose letters are as wide."""
+    face = FontFace(missing_accent_cases.fonts()[f"{missing_accent_cases.NAME} Bare"])
+    context = RasterContext(320, 320, fonts=FontCollection([face]))
+    context.set_graphics_mode(2)
+    context.set_world_transform(*world, 160, 160)
+    context.select_object(context.create_font(Font(face_name=face.family.encode(), height=height, weight=400)))
+    context.set_text_character_extra(extra)
+    assert context.measure_text({"x": 0, "y": 0, "text": UnicodeText("BABA"), "options": 0})[1] == native
