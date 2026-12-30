@@ -8,7 +8,7 @@ from itertools import chain
 
 from .bitmap_font import is_control
 from .budget import charge_bitmap_work, hold_memory
-from .complex_text import ComplexRun, Strike, has_complex, lacking, takes_letters, takes_signs
+from .complex_text import ComplexRun, FontChoice, Strike, has_complex
 from .constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -187,8 +187,7 @@ class TextPreparation(LanguagePackText):
         """Whether characters need an engine of the language pack or another font."""
         return self._analysed(face) and (
             has_complex(characters, face, explicit)
-            or takes_signs(characters, request, face, self.fonts)
-            or takes_letters(characters, request, face, self.fonts)
+            or (face.outline and FontChoice(self.fonts, request, face, characters, face.cmap).takes_another())
             or self._takes_default(characters, request, face)
         )
 
@@ -260,8 +259,6 @@ class TextPreparation(LanguagePackText):
             return replace(layout, extents=extents, background=background)
         analysed, parted = analysed and not self.measuring, False
         if analysed:
-            for lack in lacking(characters, face):
-                self.fonts.report_unshaped(request, face, lack)
             run, parted = self._read(run, reversed_reading, fitted=explicit or not oriented)
             if not run.characters:
                 return TextLayout()

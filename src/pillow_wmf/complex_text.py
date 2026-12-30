@@ -25,17 +25,15 @@ font under several world transforms takes there the widths of whichever came
 first, perhaps in another file. So it does with the scale of the places that
 the font's rules give, by the size in pixels. Here each transform has its own.
 
-An item the face cannot draw falls back to Microsoft Sans Serif, scaled so
-that neither its ascent nor its descent falls short of the face's: the same
-ratio that brings either to the face's, the smaller one, at least three
-quarters, and only when it differs from one by more than about a fortieth.
-A face without OpenType Arabic layout, or without all ten digits of an
-Arabic script, cannot draw its items. Nor can one with rules for Latin and
-without all ten ordinary digits draw an item of those. One without what a
-script takes (``lacks_layout``), or without all ten of a script's digits
-(``_ALL_TEN``), draws its own here and reports that Windows takes another of
-its fonts. Symbols and characters beyond U+FFFF that the face lacks are drawn
-with the font that Windows has for them.
+Windows has one font for each script (``_FACES``). It draws with it what an
+item has and the text's own font lacks, and the whole item if that font has no
+layout for the script (``lacks_layout``) or not all ten of its digits
+(``_ALL_TEN``). It scales that font so that neither its ascent nor its descent
+falls short of the text's: the same ratio that brings either to the text's, the
+smaller one, at least three quarters, and only when it differs from one by more
+than about a fortieth. ``FontChoice`` finds the font: one of the caller's, or an
+installed one that stands in for it. Without either, the text's own font draws
+the item as well as it can, with a report.
 
 Explicit advances fit each item to its characters' (``uniscribe``). A run that
 takes one call of GDI is drawn under the run's own alignment. Otherwise the
@@ -60,7 +58,6 @@ import unicodedata
 from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import replace
-from enum import Enum
 from fractions import Fraction
 from functools import cached_property, lru_cache
 from itertools import accumulate, groupby, pairwise
@@ -77,6 +74,8 @@ from .character_scripts import (
     COMMON,
     CONTROL,
     DIGITS_APART,
+    EMOJI,
+    EMOJI_SIGNS,
     FAR_IDEOGRAPH,
     HANGUL,
     IDEOGRAPHIC,
@@ -97,6 +96,7 @@ from .character_scripts import (
     SYRIAC,
     UNIVERSAL,
     WESTERN,
+    characters_in,
     is_number,
     is_presentation_form,
     script_beside,
@@ -120,42 +120,60 @@ from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kas
 ITEM_WORK = 60_000
 BASELINE = TextAlignment(vertical=TA_BASELINE)
 FALLBACK_FACE = LANGUAGE_PACK_FACE
-HANGUL_FACE = "Malgun Gothic"  # What Windows draws Hangul with in a font without it.
 ARABIC_CHARSET = 178
-# The fonts that Windows draws symbols and characters beyond U+FFFF with in one without them: the first that has it.
-_BEYOND = (
-    "Segoe UI Emoji",
-    "Segoe UI Historic",
-    "Segoe UI Symbol",
-    "Ebrima",
-    "Gadugi",
-    "Nirmala UI",
-    "SimSun-ExtB",
-    "SimSun-ExtG",
-)
+# The fonts that Windows has for scripts, their digits and signs. It draws the others in ``FALLBACK_FACE``.
+_FACES = {
+    script.replace("_", " "): family
+    for family, scripts in {
+        "Ebrima": "ADLAM BAMUM ETHIOPIC NKO OSMANYA TIFINAGH VAI",
+        "Gadugi": "CANADIAN CHEROKEE OSAGE",
+        "Javanese Text": "JAVANESE",
+        "Leelawadee UI": "BUGINESE KHMER LAO THAI",
+        "Malgun Gothic": "HANGUL",
+        "Microsoft Himalaya": "TIBETAN",
+        "Microsoft New Tai Lue": "NEW",
+        "Microsoft PhagsPa": "PHAGS-PA",
+        "Microsoft Tai Le": "TAI_LE",
+        "Microsoft Yi Baiti": "YI",
+        "Mongolian Baiti": "MONGOLIAN",
+        "Mv Boli": "THAANA",
+        "Myanmar Text": "MYANMAR",
+        "Nirmala UI": " ".join((*INDIAN, "SINHALA CHAKMA MEETEI_MAYEK OL SORA")),
+        "Segoe UI": "ARMENIAN GEORGIAN HEBREW LISU",
+        "Segoe UI Emoji": "emoji",
+        "Segoe UI Historic": "BRAHMI COPTIC EGYPTIAN GLAGOLITIC GOTHIC IMPERIAL INSCRIPTIONAL_PAHLAVI "
+        "INSCRIPTIONAL_PARTHIAN KHAROSHTHI MEROITIC_CURSIVE OGHAM OLD_ITALIC OLD_SOUTH OLD_TURKIC RUNIC SYRIAC",
+        SYMBOL_FACE: "sign BRAILLE DESERET MATHEMATICAL",
+    }.items()
+    for script in scripts.split()
+}
+# Those for ideographs beyond U+FFFF, by the plane.
+_FAR_FACES = {2: "SimSun-ExtB", 3: "SimSun-ExtG"}
 # The signs that Windows draws in its own fonts for them even where a font has them, unless that has western letters.
 # Others beside them, such as the arrow up and down, stay with the font.
-_TAKEN_RANGES = (
-    "2015 2020-2021 203B 2044 207A-207B 208A-208B 2121 2139 2190-2193 21D2 21D4 2200 2207 2212 221E 2225 2227-222A "
-    "2234-2235 2261 22A5 2312 231A-231B 2328-232A 23CF 23E9-23F3 23F8-23FA 2460-2487 24EA-2503 250C 250F-2510 "
-    "2513-2514 2517-2518 251B-251D 2520 2523-2525 2528 252B-252C 252F-2530 2533-2534 2537-2538 253B-253C 253F 2542 "
-    "254B 25A0-25A1 25B2-25B3 25BC-25BD 25C6-25C7 25CB 25CE-25CF 25EF 25FD-25FE 2600-2615 2618-261B 261D 261F-263A "
-    "263D-2660 2663 2665-2666 2668 266A 266D 266F 267B 267E-267F 268A-268F 2692-2697 2699 269B-269C 26A0-26A1 26A7 "
-    "26AA-26AB 26B0-26B1 26BD-26BE 26C4-26C5 26C8-26CC 26CE-26CF 26D1-26D7 26DA-26DB 26DD-26DE 26E3 26E8-26FD "
-    "2701-275A 2761 2763-2767 2776-27BF 2B1B-2B1C 2B50 2B55-2B59 1F000-1F0BE 1F0C1-1F0DF 1F100-1F10A 1F110-1F12E "
-    "1F130-1F169 1F170-1F19A 1F1E6-1F64F 1F680-1F8B1 1F900-1FA7A 1FA80-1FA88 1FA90-1FABD 1FABF-1FAC5 1FACE-1FADB "
-    "1FAE0-1FAE8 1FAF0-1FAF8"
+_TAKEN_SIGNS = EMOJI_SIGNS | characters_in(
+    "2015 2020-2021 203B 2044 207A-207B 208A-208B 2121 2190-2193 21D2 21D4 2200 2207 2212 221E 2225 2227-222A "
+    "2234-2235 2261 22A5 2312 2329-232A 2460-2487 24EA-2503 250C 250F-2510 2513-2514 2517-2518 251B-251D 2520 "
+    "2523-2525 2528 252B-252C 252F-2530 2533-2534 2537-2538 253B-253C 253F 2542 254B 25A0-25A1 25B2-25B3 25BC-25BD "
+    "25C6-25C7 25CB 25CE-25CF 25EF 25FD-25FE 2605-260D 260F-2610 2612-2613 2619-261B 261F 2621 2624-2625 2627-2629 "
+    "262B-262D 2630-2637 263D-263F 2641 2643-2647 2654-265E 266A 266D 266F 268A-268F 26C9-26CC 26D2 26D5-26D7 "
+    "26DA-26DB 26DD-26DE 26E3 26E8 26EB-26EF 26F6 26FB-26FC 2701 2703-2704 2706-2707 270E 2710-2711 2713 2715 "
+    "2717-271C 271E-2720 2722-2727 2729-2732 2735-2743 2745-2746 2748-274B 274D 274F-2752 2756 2758-275A 2761 "
+    "2765-2767 2776-2794 2798-27A0 27A2-27AF 27B1-27BE 2B1C 2B50 2B55-2B59 1F000-1F0BE 1F0C1-1F0CE 1F0D0-1F0DF "
+    "1F100-1F10A 1F110-1F12E 1F130-1F169 1F172-1F17D 1F180-1F18D 1F18F-1F190 1F200 1F203-1F219 1F21B-1F22E "
+    "1F230-1F231 1F23B-1F24F 1F252-1F2FF 1F322-1F323 1F394-1F395 1F398 1F39C-1F39D 1F3F1-1F3F2 1F3F6 1F53E-1F548 "
+    "1F54F 1F568-1F56E 1F571-1F572 1F57B-1F586 1F588-1F589 1F58E-1F58F 1F591-1F594 1F597-1F5A3 1F5A6-1F5A7 "
+    "1F5A9-1F5B0 1F5B3-1F5BB 1F5BD-1F5C1 1F5C5-1F5D0 1F5D4-1F5DB 1F5DF-1F5E0 1F5E2 1F5E4-1F5E7 1F5E9-1F5EE "
+    "1F5F0-1F5F2 1F5F4-1F5F9 1F6C6-1F6CA 1F6D3-1F6D4 1F6D8-1F6DB 1F6E6-1F6E8 1F6EA 1F6ED-1F6EF 1F6F1-1F6F2 "
+    "1F6FD-1F7DF 1F7EC-1F7EF 1F7F1-1F8B1 1F900-1F90B 1F93B 1F946 1FA00-1FA6F"
 )
-_TAKEN_SIGNS = frozenset(
-    chr(code)
-    for first, _, last in (part.partition("-") for part in _TAKEN_RANGES.split())
-    for code in range(int(first, 16), int(last or first, 16) + 1)
-)
+SIGNS_TAKEN = "signs without western letters"
 _WITH_EMOJI = frozenset(("segoe ui emoji", "segoe ui symbol"))
 # The categories of arrows and symbols. Those before the arrows go as letters do.
 _SIGNS = frozenset(("So", "Sm"))
 _FIRST_SIGN = "\u2190"
 # The spaces of a width of their own that stay with a font without them.
+_FIRST_SIGN = "\u2190"
 _WIDE_SPACES = frozenset(map(chr, range(0x2000, 0x200B)))
 _ORDINARY_DIGITS = range(ord("0"), ord("9") + 1)
 # The letters of Syriac that Uniscribe doesn't join, to each other or to those beside them.
@@ -231,7 +249,7 @@ def has_complex(characters, face, spaced=False):
             or (engine and engine.joins)
         ):
             return True
-        if script == COMMON or (script == NUMBER and _lacks_ordinary_digits(face)):
+        if script == COMMON or (script == NUMBER and lacking(character, script, face)):
             return True
         if character in _EASTERN_MARKS and (face.turned is not None or not face.cmap.get(ord(character))):
             return True
@@ -257,7 +275,7 @@ def has_complex(characters, face, spaced=False):
     if any(engine and engine.changes(face, characters) for engine in plain):
         return True
     laid_out = any(engine.shaper(face) for engine in syllables) or any(
-        ENGINES[script].syllables and script != HANGUL and lacks_layout(script, face) is None for script in others
+        ENGINES[script].syllables and script != HANGUL and not lacks_layout(script, face) for script in others
     )
     if spaced and (any(map(_is_jamo, characters)) or laid_out):
         return True
@@ -283,73 +301,60 @@ def _plain_engine(script, face, text):
         return None
     engine = PLAIN_ENGINES.get(script, WESTERN_ENGINE)
     marked = any(zero_width(one) or (_is_mark(one) and script not in _WITH_LOOSE_MARKS) for one in text[1:])
-    used = engine.tag in face.substituted_scripts or marked or script == SIGN
+    used = engine.tag in face.substituted_scripts or marked or script in (SIGN, EMOJI)
     return engine if used and engine.shaper(face) else None
 
 
-def lacking(characters, face):
-    """What a face lacks, for which Windows takes letters or digits of a text from another, though it has them."""
+def lacking(character, script, face):
+    """What a face lacks, for which Windows draws a character that it has in another, None if nothing."""
+    if script == ARABIC and ENGINES[ARABIC].shaper(face) is None:
+        return "no Arabic layout"
+    if script in ARABIC_DIGITS:
+        whole = all(face.cmap.get(ord(digit)) for digit in ARABIC_DIGITS[script]) if face.outline else True
+        return None if whole else f"not all {script} digits"
     if not face.outline:
-        return []
-    along = zip(whole_characters(characters), _scripts_along(characters), strict=True)
-    own = [(character, script) for character, script in along if ord(character) in face.cmap]
+        return None
+    if script == NUMBER and WESTERN_ENGINE.tag in face.substituted_scripts:
+        return None if all(map(face.cmap.get, _ORDINARY_DIGITS)) else "not all ordinary digits"
+    if (zero := ord(character) - unicodedata.digit(character, 0)) in _ALL_TEN:
+        whole = all(map(face.cmap.get, range(zero, zero + 10)))
+        return None if whole else f"not all {_ALL_TEN[zero].title()}"
     # The digits of Myanmar need no layout, and those of Sinhala do, though they are items apart from the letters.
-    scripts = dict.fromkeys(
-        SINHALA if "\u0de6" <= character <= "\u0def" else script
-        for character, script in own
-        if script != MYANMAR or not character.isdecimal()
-    )
-    lacks = [lacks_layout(script, face) for script in scripts] + [
-        _lacking_digits(character, face) for character, _ in own
-    ]
-    return [*dict.fromkeys(filter(None, lacks))]
+    if script == SINHALA + OWN_DIGITS:
+        script = SINHALA
+    if script in ENGINES and (script != MYANMAR or not character.isdecimal()) and lacks_layout(script, face):
+        return f"no {script.title()} layout"
+    return SIGNS_TAKEN if _takes_sign(character, face) else None
 
 
 def lacks_layout(script, face):
-    """What a face lacks for Windows to draw the letters of a script in it, None if nothing."""
+    """Whether Windows doesn't draw the letters of a script in a face, for want of what it needs for them."""
     engine = ENGINES.get(script)
     if script in _BOTH_LETTERS:
         ruled = script == "THAI" and engine.tag in face.substituted_scripts
-        enough = ruled or all(map(face.cmap.get, _BOTH_LETTERS[script]))
-    elif script in _ANY_LAYOUT:
-        enough = engine.tag in face.layout_scripts
-    elif script == "THAANA":
-        enough = engine.tag in face.substituted_scripts and engine.tag in face.positioned_scripts
-    elif script in INDIAN:
+        return not ruled and not all(map(face.cmap.get, _BOTH_LETTERS[script]))
+    if script in _ANY_LAYOUT:
+        return engine.tag not in face.layout_scripts
+    if script == "THAANA":
+        return engine.tag not in face.substituted_scripts or engine.tag not in face.positioned_scripts
+    if script in INDIAN:
         from .gdi_indic import has_forms
 
-        enough = engine.shaper(face) is not None and has_forms(face, engine.tag)
-    else:
-        enough = not engine or engine.without != Without.OWN or engine.shaper(face) is not None
-    return None if enough else f"no {script.title()} layout"
+        return engine.shaper(face) is None or not has_forms(face, engine.tag)
+    return bool(engine) and engine.needs_layout and engine.shaper(face) is None
 
 
-def _lacks_ordinary_digits(face):
-    """Whether Windows takes items of ordinary digits from another font, as in one with rules for Latin without all."""
-    return (
-        face.outline
-        and not all(map(face.cmap.get, _ORDINARY_DIGITS))
-        and WESTERN_ENGINE.tag in face.substituted_scripts
-    )
+def _takes_sign(character, face):
+    """Whether Windows takes a sign from its own fonts for them though ``face`` has it.
 
-
-def _is_sign(character):
-    return character >= _FIRST_SIGN and unicodedata.category(character) in _SIGNS
-
-
-def takes_signs(characters, request, face, fonts):
-    """Whether one of the fonts that Windows has for symbols is there and draws one of a text, not ``face``."""
-    if not face.outline:
+    It leaves those fonts alone, and any with western letters, which it tells by the letter b. A font of whole pixel
+    advances, which has four others, keeps its hyphens, dashes and letterlike signs.
+    """
+    if face.family.casefold() in _WITH_EMOJI or not face.cmap.get(ord(character)) or face.cmap.get(ord("b")):
         return False
-    families = {ord(one): _BEYOND[:3] for one in filter(_is_sign, characters) if ord(one) not in face.cmap}
-    kept = {ord(one): taken for one in whole_characters(characters) if (taken := _sign_faces(one, face))}
-    families |= kept
-    found = {}
-    for family in {family for some in families.values() for family in some}:
-        found[family] = fonts.installed_face(family, replace(request, charset=1))
-    if any(not any(found[family] for family in some) for some in kept.values()):
-        fonts.report_unshaped(request, face, "signs without western letters")
-    return any(found[family] and sign in found[family].cmap for sign, some in families.items() for family in some)
+    return character in _TAKEN_SIGNS or (
+        ord(character) in SYMBOLIC and not face.whole_advances and not zero_width(character)
+    )
 
 
 def _lacks(character, face):
@@ -368,67 +373,105 @@ def _lacks(character, face):
     )
 
 
-def lacks_letters(characters, face):
-    """Whether the language pack looks through a text for what an outline ``face`` lacks, and there is something.
+class FontChoice:
+    """The fonts for the characters of a text that Windows doesn't draw in the text's own.
 
-    It leaves the text of a font whose advances are whole pixels to GDI, which draws the font's glyph 0, but not one
-    with a sign such as an arrow. In a font that substitutes Latin glyphs it also draws the wide spaces that the font
-    lacks, as the ordinary one.
+    Windows has one for each script. Where that isn't there, another that has the letters stands in for it.
     """
-    if not face.outline or face.symbol:
-        return False
-    if face.turned is not None:
-        return any(script_of(one) == HANGUL and _lacks(one, face) for one in whole_characters(characters))
-    if (
-        face.whole_advances
-        and _TAKEN_SIGNS.isdisjoint(whole_characters(characters))
-        and not any(script_of(one) in _EASTERN and _lacks(one, face) for one in whole_characters(characters))
-    ):
-        return False
-    spaces = _WIDE_SPACES if WESTERN_ENGINE.tag in face.substituted_scripts else ()
-    return any(
-        _lacks(one, face) or (one in spaces and not face.cmap.get(ord(one))) for one in whole_characters(characters)
-    )
 
+    def __init__(self, fonts, request, face, characters, cmap):
+        self.fonts, self.request, self.face = fonts, request, face
+        self.cmap = cmap
+        self.whole = whole_characters(characters)
+        self.scripts = _scripts_along(characters)
+        self._found = {}
 
-def takes_letters(characters, request, face, fonts):
-    """Whether a text ``lacks_letters`` of which some come from another font, and not from a link of ``face``."""
-    jamo = [ord(one) for one in characters if _is_jamo(one) and not face.cmap.get(ord(one))] if face.outline else ()
-    if jamo and (
-        fonts.installed_face(HANGUL_FACE, request) or fonts.covering_face(request, *jamo, tag=ENGINES[HANGUL].tag)
-    ):
-        return True  # They make syllables only together.
-    if not lacks_letters(characters, face):
-        return False
-    lacked = {one for one in whole_characters(characters) if _lacks(one, face)}
-    return not lacked or any(
-        fonts.letter_fallback(request, face, ord(one), family)
-        for one in lacked
-        for family in ((HANGUL_FACE, FALLBACK_FACE) if script_of(one) == HANGUL else (FALLBACK_FACE,))
-    )
+    def other(self, character, script, moved=False):
+        """The family and face that draw a character of an item of a script, None where the text's own does.
 
+        One that is ``moved`` goes to another with a mark on it, though the text's own has it.
+        """
+        key = character, script, moved
+        if key not in self._found:
+            self._found[key] = self._find(*key)
+        return self._found[key]
 
-def _sign_faces(character, face):
-    """The fonts that Windows takes a sign from even though ``face`` has it, the first of them that has it too.
+    def _find(self, character, script, moved):
+        fonts, request, code, engine = self.fonts, self.request, ord(character), ENGINES.get(script)
+        has, lack = not moved and self.cmap.get(code), lacking(character, script, self.face)
+        if has and not lack:
+            return None
+        family = self._family(character, script)
+        if lack == SIGNS_TAKEN:
+            face = fonts.installed_face(family, replace(request, charset=1))
+            if face is None:
+                fonts.report_unshaped(request, self.face, lack)
+            return (family, face) if face and face.cmap.get(code) else None
+        if not lack and not engine and self.face.outline and character < "\U00010000":
+            if fonts.filling_face(request, self.face, code):
+                return None
+            return fonts.lent_face(request, family, (code,)) or fonts.stand_in_face(request, (code,))
+        beside = {
+            ord(one)
+            for one, own in zip(self.whole, self.scripts, strict=True)
+            if own == script and self._family(one, own) == family and not _is_any_mark(one)
+        }
 
-    It leaves its own two fonts for symbols alone, and those with western letters, which it tells by the letter b.
-    A font of whole pixel advances, which has four others, keeps its hyphens, dashes and letterlike signs as well.
-    """
-    code = ord(character)
-    if not face.outline or face.family.casefold() in _WITH_EMOJI:
-        return ()
-    if not face.cmap.get(code) or face.cmap.get(ord("b")):
-        return ()
-    if character in _TAKEN_SIGNS:
-        return _BEYOND[0], SYMBOL_FACE
-    return (SYMBOL_FACE,) if code in SYMBOLIC and not face.whole_advances and not zero_width(character) else ()
+        def lays_out(face):
+            return not lacking(character, script, face) and (engine is None or engine.shaper(face) is not None)
 
-
-def _lacking_digits(character, face):
-    zero = ord(character) - unicodedata.digit(character, 0)
-    if zero not in _ALL_TEN or all(face.cmap.get(digit) for digit in range(zero, zero + 10)):
+        filling = None if has else fonts.filling_face(request, self.face, code)
+        if filling and lays_out(filling):
+            return filling.family, filling
+        for able in (lays_out,) if has else (lays_out, None):
+            for codes in (beside or (code,), (code,)):
+                found = fonts.lent_face(request, family, codes, able, kept=bool(has))
+                if found := found or fonts.stand_in_face(request, codes, able):
+                    return found
+        if has:
+            fonts.report_unshaped(request, self.face, lack)
+        else:
+            fonts.report_missing(request, self.face)
         return None
-    return f"not all {_ALL_TEN[zero].title()}"
+
+    @staticmethod
+    def _family(character, script):
+        if script == FAR_IDEOGRAPH:
+            return _FAR_FACES.get(ord(character) >> 16, FALLBACK_FACE)
+        return _FACES.get(script.removesuffix(OWN_DIGITS), FALLBACK_FACE)
+
+    def takes_another(self):
+        """Whether the language pack looks through the text for what an outline font lacks, and some comes from another.
+
+        It leaves the text of a font whose advances are whole pixels to GDI, which draws the font's glyph 0, but not one
+        with a sign such as an arrow. In a font that substitutes Latin glyphs it also draws the wide spaces that the
+        font lacks, as the ordinary one.
+        """
+        face = self.face
+        along = dict.fromkeys(zip(self.whole, self.scripts, strict=True))
+        lacked = [(one, script) for one, script in along if _lacks(one, face)]
+        left = face.symbol or face.turned is not None
+        if face.whole_advances and _TAKEN_SIGNS.isdisjoint(self.whole):
+            left |= not any(script in _EASTERN for _, script in lacked)
+        spaces = _WIDE_SPACES if WESTERN_ENGINE.tag in face.substituted_scripts else ()
+        if not left and not lacked and any(one in spaces and not face.cmap.get(ord(one)) for one, _ in along):
+            return True
+        if left:
+            lacked = [
+                (one, script)
+                for one, script in lacked
+                if script in (HANGUL, EMOJI) or (script == SIGN and one >= _FIRST_SIGN)
+            ]
+        for one, script in lacked:
+            if self.fonts.filling_face(self.request, face, ord(one)):
+                continue
+            # GDI finds what needs no layout by itself where Windows' own font for it isn't there.
+            simple = script not in ENGINES
+            if simple and self.fonts.lent_face(self.request, self._family(one, script), (ord(one),)):
+                return True
+            if not simple and self.other(one, script):
+                return True
+        return any(self.other(one, script) for one, script in along if script != NUMBER and face.cmap.get(ord(one)))
 
 
 def _is_jamo(character):
@@ -768,14 +811,6 @@ def _apart(name):
     return glyphs
 
 
-class Without(Enum):
-    """What draws the letters of a script in a face that has no layout for it."""
-
-    FALLBACK = "the fallback face"
-    OWN = "the face's own glyphs, where Windows takes another face"
-    ENGINE = "the engine, from the face's own glyphs"
-
-
 class _Engine(NamedTuple):
     """What shapes the items of a script."""
 
@@ -784,7 +819,8 @@ class _Engine(NamedTuple):
     # Gives the glyphs of an item and where each character's cluster starts, from its strike, the face's shaper for
     # the tag, the text and whether it reads right to left.
     glyphs: Callable
-    without: Without
+    # Whether Windows takes the letters from another face where one has no layout for the script.
+    needs_layout: bool = False
     # Whether the letters join, so that kashidas can widen them.
     joins: bool = False
     # Whether the letters and signs make syllables, which ``gdi_indic`` shapes.
@@ -809,7 +845,7 @@ class _Engine(NamedTuple):
         return changes(face, shaper, characters)
 
 
-def _syllables(tag, without):
+def _syllables(tag, needs_layout=False):
     """The engine of a script whose letters and signs make syllables, which ``gdi_indic`` finds by its tag."""
 
     def glyphs(strike, shaper, text, backward):
@@ -817,29 +853,29 @@ def _syllables(tag, without):
 
         return gdi_indic.glyphs(strike, shaper, text, tag, backward)
 
-    return _Engine(tag, glyphs, without, syllables=True)
+    return _Engine(tag, glyphs, needs_layout, syllables=True)
 
 
 # The scripts whose items are shaped; those of others take the glyph of each character.
 ENGINES = {
-    ARABIC: _Engine("arab", _joined_glyphs, Without.FALLBACK, joins=True),
-    SYRIAC: _Engine("syrc", _syriac_glyphs, Without.OWN, joins=True),
-    "HEBREW": _Engine("hebr", _apart("hebrew"), Without.ENGINE),
-    "THAANA": _Engine("thaa", _apart("thaana"), Without.OWN),
-    "THAI": _Engine("thai", _apart("thai"), Without.ENGINE),
-    "LAO": _Engine("lao ", _apart("lao"), Without.ENGINE),
-    **{script: _syllables(tag, Without.OWN) for script, tag in (*INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"))},
-    MYANMAR: _syllables("mym2", Without.ENGINE),
-    HANGUL: _syllables("hang", Without.ENGINE),
+    ARABIC: _Engine("arab", _joined_glyphs, True, joins=True),
+    SYRIAC: _Engine("syrc", _syriac_glyphs, True, joins=True),
+    "HEBREW": _Engine("hebr", _apart("hebrew")),
+    "THAANA": _Engine("thaa", _apart("thaana"), True),
+    "THAI": _Engine("thai", _apart("thai")),
+    "LAO": _Engine("lao ", _apart("lao")),
+    **{script: _syllables(tag, True) for script, tag in (*INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"))},
+    MYANMAR: _syllables("mym2"),
+    HANGUL: _syllables("hang"),
     **{
-        script: _syllables(tag, Without.OWN if script in ("MONGOLIAN", "PHAGS-PA", "TIBETAN") else Without.ENGINE)
+        script: _syllables(tag, script in ("MONGOLIAN", "PHAGS-PA", "TIBETAN"))
         for script, (tag, *_) in UNIVERSAL.items()
     },
 }
 # What a face's layout does for letters that stand as they are without one, by the script of an item. Windows doesn't
 # apply what a face has for Coptic, Vai, Gothic or Deseret: they get its rules for Latin, like all others.
 PLAIN_ENGINES = {
-    script: _Engine(tag, _apart("latin"), Without.ENGINE, wide_marks=False)
+    script: _Engine(tag, _apart("latin"), wide_marks=False)
     for script, tag in {
         "GREEK": "grek",
         "CYRILLIC": "cyrl",
@@ -859,7 +895,7 @@ PLAIN_ENGINES = {
         "NEW": "talu",
     }.items()
 }
-WESTERN_ENGINE = _Engine("latn", _apart("latin"), Without.ENGINE, wide_marks=False)
+WESTERN_ENGINE = _Engine("latn", _apart("latin"), wide_marks=False)
 
 
 def fallback_ratio(cell, fallback):
@@ -892,7 +928,8 @@ class ComplexRun:
         self.opaque = bool(run.options & ETO_OPAQUE)
         self.explicit = list(run.advances)
         self.strike = Strike(context, request, run.face)
-        self._fallback, self._letters, self._others = None, {}, {}
+        self.choice = FontChoice(context.fonts, request, run.face, characters, self.strike.cmap)
+        self._others = {}
         runs = level_runs(characters, reversed_reading)
         self.items = [item for backward, clusters, _ in runs for item in self._items(backward, clusters)]
         if self.explicit:
@@ -973,8 +1010,8 @@ class ComplexRun:
                 pieces[-1][1].extend(owner[start:])
             if script in _EASTERN and pieces and pieces[-1][0] and _is_any_mark(self.whole[index]):
                 # GDI draws these, and takes each character from the font or from a link of it.
-                along, mark = pieces[-1][1], self._letter(self.whole[index], True)
-                if along and lacked and (letter := self._letter(self.whole[along[0]], True)):
+                along, mark = pieces[-1][1], self._other(self.whole[index], script)
+                if along and lacked and (letter := self._other(self.whole[along[0]], script, moved=True)):
                     pieces[-1] = letter, along
                 if along and mark and mark is not pieces[-1][0]:
                     pieces.append((mark, [index]))
@@ -993,10 +1030,8 @@ class ComplexRun:
         character = self.whole[index]
         if character > "\uffff" and self.characters[index] >= "\udc00":
             return None
-        if script in ARABIC_DIGITS:
-            return not all(self.strike.cmap.get(ord(digit)) for digit in ARABIC_DIGITS[script])
-        if script == NUMBER and self._digits:
-            return self._digits
+        if lacking(character, script, self.strike.face):
+            return self._other(character, script)
         if self.strike.face.turned and script in _EASTERN:
             return None if character in _EASTERN_MARKS else False
         if character == WORD_JOINER and not self.strike.face.outline:
@@ -1008,55 +1043,7 @@ class ComplexRun:
             return None
         if script in ENGINES and ENGINES[script].syllables and _is_mark(character):
             return None
-        beyond = character > "\uffff" or _is_sign(character) or _sign_faces(character, self.strike.face)
-        if beyond and (other := self._other(character)):
-            return other
-        if letter:
-            return (lacked and self._letter(character, self._eastern(script, index))) or False
-        if script == HANGUL and not self.strike.cmap.get(ord(character)):
-            return self._hangul or True
-        return not self.strike.cmap.get(ord(character)) and (character < "\U00010000" or script in ENGINES)
-
-    def _eastern(self, script, index):
-        """Whether ``_letter`` takes a character that the run's face lacks as eastern text: not a mark after Hangul."""
-        if self.whole[index] in _EASTERN_MARKS and index and script_of(self.whole[index - 1]) == HANGUL:
-            return False
-        return script in _EASTERN or self.whole[index] in _EASTERN_MARKS
-
-    @cached_property
-    def _hangul(self):
-        """The strike of the face that draws items of Hangul of which the run's own lacks something, None without any."""
-        fonts, own = self.context.fonts, self.strike
-        request = replace(own.request, charset=1, underline=False, strikeout=False)
-        face = fonts.installed_face(HANGUL_FACE, request)
-        if face is None:
-            letters = {ord(one) for one in self.whole if script_of(one) == HANGUL}
-            if self.fallback and all(map(self.fallback.cmap.get, letters)):
-                return self.fallback
-            # Old letters make syllables only by a font's rules.
-            tags = ENGINES[HANGUL].tag, None
-            face = next(filter(None, (fonts.covering_face(request, *letters, tag=tag) for tag in tags)), None)
-            if face is None:
-                return self.fallback
-            fonts.report_fallback(own.request, face)
-        return self._scaled(replace(request, face_name=face.family), face)
-
-    @cached_property
-    def _digits(self):
-        """The strike of the face that draws items of ordinary digits, None where the run's own does."""
-        fonts, own = self.context.fonts, self.strike
-        if not _lacks_ordinary_digits(own.face):
-            return None
-        request = replace(own.request, charset=1, underline=False, strikeout=False)
-        face = fonts.installed_face(FALLBACK_FACE, request)
-        if face is None:
-            lacked = next(digit for digit in _ORDINARY_DIGITS if not own.cmap.get(digit))
-            if face := fonts.covering_face(request, lacked):
-                fonts.report_fallback(own.request, face)
-        if face is None or not all(map(face.cmap.get, _ORDINARY_DIGITS)):
-            fonts.report_unshaped(own.request, own.face, "not all ordinary digits")
-            return None
-        return self._scaled(replace(request, face_name=face.family), face)
+        return self._other(character, script) if lacked or not letter else False
 
     def _lacked_mark(self, script, index):
         """What draws a mark that the run's face lacks, as ``_missing`` has it, or False where that face does.
@@ -1071,27 +1058,19 @@ class ComplexRun:
             letter = next((one for one in reversed(self.whole[:index]) if not _is_mark(one)), None)
             if self.strike.face.turned and (letter == " " or script in _EASTERN):
                 return False
-            return self._letter(character, self._eastern(script, index)) or False
-        if script == HANGUL:
-            strike = self._hangul
-            return strike if strike and strike.cmap.get(ord(character)) else False
-        if character in VARIATION_SELECTORS:
+        elif character in VARIATION_SELECTORS:
             return False
-        return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
+        other = self._other(character, script)
+        return other if other and (engine is None or other.cmap.get(ord(character))) else False
 
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
-        strike = self.strike
-        engine = ENGINES.get(script)
+        strike, engine = missing or self.strike, ENGINES.get(script)
+        if engine and engine.syllables and not missing and strike.face.outline:
+            letters = [ord(one) for one in whole_characters(text) if not (_is_any_mark(one) or zero_width(one))]
+            if letters and not any(map(strike.cmap.get, letters)):
+                engine = None  # The engine would hide letters that no font has.
         shaper = engine and engine.shaper(strike.face)
-        if engine and shaper is None and not missing:
-            missing = engine.without == Without.FALLBACK
-        for lack in () if missing else lacking(text, strike.face):
-            self.context.fonts.report_unshaped(strike.request, strike.face, lack)
-        if missing:
-            fallback = self.fallback if missing is True else missing
-            strike = fallback or strike
-            shaper = engine and fallback and engine.shaper(fallback.face)
         if backward and script == HANGUL:
             backward = False  # Its engine shows the item from left to right all the same.
         elif script == MANDAIC:
@@ -1113,9 +1092,7 @@ class ComplexRun:
             ruled = shaper is not None
             if engine is None and max(whole_characters(text)) > "\uffff":
                 engine = WESTERN_ENGINE
-        enough = engine and (
-            engine.without == Without.ENGINE or script in _ANY_LAYOUT and not lacks_layout(script, strike.face)
-        )
+        enough = engine and (not engine.needs_layout or script in _ANY_LAYOUT and not lacks_layout(script, strike.face))
         if shaper or enough:
             item = self._shape_with(engine, shaper, strike, text, indices, backward)
             item.ruled = ruled or script in SARA_AM_SCRIPTS
@@ -1310,79 +1287,37 @@ class ComplexRun:
             width=extents[-1] if layout.size is None else layout.size[0],
         )
 
-    @property
-    def fallback(self):
-        """The strike of the face Uniscribe falls back to, scaled to the run's; None where there is none."""
-        if self._fallback is None:
-            request = self.strike.request
-            # Letters without an engine come from this face also where it has no Arabic.
-            charset = 0 if ENGINES.keys().isdisjoint(_scripts_along(self.characters)) else ARABIC_CHARSET
-            request = replace(request, face_name=FALLBACK_FACE, charset=charset, underline=False, strikeout=False)
-            face = self.context.fonts.arabic_fallback(request, self.characters, self.strike.face)
-            self._fallback = () if face is None else self._scaled(request, face)
-        return self._fallback or None
+    def _other(self, character, script, moved=False):
+        """The strike of the face that draws a character in place of the run's own, False where that does.
 
-    def _letter(self, character, eastern=False):
-        """The strike of the face that draws a letter or a sign that the run's own lacks, None where that draws it.
-
-        For ``eastern`` text its whole cell is as high as the run's, and it is the face linked to it that has the letter.
+        One that lacks the character too is as high as the run's whole cell, and GDI takes the character from a link.
         """
-        own, code = self.strike, ord(character)
-        found = self.context.fonts.letter_fallback(own.request, own.face, code)
+        found = self.choice.other(character, script, moved)
         if found is None:
-            return None
+            return False
         family, face = found
-        key = family, eastern
-        if key not in self._letters:
-            charset = 0 if family == FALLBACK_FACE else 1
+        charset = ARABIC_CHARSET if script == ARABIC else 0 if family == FALLBACK_FACE else 1
+        whole = script in _EASTERN or (script not in ENGINES and not face.cmap.get(ord(character)))
+        strike = self._lent(family, face, charset, whole)
+        if whole and not face.cmap.get(ord(character)) and not _EASTERN_MARKS.isdisjoint(self.whole):
+            for link in self.context.fonts.fallback_faces(strike.request, face, {character}):
+                if link.outline and link.cmap.get(ord(character)):
+                    if (key := (link.family, link, whole)) not in self._others:
+                        request = replace(self.context.link_request(strike.request, face, link), face_name=link.family)
+                        self._others[key] = Strike(self.context, request, link, True, strike)
+                    return self._others[key]
+        return strike
+
+    def _lent(self, family, face, charset, whole=False):
+        """The strike of a face in place of the run's own, scaled to it or as high as its ``whole`` cell."""
+        if (key := (family, face, whole)) not in self._others:
+            own = self.strike
             request = replace(own.request, face_name=family, charset=charset, underline=False, strikeout=False)
-            if eastern:
-                self._letters[key] = Strike(self.context, replace(request, height=sum(own.cell), width=0), face, True)
+            if whole:
+                self._others[key] = Strike(self.context, replace(request, height=sum(own.cell), width=0), face, True)
             else:
-                self._letters[key] = self._scaled(request, face)
-        strike = self._letters[key]
-        if face.cmap.get(code):
-            return strike
-        for link in self._links(strike, character) if eastern or character in _EASTERN_MARKS else ():
-            if link.outline and link.cmap.get(code):
-                if _EASTERN_MARKS.isdisjoint(self.whole):
-                    return strike  # GDI finds a linked letter by itself.
-                key = link.family, eastern
-                if key not in self._letters:
-                    request = replace(self.context.link_request(strike.request, face, link), face_name=link.family)
-                    self._letters[key] = Strike(self.context, request, link, True, strike)
-                return self._letters[key]
-        return self._other(character) or strike
-
-    def _links(self, strike, character):
-        return self.context.fonts.fallback_faces(strike.request, strike.face, {character})
-
-    def _other(self, character):
-        """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does."""
-        if character not in self._others:
-            self._others[character] = self._found(character)
-        return self._others[character]
-
-    def _found(self, character):
-        fonts, own, code = self.context.fonts, self.strike, ord(character)
-        has = own.cmap.get(code)
-        request = replace(own.request, charset=1, underline=False, strikeout=False)
-        families, installed = _sign_faces(character, own.face) if has else _BEYOND, False
-        for family in families:
-            face = fonts.installed_face(family, request)
-            installed = installed or bool(face)
-            if face and face.cmap.get(code):
-                return self._scaled(replace(request, face_name=family), face)
-        if has:
-            if families and not installed:
-                fonts.report_unshaped(own.request, own.face, "signs without western letters")
-            return None
-        face = fonts.covering_face(request, code)
-        if face is None:
-            fonts.report_missing(own.request, own.face)
-            return None
-        fonts.report_fallback(own.request, face)
-        return self._scaled(replace(request, face_name=face.family), face)
+                self._others[key] = self._scaled(request, face)
+        return self._others[key]
 
     def _scaled(self, request, face):
         """The strike of a face that Uniscribe falls back to, scaled to the run's."""
@@ -1419,7 +1354,9 @@ class ComplexRun:
             if len(self.items) > 1:
                 return TextLayout()
             if not turned:
-                space = context.plain_text(point, UnicodeText(" "), self.fallback or strike, alignment, (0,))
+                found = self.context.fonts.lent_face(self.strike.request, FALLBACK_FACE, (ord(" "),))
+                blank = self._lent(*found, 0) if found else strike
+                space = context.plain_text(point, UnicodeText(" "), blank, alignment, (0,))
                 return replace(space, glyphs=())
         if item.text is not None:
             return context.plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
@@ -1467,6 +1404,8 @@ class ComplexRun:
         context, calls = self.context, self._calls()
         charge_bitmap_work(ITEM_WORK * len(self.items))
         base = self.strike.cell[0]
+        # Windows looks before the first item in memory to tell this, so it takes a text such as two signs of
+        # two kinds for one of several calls, which can move its end by a pixel. We do not copy that.
         if len(calls) == 1 and calls[0][0].strike.cell[0] == base:
             layout = self._draw(context, calls[0], self.origin, self.alignment)
             return layout if self.alignment.updates else replace(layout, position=None, fixed_position=None)

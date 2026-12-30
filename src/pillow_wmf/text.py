@@ -790,56 +790,63 @@ class FontCollection:
         face = self._select_face(self._aliased(family), request, hinted=False, own_names=False)
         return face if face and face.outline else None
 
-    def covering_face(self, request: FontRequest, *codepoints: int, tag: str | None = None) -> FontFace | None:
+    def covering_face(
+        self, request: FontRequest, *codepoints: int, able: Callable[[FontFace], bool] | None = None
+    ) -> FontFace | None:
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
         return None
 
-    def letter_fallback(
-        self, request: FontRequest, face: FontFace, codepoint: int, family: str = LANGUAGE_PACK_FACE
-    ) -> tuple[str, TextFace] | None:
-        """The family and face the language pack turns to for a character that an outline ``face`` lacks, or None.
+    def filling_face(self, request: FontRequest, face: FontFace, codepoint: int) -> FontFace | None:
+        """The link of an outline ``face``, or the fuller font of its family, that has a character it lacks.
 
-        Windows' own is taken even without the character, which it then draws as its missing glyph unless
-        ``missing_glyph`` is "error". Another stands in for it only where it has the character. None where a link of
-        ``face`` has it, or a fuller font of the same family, as a document's part of a font may leave to the host's.
-        Another ``family`` than usual has no stand-in here.
+        A document's part of a font may leave its other letters to the host's.
         """
         fuller = self.covering_face(request, codepoint)
         if fuller and fuller.family == face.family:
+            return fuller
+        return next((link for link in self._linked_faces(request, face) if link.cmap.get(codepoint)), None)
+
+    def lent_face(
+        self,
+        request: FontRequest,
+        family: str,
+        codepoints: Collection[int],
+        able: Callable[[TextFace], bool] | None = None,
+        kept: bool = False,
+    ) -> tuple[str, TextFace] | None:
+        """The family and face the language pack draws characters in that a text's own font lacks or can't lay out.
+
+        Windows' own ``family`` for them is taken even without them, as it then draws its missing glyph, unless
+        ``missing_glyph`` is "error". The font that Windows has for most stands in for it only where it has them all and
+        is ``able`` to lay them out, and so does the one that ``resolve`` draws western text in, unless the text's own
+        font has them, which are ``kept`` then. None where no font does.
+        """
+        asked = replace(request, charset=1, underline=False, strikeout=False)
+        if (face := self.installed_face(family, asked)) and (
+            self.missing_glyph != "error" or all(map(face.cmap.get, codepoints))
+        ):
+            return family, face
+        asked = replace(asked, face_name=LANGUAGE_PACK_FACE, charset=0)
+        face = self.installed_face(LANGUAGE_PACK_FACE, asked)
+        plain = face or (None if kept or self.missing_glyph == "error" else self._stand_in_text(asked))
+        if plain is None or not all(map(plain.cmap.get, codepoints)) or (able and not able(plain)):
             return None
-        if any(link.cmap.get(codepoint) for link in self._linked_faces(request, face)):
+        return LANGUAGE_PACK_FACE, face or self.resolve(asked, outline=True)
+
+    def stand_in_face(
+        self, request: FontRequest, codepoints: Collection[int], able: Callable[[TextFace], bool] | None = None
+    ) -> tuple[str, TextFace] | None:
+        """The family and face of ``covering_face`` for characters that a text's own font lacks or can't lay out."""
+        face = self.covering_face(replace(request, charset=1), *codepoints, able=able)
+        if face is None:
             return None
-        if family != LANGUAGE_PACK_FACE:
-            installed = self.installed_face(family, replace(request, charset=1))
-            return (family, installed) if installed else None
-        request = replace(request, face_name=LANGUAGE_PACK_FACE, charset=0, underline=False, strikeout=False)
-        if codepoint in SYMBOLIC:
-            symbols = self.installed_face(SYMBOL_FACE, replace(request, charset=1))
-            if symbols and symbols.cmap.get(codepoint):
-                return SYMBOL_FACE, symbols
-        fallback = self.installed_face(LANGUAGE_PACK_FACE, request)
-        if fallback:
-            has = fallback.cmap.get(codepoint) or self.missing_glyph != "error"
-            return (LANGUAGE_PACK_FACE, fallback) if has else None
-        if self.missing_glyph == "error" or not self._stand_in_text(request).cmap.get(codepoint):
-            return None
-        return LANGUAGE_PACK_FACE, self.resolve(request, outline=True)
+        self.report_fallback(request, face)
+        return face.family, face
 
     def _stand_in_text(self, request):
         """The face that ``resolve`` draws a missing family of western text in, without a report."""
         substitute = self._aliased(self._substitute(request))
         return self._select_face(substitute, request) or self._stand_in("")
-
-    def arabic_fallback(self, request: FontRequest, characters: str, face: TextFace) -> TextFace | None:
-        """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
-
-        ``request`` names the face Uniscribe falls back to; ``characters``
-        is the run, and ``face`` the one that cannot shape it. A face
-        without OpenType Arabic layout falls back even where its character
-        map has the letters and their presentation forms. A controlled
-        collection draws only with the fallback face.
-        """
-        return self.resolve(request)
 
     def _bundled_face(self, family):
         """The packaged stand-in for a Windows symbol family, where the collection enables it."""

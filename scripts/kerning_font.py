@@ -115,6 +115,7 @@ KHMER_WITHOUT_GDEF, KHMER_WITH_GDEF = "Pillow WMF Khmer w9", "Pillow WMF Khmer w
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
+EMOJI_SIGNS = "Pillow WMF Emoji Signs"
 SIGNS, KERNED_SIGNS, TURNED_SIGNS = "Pillow WMF Signs", "Pillow WMF Kerned Signs", "Pillow WMF Turned Signs"
 HYPHENS, HYPHENS_LARGE = "Pillow WMF Hyphens", "Pillow WMF Hyphens Large"
 HYPHENS_DASH, HYPHENS_NOTDEF = "Pillow WMF Hyphens Dash", "Pillow WMF Hyphens Notdef"
@@ -1357,6 +1358,13 @@ def turned_signs_font_bytes():
     return signs_font_bytes(TURNED_SIGNS, KERNED_SIGNS_FEATURES, pages=1 | 1 << 17)
 
 
+def emoji_signs_font_bytes():
+    """The font that kerns signs, with two of those that Windows has a font for emoji for."""
+    glyphs = SIGNS_GLYPHS | {"sun": (0x2600, 640, (-40, 0, 600, 480)), "face": (0x1F600, 860, (60, 100, 800, 700))}
+    features = KERNED_SIGNS_FEATURES.replace("dots star]", "dots star sun face]")
+    return font_bytes(EMOJI_SIGNS, glyphs, features, unicode=0b11 | 1 << 31, pages=1, more_unicode=1 << 25)
+
+
 def syllabics_font_bytes():
     return font_bytes(SYLLABICS, SYLLABICS_GLYPHS, SYLLABICS_FEATURES, unicode=0b1, pages=0b1)
 
@@ -1869,6 +1877,7 @@ FILES = {
     "signs.ttf": signs_font_bytes,
     "kerned-signs.ttf": kerned_signs_font_bytes,
     "turned-signs.ttf": turned_signs_font_bytes,
+    "emoji-signs.ttf": emoji_signs_font_bytes,
     "turned-arabic.ttf": turned_arabic_font_bytes,
     "turned-deletion.ttf": turned_deletion_font_bytes,
     "turned-alternate.ttf": turned_alternate_font_bytes,

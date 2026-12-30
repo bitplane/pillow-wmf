@@ -434,6 +434,7 @@ class ScriptShaper:
     substitutions: _Substitutions | ArabicShaper | None
     positions: _Positions | ArabicPositioner | None
     _covered: dict[tuple[str, int], frozenset[int]] = field(default_factory=dict, repr=False)
+    has_forms: bool | None = None  # As ``gdi_indic.has_forms`` found.
 
     @classmethod
     def create(cls, face: FontFace, script: int, *, upright: bool = False) -> "ScriptShaper | None":

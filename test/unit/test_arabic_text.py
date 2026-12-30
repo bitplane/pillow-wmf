@@ -62,11 +62,11 @@ def test_native_runs(text, extent, spaced, inks):
         assert sum(context().measure_text({"x": 0, "y": 0, "text": UnicodeText(text)})[1]) == extent
 
 
-def test_unspaced_fallbacks_without_their_face_take_a_bundled_one():
+def test_letters_that_the_bundled_font_lacks_too_stay_with_their_own():
     fonts = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
     dc = context(face="Pillow WMF Test", fonts=fonts)
     dc.ext_text_out(40, 70, UnicodeText("A" + BEH))
-    assert fonts.substitutions == [FontSubstitution(FALLBACK_FACE, "Liberation Sans", "bundled font")]
+    assert not fonts.substitutions
 
 
 def refusing(monkeypatch, family):
@@ -143,8 +143,8 @@ def test_a_face_without_arabic_layout_falls_back_even_with_presentation_forms(te
 @pytest.mark.parametrize(
     ("paths", "selected", "reason"),
     [
-        (("legacy-arabic.ttf", "arabic-marks.ttf"), MARKS_FACE, "Arabic fallback"),
-        (("legacy-arabic.ttf",), LEGACY_FACE, "no Arabic fallback face"),
+        (("legacy-arabic.ttf", "arabic-marks.ttf"), MARKS_FACE, "glyph coverage"),
+        (("legacy-arabic.ttf",), LEGACY_FACE, "no Arabic layout; Windows draws another font"),
     ],
 )
 def test_installed_fonts_report_the_arabic_fallback_they_draw_instead(paths, selected, reason):
@@ -153,18 +153,20 @@ def test_installed_fonts_report_the_arabic_fallback_they_draw_instead(paths, sel
     dc = context(face=LEGACY_FACE, fonts=fonts, height=-24)
     dc.ext_text_out(40, 70, UnicodeText(BEH * 3))
     assert ink(dc)
-    assert FontSubstitution(FALLBACK_FACE, selected, reason) in fonts.substitutions
+    assert FontSubstitution(LEGACY_FACE, selected, reason) in fonts.substitutions
 
 
 def test_digits_need_the_whole_set():
-    """The marks face has all ten Arabic-Indic digits; the plain one lacks most and falls back for any of them."""
+    """The marks face has all ten Arabic-Indic digits; the plain one lacks most, for which Windows draws another."""
     fonts = FontCollection(FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf")))
     whole, partial = (context(face=face, fonts=fonts) for face in (MARKS_FACE, FACE))
     whole.ext_text_out(40, 70, UnicodeText("١" + BEH))
     assert ink(whole)
     assert not fonts.substitutions
     partial.ext_text_out(40, 70, UnicodeText("١" + BEH))
-    assert [s.requested for s in fonts.substitutions] == [FALLBACK_FACE]
+    assert [(s.selected, s.reason.split(";")[0]) for s in fonts.substitutions] == [
+        (FACE, "not all arabic-indic digits")
+    ]
 
 
 def test_extents_share_a_cluster_among_its_characters():

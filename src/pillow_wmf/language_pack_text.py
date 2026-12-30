@@ -11,7 +11,7 @@ from operator import add, sub
 
 from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
 from .bitmap_font import is_control
-from .character_scripts import CONTROL, HANGUL, SIGN
+from .character_scripts import CONTROL, EMOJI, HANGUL, SIGN
 from .complex_text import text_items
 from .constants import (
     GM_ADVANCED,
@@ -127,7 +127,12 @@ def script_runs(face, characters):
         glyphs = (
             shaped
             or face.turned is None
-            and (script == SIGN and face.outline or _substitutes(face, script) and not apart(text, False, control))
+            and (
+                script in (SIGN, EMOJI)
+                and face.outline
+                or _substitutes(face, script)
+                and not apart(text, False, control)
+            )
         )
         joined, joins = joins, glyphs and not shaped and not control
         if joined and joins:
