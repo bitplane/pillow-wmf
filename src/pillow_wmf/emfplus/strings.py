@@ -759,7 +759,8 @@ def placed_string(
         layout = _Block(*parts, shaping=engine.shaping, stand_ins=Fallback(engine.fonts, face, request))
         drawn, clip = layout.draw(), clips
         for other in layout.substitutes.values():
-            engine.fonts.report_fallback(request, other.face)
+            if layout.stand_ins.replaces(other.face):
+                engine.fonts.report_fallback(request, other.face)
     if not drawn:
         return nothing
     if layout.guessed:

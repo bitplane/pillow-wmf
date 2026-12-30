@@ -62,3 +62,23 @@ def test_fallback_fonts_are_enlarged_by_a_tenth_at_most():
     small.design_metrics  # noqa: B018 - read before it changes
     small.design_metrics = type(small.design_metrics)(500, 100, 0, (0, 0), (0, 0), False)
     assert _fallback_factor(base, small) == float32(1.1)
+
+
+def test_control_characters_have_blanks_or_signs():
+    base, link = faces("fallback.ttf", "fallback-link.ttf")
+    fallback = Fallback(FontCollection([base, link]), base, FontRequest(12, 0, 400))
+    blank = fallback.face_for(1, LATIN)
+    assert all(fallback.face_for(code, LATIN) is blank for code in (0, 7, 0x0C, 0x7F, 0x80, 0x95))
+    assert [blank.design_advances[blank.cmap[code]] / blank.units_per_em for code in (1, 7, 0x80)] == [1, 0, 0]
+    assert not fallback.replaces(blank) and fallback.replaces(link)
+    # Windows has signs for the characters of code page 1252 but these.
+    assert (
+        fallback.spelled("\x93A\x94\x96\x9f \x80\x85\x8e\x95\x9e\x81")
+        == "\u201cA\u201d\u2013\u0178 \x80\x85\x8e\x95\x9e\x81"
+    )
+    # A font that it links to has them at their own codes.
+    signs = renamed(FontFace.from_path(FONTS / "fallback-link.ttf"), "Signs")
+    signs.cmap = {0x93: 1}
+    linked = Fallback(FontCollection([base, signs], fallbacks={base.family: ("Signs",)}), base, FontRequest(12, 0, 400))
+    assert linked.spelled("\x93\x94") == "\x93\u201d"
+    assert linked.face_for(0x93, LATIN) is signs
