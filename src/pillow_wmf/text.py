@@ -828,7 +828,7 @@ class FontCollection:
             return family, face
         asked = replace(asked, face_name=LANGUAGE_PACK_FACE, charset=0)
         face = self.installed_face(LANGUAGE_PACK_FACE, asked)
-        plain = face or (None if kept else self._stand_in_text(asked))
+        plain = face or (None if kept or self.missing_glyph == "error" else self._stand_in_text(asked))
         if plain is None or not all(map(plain.cmap.get, codepoints)) or (able and not able(plain)):
             return None
         return LANGUAGE_PACK_FACE, face or self.resolve(asked, outline=True)

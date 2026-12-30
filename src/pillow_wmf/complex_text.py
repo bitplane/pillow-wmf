@@ -249,7 +249,7 @@ def has_complex(characters, face, spaced=False):
             or (engine and engine.joins)
         ):
             return True
-        if script == COMMON:
+        if script == COMMON or (script == NUMBER and lacking(character, script, face)):
             return True
         if character in _EASTERN_MARKS and (face.turned is not None or not face.cmap.get(ord(character))):
             return True
@@ -471,7 +471,7 @@ class FontChoice:
                 return True
             if not simple and self.other(one, script):
                 return True
-        return any(self.other(one, script) for one, script in along if face.cmap.get(ord(one)))
+        return any(self.other(one, script) for one, script in along if script != NUMBER and face.cmap.get(ord(one)))
 
 
 def _is_jamo(character):
