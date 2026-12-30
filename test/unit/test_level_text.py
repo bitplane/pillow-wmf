@@ -7,7 +7,7 @@ import pytest
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import OPAQUE, TA_CENTER, TA_UPDATECP, TRANSPARENT
-from pillow_wmf.language_pack_text import script_runs
+from pillow_wmf.language_pack_text import drawn_runs
 from pillow_wmf.objects import EncodedText, UnicodeText
 
 FONTS = Path(__file__).parents[1] / "fonts"
@@ -70,7 +70,7 @@ def test_each_script_of_level_text_has_its_own_line(fonts):
 )
 def test_scripts_that_all_have_rules_are_drawn_as_one_part(name, text, parts):
     face = FontFace.from_path(FONTS / f"{name}.ttf")
-    assert [run.indices for run in script_runs(face, text)] == parts
+    assert [run.indices for run in drawn_runs(face, text)[0]] == parts
 
 
 def test_a_stretched_page_rounds_a_half_by_its_whole_matrix(fonts):

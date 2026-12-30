@@ -12,9 +12,11 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf.bidi import combining, mirrored, reorders, resolved_levels, visual_runs, zero_width
+from pillow_wmf import FontFace
+from pillow_wmf.bidi import combining, mirrored, reorders, resolved_levels, zero_width
 from pillow_wmf.bidi_classes import KINDS, SELF, Trait, kind_of
 from pillow_wmf.bidi_mirrors import MIRRORS
+from pillow_wmf.language_pack_text import drawn_runs
 
 LEVELS = json.loads(Path(__file__).with_name("bidi_levels.json").read_text())
 
@@ -85,68 +87,63 @@ def test_classes_cover_every_code_point():
     assert KINDS[kind_of(0x2067)].direction == "L"
 
 
-def read(text, reversed_reading=True, **options):
-    runs, whole = visual_runs(text, reversed_reading, **options)
-    return [(run.backward, list(run.indices), run.part) for run in runs], whole
+def read(font, text, reversed_reading=True):
+    """The runs of a text in a font whose Latin letters go alone (``spaces``), or in one that has rules for them."""
+    face = FontFace.from_path(Path(__file__).parents[1] / "fonts" / f"{font}.ttf")
+    return drawn_runs(face, text, reversed_reading)
 
 
 @pytest.mark.parametrize(
     ("text", "runs"),
     [
         # Letters keep their order; trailing neutrals take the paragraph's direction.
-        ("AZB", [(False, [0, 1, 2], 0)]),
-        ("A| Z |", [(True, [5, 4], 1), (False, [0, 1, 2, 3], 0)]),
+        ("AZB", [(False, (0, 1, 2), 0)]),
+        ("A| Z |", [(True, (5, 4), 1), (False, (0, 1, 2, 3), 0)]),
         # Neutrals between letters join them; leading ones read right to left.
-        ("|A |Z |", [(True, [6, 5], 2), (False, [1, 2, 3, 4], 1), (True, [0], 0)]),
-        # A control character is a run, drawn with the neutrals beside it.
-        ("|\n|A", [(False, [3], 1), (True, [2], 0), (True, [1], 0), (True, [0], 0)]),
+        ("|A |Z |", [(True, (6, 5), 2), (False, (1, 2, 3, 4), 1), (True, (0,), 0)]),
+        # A surrogate pair stays in order.
+        ("\ud802" + "\udc00\u05d0", [(True, (2, 0, 1), 0)]),
     ],
 )
 def test_runs_in_visual_order(text, runs):
-    assert read(text)[0] == runs
+    assert [(run.backward, run.indices, run.part) for run in read("spaces", text)[0]] == runs
 
 
 def test_glyph_runs_side_by_side_share_a_part():
-    def glyphs(text, backward, control):
-        return False
-
-    assert [part for _, _, part in read("|AB|", apart=glyphs)[0]] == [0, 0, 0]
-    assert [part for _, _, part in read("|AB|")[0]] == [2, 1, 0]
+    assert [run.part for run in read("kerning", "|AB|")[0]] == [0, 0, 0]
+    assert [run.part for run in read("spaces", "|AB|")[0]] == [2, 1, 0]
     # Read leftward from the first run, the run after the number lies past it.
-    assert [part for _, _, part in read("A|B\u05d0", False, apart=glyphs)[0]] == [0, 0]
+    assert [run.part for run in read("kerning", "A|B\u05d0", False)[0]] == [0, 0]
 
 
 def test_a_parts_first_run_tells_which_end_of_their_cells_its_glyphs_take():
-    def glyphs(text, backward, control):
-        return False
-
     # Drawn in one call from a run read left to right, or each run alone.
     text = "A(\u05d0B)\u05d1"
-    assert [run.far for run in visual_runs(text, False, apart=glyphs)[0]] == [False] * 4
-    assert [run.far for run in visual_runs(text, False)[0]] == [False, True, False, True]
-    assert [run.glyphs for run in visual_runs(text, False)[0]] == [False, True, False, True]
+    assert [run.far for run in read("kerning", text, False)[0]] == [False] * 4
+    assert [run.far for run in read("spaces", text, False)[0]] == [False, True, False, True]
+    assert [run.glyphs for run in read("spaces", text, False)[0]] == [False, True, False, True]
 
 
-def test_one_call_draws_runs_that_follow_the_first_rightward():
-    assert read("AB")[1]
-    assert read("||")[1]
-    assert not read("A|")[1]
-    assert not read("A\u05d0\u05d1", False)[1]
-    assert read("A\u05d0\u05d1", False, apart=lambda text, backward, control: False)[1]
-
-
-def test_text_whose_level_changes_after_every_character_is_drawn_in_parts():
-    def whole(text):
-        return read(text, False, apart=lambda text, backward, control: False)[1]
-
-    assert [whole(text) for text in ("A\u05d0", "A\u05d0B\u05d1")] == [False, False]
-    # A character that shares its neighbour's level, or the paragraph's at the end.
-    assert all(whole(text) for text in ("A\u05d0B", "A\u05d0\u05d1", "AB\u05d0", "A \u05d0", "A\u05d0 "))
-
-
-def test_surrogate_pairs_stay_in_order_right_to_left():
-    runs, _ = visual_runs("\ud802" + "\udc00\u05d0", True)
-    assert [run.indices for run in runs] == [(2, 0, 1)]
+@pytest.mark.parametrize(
+    ("font", "text", "reversed_reading", "whole"),
+    [
+        ("spaces", "AB", True, True),
+        ("spaces", "||", True, True),
+        ("spaces", "A|", True, False),
+        ("spaces", "A\u05d0\u05d1", False, False),
+        ("kerning", "A\u05d0\u05d1", False, True),
+        # The level changes after every character.
+        ("kerning", "A\u05d0", False, False),
+        ("kerning", "A\u05d0B\u05d1", False, False),
+        # One shares its neighbour's level, or the paragraph's at the end.
+        ("kerning", "A\u05d0B", False, True),
+        ("kerning", "AB\u05d0", False, True),
+        ("kerning", "A \u05d0", False, True),
+        ("kerning", "A\u05d0 ", False, True),
+    ],
+)
+def test_one_call_draws_runs_that_follow_the_first_rightward(font, text, reversed_reading, whole):
+    assert read(font, text, reversed_reading)[1] == whole
 
 
 def test_runs_that_can_hold_right_to_left_text():

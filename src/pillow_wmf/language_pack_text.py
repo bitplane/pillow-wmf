@@ -9,10 +9,10 @@ from fractions import Fraction
 from itertools import accumulate, compress, groupby, pairwise
 from operator import add, sub
 
-from .bidi import Run, combining, mirrored, reorders, visual_runs, zero_width
+from .bidi import Piece, Run, combining, level_spans, mirrored, reorders, visual_runs, zero_width
 from .bitmap_font import is_control
 from .character_scripts import CONTROL, EMOJI, HANGUL, SIGN
-from .complex_text import text_items
+from .complex_text import itemize, text_items
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
@@ -50,35 +50,6 @@ _TOP_LEFT = TextAlignment()
 _WESTERN_SCRIPTS = {"CYRILLIC": "cyrl", "GREEK": "grek"}
 
 
-def _drawn_apart(face):
-    """Whether the language pack draws a run of ``face`` alone, whatever lies beside it.
-
-    It does Thaana, which has an engine of its own, separators, control
-    characters the face lacks, which take a fallback face, and western text
-    read left to right in a face whose GSUB table has no Latin script, which
-    it passes to GDI as characters rather than glyphs. Runs whose script needs it
-    are shaped by :mod:`pillow_wmf.complex_text`.
-    """
-    latin = None
-
-    def apart(text, backward, control):
-        nonlocal latin
-        if control:
-            return not face.outline or any(
-                character in SEPARATORS or not face.cmap.get(ord(character)) for character in text
-            )
-        kinds = {unicodedata.bidirectional(character) for character in text}
-        if "AL" in kinds:
-            return True
-        if backward or "AN" in kinds:
-            return False
-        if latin is None:
-            latin = substitutes_latin(face)
-        return not latin
-
-    return apart
-
-
 def blank_positions(face, characters):
     """The positions of the characters that draw a face's blank glyph, without an advance of their own."""
     controls = face.cmap if face.outline else {}
@@ -94,52 +65,48 @@ def with_blanks(characters, blanks):
     return "".join(" " if index in blanks else character for index, character in enumerate(characters))
 
 
-def _substitutes(face, script):
-    """Whether a face's GSUB table has a western script of its own; others count as Latin."""
-    tag = _WESTERN_SCRIPTS.get(script)
-    return tag is None or tag in face.substituted_scripts
+def _passed_as_glyphs(face, script, text, backward):
+    """Whether the language pack passes an item of a text to GDI as glyphs, and whether it draws it alone.
 
-
-def drawn_runs(face, characters, reversed_reading):
-    """The runs in which the language pack draws a text, from left to right."""
-    if reorders(characters, reversed_reading):
-        return visual_runs(characters, reversed_reading, apart=_drawn_apart(face))[0]
-    return script_runs(face, characters)
-
-
-def script_runs(face, characters):
-    """The runs that the language pack draws ``characters`` in, left to right, each in its own part.
-
-    Each is of one script, but neighbours that Uniscribe passes as glyphs
-    without shaping them, such as Latin beside Greek, are one.
+    Side by side it draws only items of glyphs whose script needs no shaping
+    engine of its own: read left to right, those of western scripts that the
+    face's GSUB table has, and signs of no script.
     """
-    apart, runs, joins = _drawn_apart(face), [], False
-    for script, indices, _ in text_items(characters):
-        control = script == CONTROL
-        text = "".join(characters[index] for index in indices)
-        # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
-        # A formatting character among western letters needs none.
-        shaped = script == HANGUL or any(
-            language_flags(character) == COMPLEX and not zero_width(character) for character in text
-        )
-        # A vertical face's characters get their glyphs from GDI, which knows its other forms.
-        # Signs of no script go as glyphs in any outline face.
-        glyphs = (
-            shaped
-            or face.turned is None
-            and (
-                script in (SIGN, EMOJI)
-                and face.outline
-                or _substitutes(face, script)
-                and not apart(text, False, control)
-            )
-        )
-        joined, joins = joins, glyphs and not shaped and not control
-        if joined and joins:
-            runs[-1] = replace(runs[-1], indices=runs[-1].indices + tuple(indices))
-        else:
-            runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
-    return runs
+    if script == CONTROL:
+        # Another face draws those that this one lacks.
+        alone = not face.outline or any(one in SEPARATORS or not face.cmap.get(ord(one)) for one in text)
+        return backward or not alone, alone
+    kinds = {unicodedata.bidirectional(character) for character in text}
+    if backward or "AN" in kinds:
+        return True, "AL" in kinds  # Such as Thaana's.
+    # A formatting character among western letters needs no engine.
+    if script == HANGUL or any(language_flags(one) == COMPLEX and not zero_width(one) for one in text):
+        return True, True
+    if face.turned is not None:
+        # The characters of a vertical face get their glyphs from GDI, which knows its other forms.
+        return False, True
+    if script in (SIGN, EMOJI):
+        glyphs = face.outline
+    else:
+        glyphs = substitutes_latin(face) and _WESTERN_SCRIPTS.get(script, "latn") in face.substituted_scripts
+    return glyphs, not glyphs
+
+
+def drawn_runs(face, characters, reversed_reading=False):
+    """The runs in which the language pack draws a text, left to right, and whether it does so in one call.
+
+    Neighbours of one level that it doesn't draw alone, such as Latin beside Greek, are one run.
+    """
+    pieces = []
+    for level, leftward, clusters in level_spans(characters, reversed_reading):
+        joins = False
+        for script, indices in itemize(characters, clusters):
+            text = "".join(characters[index] for index in indices)
+            glyphs, alone = _passed_as_glyphs(face, script, text, level % 2 == 1)
+            start = pieces.pop().start if joins and not alone else indices[0]
+            pieces.append(Piece(start, indices[-1] + 1, level, leftward, glyphs, alone))
+            joins = not alone
+    return visual_runs(characters, pieces)
 
 
 def _read_characters(characters, runs):
@@ -196,7 +163,7 @@ class LanguagePackText(TextRuns):
         """
         face, characters, advances = run.face, run.characters, run.advances
         if reorders(characters, reversed_reading):
-            found, whole = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
+            found, whole = drawn_runs(face, characters, reversed_reading)
             advances = self._fitted_advances(run, reversed_reading)
             order = [index for one in found for index in one.indices]
             advances = tuple(advances[index] for index in order) if advances else advances
@@ -311,15 +278,15 @@ class LanguagePackText(TextRuns):
         if strike and strike.scripted and not all(is_control(c) or strike.finds(c) for c in characters):
             # The widths below are the face's own, not those of the face that stands in for a lack.
             return None
-        order = range(len(characters))
+        found, _ = drawn_runs(face, characters, reversed_reading)
+        order = [index for one in found for index in one.indices]
         if reorders(characters, reversed_reading):
-            found, _ = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
-            order = [index for one in found for index in one.indices]
             read, _ = self._read(replace(run, advances=()), reversed_reading, fitted=False)
         else:
             blanks = blank_positions(face, characters)
-            runs = tuple(script_runs(face, characters))
-            read = replace(run, characters=with_blanks(characters, blanks), advances=(), runs=runs, blanks=blanks)
+            read = replace(
+                run, characters=with_blanks(characters, blanks), advances=(), runs=tuple(found), blanks=blanks
+            )
         widths = self._placed_widths(read, general)[0]
         if read.face.vector and (run.request.escapement - run.request.orientation) % 3600:
             for one in read.runs:
@@ -603,7 +570,7 @@ class LanguagePackText(TextRuns):
         layout, explicit = self._oriented_vector_text(run), bool(run.advances)
         runs = (Run(False, tuple(range(len(run.characters))), 0),)
         if reorders(run.characters, reversed_reading):
-            runs = tuple(visual_runs(run.characters, reversed_reading, apart=_drawn_apart(run.face))[0])
+            runs = tuple(drawn_runs(run.face, run.characters, reversed_reading)[0])
         measured = run.advances or tuple(b - a for a, b in zip((0, *layout.extents), layout.extents, strict=False))
         total, widths = self._language_pack_width(replace(run, runs=runs, advances=measured), explicit)
         if not explicit:
