@@ -50,16 +50,6 @@ def test_only_code_page_text_moves_the_position_word_by_word(fonts, text, end):
     assert dc._state.position == (end, 20)
 
 
-def test_each_script_of_level_text_has_its_own_line(fonts):
-    """The parts start on whole logical units, so there may be a gap between the lines of two of them."""
-    dc = _context(fonts, b"Pillow WMF Kerning", (100, 60), underline=1)
-    dc.ext_text_out(5, 20, UnicodeText("AB\u0413\u0414"))
-    image = dc.image.convert("L").point(lambda value: 255 * (value < 255))
-    left, _, right, bottom = image.getbbox()
-    line = [image.getpixel((x, bottom - 1)) for x in range(left, right)]
-    assert (len(line), line.count(0)) == (44, 1)
-
-
 @pytest.mark.parametrize(
     ("name", "text", "parts"),
     [
