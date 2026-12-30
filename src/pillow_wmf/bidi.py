@@ -588,30 +588,29 @@ class Cluster(NamedTuple):
     script: str
 
 
-def _spans(characters, reversed_reading):
+def level_spans(characters, reversed_reading):
     """The spans of one level in logical order, each control character alone.
 
-    Each is its start and end, its level, whether the text after it lies to
-    its left, whether it is a control character, and its clusters.
+    Each is its level, whether the text after it lies to its left, and its clusters.
     """
     tokens, placed = _analyse(characters, reversed_reading)
-    spans = []
+    spans, joins = [], False
     for token, after, (level, leftward, digits) in zip(tokens, tokens[1:], placed, strict=False):
         control = bool(token.traits & Trait.CONTROL)
         cluster = Cluster(range(token.start, after.start), (digits or token).script)
-        if spans and not control and spans[-1][2:5] == [level, leftward, False]:
-            spans[-1][1] = after.start
-            spans[-1][5].append(cluster)
+        if joins and not control and spans[-1][:2] == (level, leftward):
+            spans[-1][2].append(cluster)
         else:
-            spans.append([token.start, after.start, level, leftward, control, [cluster]])
+            spans.append((level, leftward, [cluster]))
+        joins = not control
     return spans
 
 
 def level_runs(characters, reversed_reading=True):
-    """The spans of one level, left to right: whether each reads right to left, its clusters, and whether it is a control character."""
-    spans = _spans(characters, reversed_reading)
-    order = _visual_order([span[2] for span in spans])
-    return [(level % 2 == 1, clusters, control) for _, _, level, _, control, clusters in (spans[i] for i in order)]
+    """The spans of one level, left to right: whether each reads right to left, and its clusters."""
+    spans = level_spans(characters, reversed_reading)
+    order = _visual_order([level for level, _, _ in spans])
+    return [(level % 2 == 1, clusters) for level, _, clusters in (spans[index] for index in order)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -629,51 +628,49 @@ class Run:
     # Whether Uniscribe passes the run to GDI as glyphs it placed, rather than
     # as characters GDI measures.
     glyphs: bool = True
-    control: bool = False
 
 
-def visual_runs(
-    characters, reversed_reading=True, *, apart=lambda text, backward, control: not backward and not control
-):
+class Piece(NamedTuple):
+    """Consecutive characters of one level that the language pack shapes together."""
+
+    start: int
+    end: int
+    level: int
+    leftward: bool  # Whether the text after it lies to its left.
+    glyphs: bool  # As in ``Run``.
+    alone: bool  # Whether it is drawn alone, whatever lies beside it.
+
+
+def visual_runs(characters, pieces):
     """The runs of ``characters``, left to right, and whether the language pack draws them in one call.
 
-    ``reversed_reading`` lays the characters out as a right-to-left
-    paragraph, otherwise a left-to-right one. A level change ends a run, and
-    each control character is a run. Runs the language pack finds side by
-    side as it goes through them in logical order, rightward or leftward as
-    the first one reads, are drawn in one part. ``apart`` tells from a run's
-    characters, whether they read right to left and whether it is a control
-    character whether the run is always drawn alone. One call draws every run
-    when they all lie rightward of the first in one part, unless the level
-    changes after every character, the last one too.
+    There is one for each of the ``pieces``, which are in logical order. Those
+    that the language pack finds side by side as it goes through them,
+    rightward or leftward as the first one reads, are drawn in one part. One
+    call draws every run when they all lie rightward of the first in one part,
+    unless the level changes after every character, the last one too.
     """
-    spans = _spans(characters, reversed_reading)
-    order = _visual_order([span[2] for span in spans])
+    order = _visual_order([piece.level for piece in pieces])
     rank = {logical: visual for visual, logical in enumerate(order)}
-    alone = [apart(characters[start:end], level % 2 == 1, control) for start, end, level, _, control, _ in spans]
-    parts, firsts, first = [0] * len(spans), [0] * len(spans), 0
-    for index in range(1, len(spans)):
-        step = -1 if spans[first][3] else 1
-        if alone[first] or alone[index] or rank[index] != rank[index - 1] + step:
-            first = index
-            parts[index] = parts[index - 1] + 1
-        else:
-            parts[index] = parts[index - 1]
-        firsts[index] = first
+    parts, firsts, first = [0] * len(pieces), [0] * len(pieces), 0
+    for index in range(1, len(pieces)):
+        step = -1 if pieces[first].leftward else 1
+        apart = pieces[first].alone or pieces[index].alone or rank[index] != rank[index - 1] + step
+        parts[index] = parts[index - 1] + apart
+        firsts[index] = first = index if apart else first
     runs = []
     for index in order:
-        start, end, level, _, control, _ = spans[index]
-        indices = range(start, end)
-        backward = level % 2 == 1
+        piece = pieces[index]
+        backward, indices = piece.level % 2 == 1, range(piece.start, piece.end)
         if backward:
             indices = _reversed_units(characters, indices)
-        far = spans[firsts[index]][2] % 2 == 1
-        runs.append(Run(backward, tuple(indices), parts[index], far, backward or not alone[index], control))
+        far = pieces[firsts[index]].level % 2 == 1
+        runs.append(Run(backward, tuple(indices), parts[index], far, piece.glyphs))
     # The end of the text takes the paragraph's level, 0 where the first run reads rightward.
-    levels = [level for start, end, level, *_ in spans for _ in range(start, end)] + [0]
+    levels = [piece.level for piece in pieces for _ in range(piece.start, piece.end)] + [0]
     alternating = all(here != after for here, after in pairwise(levels))
-    whole = not spans[0][3] and parts[-1] == 0 and not alone[0] and not alternating
-    return runs, len(spans) == 1 or whole
+    whole = not pieces[0].leftward and parts[-1] == 0 and not pieces[0].alone and not alternating
+    return runs, len(pieces) == 1 or whole
 
 
 def _visual_order(levels):

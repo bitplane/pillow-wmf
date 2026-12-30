@@ -1,15 +1,33 @@
 """Level text on stretched pages: runs of several scripts, underlined words, and lines in ordinary letters.
 
 The language pack draws text of several scripts in a part for each, from places in whole logical units. An en space
-doesn't make it take the Unicode text of an ordinary font, though no code page has one. The windows are
+doesn't make it take the Unicode text of an ordinary font, though no code page has one. It parts text that is read from
+the right by its scripts too, but not control characters that the font has. The windows are
 those on which text drawn in one piece, or lines that end by its words, would come out otherwise.
 """
 
 from dataclasses import replace
 
-from vertical_text_cases import BASELINE, CENTER, KERNED, LEFT, OUTLINE, RIGHT, SIDE, UPDATE, Run, emf, wmf
+from vertical_text_cases import (
+    BASELINE,
+    CENTER,
+    KERNED,
+    LEFT,
+    OUTLINE,
+    RASTER,
+    RIGHT,
+    SIDE,
+    UPDATE,
+    VECTOR,
+    Run,
+    emf,
+    wmf,
+)
+
+from pillow_wmf.constants import TA_RTLREADING
 
 KERNED_WHOLE, WHOLE = "Pillow WMF Kerning Whole", "Pillow WMF Accent Whole"
+SEPARATORS = "Pillow WMF Separators"
 UNDERLINED, STRUCK = {"underline": 1}, {"strikeout": 1}
 
 SCRIPTS = (
@@ -140,6 +158,50 @@ GRAY = (
     ("il A.B", 8, (110, 140), KERNED_WHOLE, (0, 0), 700, 0),
     ("BA.", 7, (90, 140), WHOLE, (0, 0), 700, 1),
 )
+# Items read from the right as those of another script or of the same, and control characters that the font has: a text,
+# its size, window, font, alignment, and whether it has paper and a line. Those of a font differ in logical height, as
+# Windows keeps the widths of its letters by that.
+READ = TA_RTLREADING
+ITEMS = (
+    ("\u0413\u0414AB", 10, (50, 80), KERNED, READ | CENTER, True, True),
+    ("\u0413\u0414AB", 9, (50, 140), KERNED, READ | UPDATE, True, False),
+    ("A\u0414B", 7, (70, 70), KERNED, READ | CENTER, False, True),
+    ("AB\u0413\u0414", 8, (50, 150), KERNED, READ | RIGHT, True, True),
+    ("AB\u0413\u0414", 12, (130, 80), KERNED, READ | RIGHT, True, True),
+    ("\u0413\u0414", 11, (100, 140), KERNED, READ | UPDATE, True, False),
+    ("\u0413 A", 12, (90, 50), KERNED_WHOLE, READ | UPDATE, True, False),
+    ("\u0413 A", 8, (70, 150), KERNED_WHOLE, READ | CENTER, False, False),
+    ("\t\n\t", 10, (90, 90), SEPARATORS, UPDATE, True, True),
+    ("\t\n\t", 12, (80, 130), SEPARATORS, CENTER, False, True),
+    ("\t\n\t", 9, (140, 110), SEPARATORS, CENTER, False, True),
+    ("\t\n\t", 8, (120, 90), SEPARATORS, UPDATE, False, True),
+)
+# Lines under texts with advances of their own, and under those of two scripts, that end within a sixteenth of a pixel of
+# the middle of one: a text, its size, window, font, alignment, whether it has paper, and its advances in pixels.
+ENDS = (
+    ("ABAB", 9, (150, 110), OUTLINE, LEFT, False, (7, 5, 4, 4)),
+    ("AB", 12, (110, 110), OUTLINE, CENTER, False, (4, 7)),
+    ("ABAB", 8, (150, 50), OUTLINE, UPDATE, False, (4, 4, 8, 4)),
+    ("AB", 10, (110, 140), OUTLINE, RIGHT, False, (4, 7)),
+    ("ABAB", 7, (100, 90), OUTLINE, LEFT, False, (5, 4, 5, 7)),
+    ("ABAB", 11, (150, 120), KERNED_WHOLE, UPDATE, False, (5, 4, 4, 7)),
+    ("ABAB", 12, (50, 140), KERNED_WHOLE, CENTER, False, (4, 4, 6, 6)),
+    ("ABAB", 8, (150, 120), KERNED_WHOLE, LEFT, False, (6, 5, 5, 4)),
+    ("AB", 10, (110, 110), KERNED_WHOLE, RIGHT, False, (5, 6)),
+    ("AB\u0413\u0414", 9, (110, 90), KERNED, CENTER, False, ()),
+    ("\u0413\u0414AB", 10, (140, 70), KERNED, UPDATE, True, ()),
+    ("A\u0414B", 9, (70, 150), KERNED, RIGHT, False, ()),
+    ("AB\u0413\u0414", 8, (110, 110), KERNED, LEFT, False, ()),
+    ("ABAB", 7, (100, 130), RASTER, LEFT, True, (7, 5, 5, 4)),
+    ("ABAB", 9, (50, 150), RASTER, CENTER, False, (4, 6, 4, 6)),
+    ("ABAB", 7, (100, 50), RASTER, RIGHT, False, (5, 5, 4, 6)),
+    ("ABAB", 11, (50, 50), VECTOR, CENTER, False, (5, 6, 5, 5)),
+    ("AB", 12, (110, 150), VECTOR, LEFT, True, (7, 4)),
+    ("ABAB", 12, (100, 80), VECTOR, RIGHT, False, (5, 6, 5, 4)),
+    ("ABAB", 12, (150, 120), VECTOR, UPDATE, True, (4, 4, 6, 6)),
+    ("AB", 12, (110, 70), VECTOR, CENTER, False, (6, 5)),
+    ("AB\u0413\u0414", 19, (100, 60), KERNED, LEFT, False, ()),
+)
 CODED_ALIGNMENTS = LEFT, UPDATE, UPDATE, UPDATE | RIGHT
 SCRIPT_WINDOWS = (
     *((100, 60), (110, 150), (120, 100), (90, 150), (90, 110), (80, 110), (120, 60), (150, 70)),
@@ -200,6 +262,18 @@ def _gray():
         yield replace(run, justification=justification)
 
 
+def _items():
+    for text, size, window, family, alignment, opaque, underlined in ITEMS:
+        run = Run(text, turn=0, family=family, size=size, window=window, length=32, alignment=BASELINE | alignment)
+        yield replace(run, opaque=opaque, font={"charset": 1, "underline": int(underlined)})
+
+
+def _ends():
+    for text, size, window, family, alignment, opaque, advances in ENDS:
+        run = Run(text, turn=0, family=family, size=size, window=window, length=26, alignment=BASELINE | alignment)
+        yield replace(run, opaque=opaque, advances=advances, font={"charset": 1, "underline": 1})
+
+
 def _rows(runs, columns, top, height):
     """The runs in rows, each around the middle of its place."""
     for number, run in enumerate(runs):
@@ -216,6 +290,8 @@ def cases():
 
 
 def emf_cases():
+    yield "emf-text-level-ends", emf(_rows(_ends(), 4, 1, 21))
+    yield "emf-text-level-items", emf(_rows(_items(), 3, 4, 31))
     yield "emf-text-level-scripts", emf(_rows(_scripts(), 4, 0, 16))
     yield "emf-text-level-lines", emf(_rows(_words(), 3, 0, 18))
     yield "emf-text-level-ansi", emf(_rows(_lines(), 4, 0, 16))

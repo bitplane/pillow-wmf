@@ -875,8 +875,11 @@ class _Run:
             whole = self.raster and self.advances and self.reflected and self.precise_origin is not None
             if self.keeps_pixels:
                 width = rounded(Fraction(self.pens.total, 65536))
+            elif whole:
+                width = offsets[-1]
             else:
-                width = offsets[-1] if whole else rounded(self.width)
+                # Explicit advances end at the sixteenth of a pixel where the next glyph would stand.
+                width = rounded(self.pens.exact[-1] if self.advances else self.width)
             return [(start, self.baseline, width)]
         overhang = self.font.background_overhang[0] if self.raster else 0
         inks = [self._reach(glyph) if self.quarters else glyph.ink_span for glyph in self.glyphs]

@@ -26,7 +26,7 @@ from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .geometry import DevicePath
-from .language_pack_text import LanguagePackText, blank_positions, drawn_runs, script_runs, with_blanks, without_blanks
+from .language_pack_text import LanguagePackText, blank_positions, drawn_runs, with_blanks, without_blanks
 from .limits import CHARACTER_BYTES
 from .mapping import rounded
 from .objects import EncodedText, GlyphIndices, UnicodeText
@@ -198,7 +198,7 @@ class TextPreparation(LanguagePackText):
         if blank_positions(face, characters):
             return False
         _, reversed_reading = self._language_pack(args.get("options", 0), characters, face)
-        runs = drawn_runs(face, characters, reversed_reading)
+        runs, _ = drawn_runs(face, characters, reversed_reading)
         return len(runs) == 1 and not runs[0].glyphs and not runs[0].backward
 
     def _layout(self, args, alignment):
@@ -285,9 +285,9 @@ class TextPreparation(LanguagePackText):
         if not vector and (parted or face.outline) and analysed and not run.runs:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.
-            runs, blanks = script_runs(face, run.characters), blank_positions(face, run.characters)
+            (runs, whole), blanks = drawn_runs(face, run.characters), blank_positions(face, run.characters)
             run = replace(run, characters=with_blanks(run.characters, blanks), runs=tuple(runs), blanks=blanks)
-            if len(runs) > 1:
+            if not whole:
                 return self._multi_part_text(run, general)
             if not run.advances and (blanks or any(one.glyphs for one in runs)):
                 run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))

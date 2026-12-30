@@ -564,7 +564,7 @@ def text_items(characters, reversed_reading=False):
     read from the right."""
     return [
         (*item, backward)
-        for backward, clusters, _ in level_runs(characters, reversed_reading)
+        for backward, clusters in level_runs(characters, reversed_reading)
         for item in itemize(characters, clusters)
     ]
 
@@ -931,7 +931,7 @@ class ComplexRun:
         self.choice = FontChoice(context.fonts, request, run.face, characters, self.strike.cmap)
         self._others = {}
         runs = level_runs(characters, reversed_reading)
-        self.items = [item for backward, clusters, _ in runs for item in self._items(backward, clusters)]
+        self.items = [item for backward, clusters in runs for item in self._items(backward, clusters)]
         if self.explicit:
             for item in self.items:
                 space_item(item, [self.explicit[index] for index in item.characters])
