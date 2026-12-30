@@ -1066,9 +1066,10 @@ class ComplexRun:
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
         strike, engine = missing or self.strike, ENGINES.get(script)
-        letters = [ord(one) for one in whole_characters(text) if not (_is_any_mark(one) or zero_width(one))]
-        if letters and not missing and strike.face.outline and not any(map(strike.cmap.get, letters)):
-            engine = None  # What no font has is drawn as it stands.
+        if engine and engine.syllables and not missing and strike.face.outline:
+            letters = [ord(one) for one in whole_characters(text) if not (_is_any_mark(one) or zero_width(one))]
+            if letters and not any(map(strike.cmap.get, letters)):
+                engine = None  # The engine would hide letters that no font has.
         shaper = engine and engine.shaper(strike.face)
         if backward and script == HANGUL:
             backward = False  # Its engine shows the item from left to right all the same.
