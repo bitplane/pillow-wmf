@@ -405,7 +405,7 @@ def test_the_scripts_of_india_need_a_table_beside_gsub(tmp_path):
         del font["GDEF"], font["GPOS"]
         font.save(tmp_path / "bare.ttf")
     bare = FontFace.from_path(tmp_path / "bare.ttf")
-    assert (lacking(KA, whole), lacking(KA, bare)) == ([], ["no Devanagari layout"])
+    assert [lacking(KA, "DEVANAGARI", face) for face in (whole, bare)] == [None, "no Devanagari layout"]
 
 
 @pytest.mark.parametrize(

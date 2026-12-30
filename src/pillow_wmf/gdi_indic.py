@@ -63,17 +63,21 @@ def has_forms(face, tag):
         return False
     if tag in ("tml2", "mlm2"):
         return True
-    layout, script = face.script_shaper(tag).substitutions, SCRIPTS[tag]
+    shaper, script = face.script_shaper(tag), SCRIPTS[tag]
+    if shaper.has_forms is not None:
+        return shaper.has_forms
+    layout = shaper.substitutions
     virama = face.cmap.get(ord(script.virama), 0)
     consonants = [glyph for code in range(script.block + 0x15, script.block + 0x3A) if (glyph := face.cmap.get(code))]
     after = layout.script != tag  # An older layout has the virama last in all of them.
-    return bool(virama) and any(
+    shaper.has_forms = bool(virama) and any(
         _joins(layout, feature, (letter, virama) if after or feature in ("rphf", "half") else (virama, letter))
         for feature in ("rphf", "half", "blwf", "pstf", "pref", "vatu")
         if layout.features.get(feature)
         for letter in consonants
         if feature != "vatu" or tag not in ("dev2", "gjr2") or letter != face.cmap.get(ord(script.ra))
     )
+    return shaper.has_forms
 
 
 def _joins(layout, feature, pair):

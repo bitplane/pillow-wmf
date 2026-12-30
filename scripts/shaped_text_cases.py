@@ -32,8 +32,9 @@ from pillow_wmf.constants import TA_RTLREADING
 
 HEBREW_TEXT, ARABIC_TEXT, THAI_TEXT = "A\u05d0\u05d1", "\u0628\u0628 A", "\u0e01\u0e1b"
 PAGES = *WINDOWS, (60, 90), (130, 70)
+SIGNS = "Pillow WMF Emoji Signs"
 UPRIGHT = "Pillow WMF Upright"  # Its rules for Latin move glyphs, but replace none.
-CHARSETS = {OUTLINE: 0, UPRIGHT: 0, ARABIC: 178, THAI: 222, BIDI: 177, READING: 177, STROKED: 177}
+CHARSETS = {OUTLINE: 0, UPRIGHT: 0, ARABIC: 178, THAI: 222, BIDI: 177, READING: 177, STROKED: 177, SIGNS: 1}
 
 
 def _run(text, family, font=None, **fields):
@@ -150,7 +151,19 @@ def _going_on(texts, alignment=UPDATE | BASELINE):
         yield replace(run, follows=True)
 
 
+def _signs():
+    """Signs that a font kerns: a star is of one kind to Windows, and a sun and a face are of another."""
+    texts = ("\u2600\u2605", "\u2605\u2600", "\u2600\u2600", "\u2605\u2605", "\U0001f600\u2600", "\U0001f600\u2605")
+    texts += ("\u2026\U0001f600", "\u2600 \u2605", "\u2600 \u2600", "A\u2600\u2605")
+    for (row, text), (column, (turn, opaque)) in product(
+        enumerate(texts), enumerate(((0, False), (0, True), (OVER, False)))
+    ):
+        at = 4 + column * 42 + 36 * (turn == OVER), 11 + row * 12
+        yield _run(text, SIGNS, turn=turn, opaque=opaque, alignment=UPDATE | BASELINE, size=10 + column, at=at)
+
+
 def emf_cases():
+    yield "emf-text-shaped-signs", emf(_signs())
     yield "emf-text-shaped-turned-advanced", emf(turned(mode=2))
     yield "emf-text-shaped-moving", emf(_moving())
     yield "emf-text-shaped-lines", emf(_lines())

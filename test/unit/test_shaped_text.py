@@ -27,6 +27,7 @@ from PIL import ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.character_scripts import script_of
 from pillow_wmf.complex_text import ComplexRun, is_one_item, lacking, text_items
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
@@ -234,7 +235,8 @@ def test_windows_keeps_a_font_for_a_script_of_india_by_its_forms_of_a_letter_wit
             glyphs, features, bits = SCRIPT["indian_font"](
                 tag, ["ka", "ya", "ra", "virama", "classes", "kern", rule, *older]
             )
-            if not lacking(chr(SCRIPT["OLDER"][tag][0] + 0x15), made(glyphs, features, bits)):
+            letter = chr(SCRIPT["OLDER"][tag][0] + 0x15)
+            if not lacking(letter, script_of(letter), made(glyphs, features, bits)):
                 kept.append(", ".join([rule, *older]))
     assert kept == NATIVE["forms of india"][tag]
 
@@ -246,7 +248,7 @@ def test_a_font_for_tamil_or_malayalam_needs_three_tables_and_no_rules(tag):
     faces = [made(*SCRIPT["indian_font"](tag, some)) for some in (parts, *without)]
     glyphs, features, bits = SCRIPT["indian_font"](tag, parts)
     faces.append(made(glyphs, features, {**bits, "hollow": True}))
-    assert [bool(lacking(letter, face)) for face in faces] == [False, True, True, True, False]
+    assert [bool(lacking(letter, script_of(letter), face)) for face in faces] == [False, True, True, True, False]
     assert drawn(faces[-1], letter) == drawn(faces[0], letter)
 
 
@@ -377,7 +379,9 @@ def test_windows_takes_hebrew_and_thai_from_another_font_without_the_first_lette
     """The widths of a record for each text of letters that the font has, or None for text of another font."""
     face, native, ours = made(*FIRST[name]), NATIVE["first letters"][name], {}
     for text in native:
-        ours[text] = None if lacking(text, face) else recorded([face], text, -1000)[1]
+        ours[text] = (
+            None if any(lacking(one, script_of(one), face) for one in text) else recorded([face], text, -1000)[1]
+        )
     assert ours == native
 
 

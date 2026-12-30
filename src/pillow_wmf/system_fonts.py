@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import sys
-import unicodedata
 from array import array
 from bisect import bisect_right
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -1001,11 +1000,13 @@ class SystemFontCollection(FontCollection):
     def _stand_in_text(self, request):
         return self._installed_choice(request, False) or self._stand_in("")
 
-    def covering_face(self, request: FontRequest, *codepoints: int, tag: str | None = None) -> FontFace | None:
+    def covering_face(
+        self, request: FontRequest, *codepoints: int, able: Callable[[FontFace], bool] | None = None
+    ) -> FontFace | None:
         """The best ranked installed face with a glyph for each character, as the host may differ from Windows.
 
-        None has it for private use, where a glyph of the same code says nothing of what is meant. With a ``tag`` it is
-        one with layout for that script.
+        None has it for private use, where a glyph of the same code says nothing of what is meant. It has to be
+        ``able`` to lay them out, if that is given.
         """
         if any(map(private_use, codepoints)):
             return None
@@ -1013,26 +1014,8 @@ class SystemFontCollection(FontCollection):
             if entry.raster or entry.symbol or not all(codepoint in entry.coverage for codepoint in codepoints):
                 continue
             face = self._load(entry)
-            if face and face.outline and all(map(face.cmap.get, codepoints)) and (not tag or face.script_shaper(tag)):
+            if face and face.outline and all(map(face.cmap.get, codepoints)) and (able is None or able(face)):
                 return face
-        return None
-
-    def arabic_fallback(self, request: FontRequest, characters: str, face: TextFace) -> FontFace | None:
-        """Uniscribe's fallback face when installed, else the best ranked one with OpenType Arabic layout.
-
-        Without either, ``face`` draws its nominal glyphs; both are reported.
-        """
-        family = self._name(request).casefold()
-        arabic = [ord(c) for c in characters if unicodedata.bidirectional(c) in ("AL", "AN")]
-        for entry in self._ranked(request):
-            if entry.raster or entry.symbol or not all(codepoint in entry.coverage for codepoint in arabic):
-                continue
-            fallback = self._load(entry)
-            if fallback is not None and fallback.shaper("arab") is not None:
-                if entry.family.casefold() != family:
-                    self._report(request, fallback, "Arabic fallback")
-                return fallback
-        self._report(request, face, "no Arabic fallback face")
         return None
 
     def decode_run(self, request: FontRequest, face: TextFace, data: bytes) -> DecodedText:
