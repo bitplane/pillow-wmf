@@ -100,6 +100,7 @@ PROBES = {
             "missing-kana": ("--kana",),
             "missing-controls": ("--controls",),
             "missing-hangul": ("--hangul",),
+            "outline-controls": ("--outlines",),
         },
     ),
     **_family("probe-windows-letter-sizes.py", "letter-sizes", {"letter-sizes": (), "letter-pages": ("--pages",)}),
