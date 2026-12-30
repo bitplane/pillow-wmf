@@ -153,7 +153,14 @@ def _going_on(texts, alignment=UPDATE | BASELINE):
 
 def _signs():
     """Signs that a font kerns: a star is of one kind to Windows, and a sun and a face are of another."""
-    texts = ("\u2600\u2605", "\u2605\u2600", "\u2600\u2600", "\u2605\u2605", "\U0001f600\u2600", "\U0001f600\u2605")
+    texts = (
+        "\u2600\u2605\u2600",
+        "\u2605\u2600\u2605",
+        "\u2600\u2600",
+        "\u2605\u2605",
+        "\U0001f600\u2600",
+        "\U0001f600\u2605",
+    )
     texts += ("\u2026\U0001f600", "\u2600 \u2605", "\u2600 \u2600", "A\u2600\u2605")
     for (row, text), (column, (turn, opaque)) in product(
         enumerate(texts), enumerate(((0, False), (0, True), (OVER, False)))

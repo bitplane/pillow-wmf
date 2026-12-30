@@ -25,17 +25,15 @@ font under several world transforms takes there the widths of whichever came
 first, perhaps in another file. So it does with the scale of the places that
 the font's rules give, by the size in pixels. Here each transform has its own.
 
-An item the face cannot draw falls back to Microsoft Sans Serif, scaled so
-that neither its ascent nor its descent falls short of the face's: the same
-ratio that brings either to the face's, the smaller one, at least three
-quarters, and only when it differs from one by more than about a fortieth.
-A face without OpenType Arabic layout, or without all ten digits of an
-Arabic script, cannot draw its items. Nor can one with rules for Latin and
-without all ten ordinary digits draw an item of those. One without what a
-script takes (``lacks_layout``), or without all ten of a script's digits
-(``_ALL_TEN``), draws its own here and reports that Windows takes another of
-its fonts. Symbols and characters beyond U+FFFF that the face lacks are drawn
-with the font that Windows has for them.
+Windows has one font for each script (``_FACES``). It draws with it what an
+item has and the text's own font lacks, and the whole item if that font has no
+layout for the script (``lacks_layout``) or not all ten of its digits
+(``_ALL_TEN``). It scales that font so that neither its ascent nor its descent
+falls short of the text's: the same ratio that brings either to the text's, the
+smaller one, at least three quarters, and only when it differs from one by more
+than about a fortieth. ``FontChoice`` finds the font: one of the caller's, or an
+installed one that stands in for it. Without either, the text's own font draws
+the item as well as it can, with a report.
 
 Explicit advances fit each item to its characters' (``uniscribe``). A run that
 takes one call of GDI is drawn under the run's own alignment. Otherwise the
@@ -1068,7 +1066,7 @@ class ComplexRun:
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
         strike, engine = missing or self.strike, ENGINES.get(script)
-        letters = [ord(one) for one in whole_characters(text) if not _is_any_mark(one)]
+        letters = [ord(one) for one in whole_characters(text) if not (_is_any_mark(one) or zero_width(one))]
         if letters and not missing and strike.face.outline and not any(map(strike.cmap.get, letters)):
             engine = None  # What no font has is drawn as it stands.
         shaper = engine and engine.shaper(strike.face)
@@ -1405,6 +1403,8 @@ class ComplexRun:
         context, calls = self.context, self._calls()
         charge_bitmap_work(ITEM_WORK * len(self.items))
         base = self.strike.cell[0]
+        # Windows looks before the first item in memory to tell this, so it takes a text such as two signs of
+        # two kinds for one of several calls, which can move its end by a pixel. We do not copy that.
         if len(calls) == 1 and calls[0][0].strike.cell[0] == base:
             layout = self._draw(context, calls[0], self.origin, self.alignment)
             return layout if self.alignment.updates else replace(layout, position=None, fixed_position=None)
